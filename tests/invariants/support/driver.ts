@@ -21,7 +21,7 @@ import { ident, withClient } from "./db.js";
 import { env } from "./env.js";
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1268,6 +1268,38 @@ export const driver = {
     return runImportCli(yomiUrl, options);
   },
 
+  /** テンプレートのフォルダーを、CLI（`yomi deploy`）でデプロイする。token はデプロイの範囲の個人トークン。 */
+  deployTemplateFolder(yomiUrl: string, token: string, templateDir: string): Promise<CliResult> {
+    return runNodeCli(["deploy", templateDir, "--url", yomiUrl], { YOMI_TOKEN: token });
+  },
+
+  /**
+   * テンプレートのフォルダーから、CLI（`yomi schema sdl`）で配信APIの SDL を書き出す。サーバーには問い合わせない。
+   * 書き出した SDL（書き出せなかったら null）と、CLI の結果を返す。
+   */
+  async exportSdl(templateDir: string): Promise<{ result: CliResult; sdl: string | null }> {
+    const dir = mkdtempSync(join(tmpdir(), "yomi-sdl-"));
+    const out = join(dir, "schema.graphql");
+    try {
+      const result = await runNodeCli(["schema", "sdl", templateDir, "--out", out], {});
+      return { result, sdl: existsSync(out) ? readFileSync(out, "utf8") : null };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+
+  /**
+   * SDL の書き出しの約束（INV-SCH-10）で確かめるテンプレートのフォルダー（名前はフォルダーの名前）。
+   * 同梱の見本（templates/）と、すべての型のフィールドを持つテスト用のもの（fixtures/sdl-all-fields）。
+   */
+  sdlTemplateDirs(): { name: string; dir: string }[] {
+    const repo = (path: string) => fileURLToPath(new URL(`../../../${path}`, import.meta.url));
+    return [
+      ...["blog", "docs", "news"].map((name) => ({ name, dir: repo(`templates/${name}`) })),
+      { name: "sdl-all-fields", dir: repo("tests/invariants/fixtures/sdl-all-fields") },
+    ];
+  },
+
   /** 取り込みCLIが書き出したリダイレクト設定を読む（Nuxt の routeRules。cli/src/import/run.ts）。 */
   async readRedirectFile(path: string): Promise<{ from: string; to: string }[]> {
     const parsed = JSON.parse(readFileSync(path, "utf8")) as { routeRules?: Record<string, { redirect?: { to?: unknown } }> };
@@ -1544,7 +1576,6 @@ async function createIsolatedInstance(): Promise<IsolatedInstance> {
  * 取り込みの設定はJSONのファイルに書いて渡し、トークンは環境変数 YOMI_TOKEN で渡す（cli/src/index.ts）。
  */
 async function runImportCli(yomiUrl: string, options: ImportOptions, timeoutMs = 120_000): Promise<CliResult> {
-  const bin = process.env["YOMI_TEST_CLI_BIN"] ?? fileURLToPath(new URL("../../../cli/dist/index.js", import.meta.url));
   const dir = mkdtempSync(join(tmpdir(), "yomi-import-config-"));
   const configPath = join(dir, "import.json");
   const config: Record<string, unknown> = { originalUrlKey: options.originalUrlKey, componentMap: options.componentMap ?? {} };
@@ -1552,26 +1583,32 @@ async function runImportCli(yomiUrl: string, options: ImportOptions, timeoutMs =
   if (options.translationOf) config["translationOf"] = options.translationOf;
   writeFileSync(configPath, JSON.stringify(config));
   try {
-    const args = [bin, "import", options.sourceDir, "--url", yomiUrl, "--workspace", options.workspaceId, "--config", configPath, "--redirects", options.redirectOutput];
-    const child = spawn(process.execPath, args, { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, YOMI_TOKEN: options.token } });
-    let output = "";
-    child.stdout.on("data", (c: Buffer) => (output += c.toString("utf8")));
-    child.stderr.on("data", (c: Buffer) => (output += c.toString("utf8")));
-    const exitCode = await new Promise<number>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        child.kill("SIGKILL");
-        reject(new Error(`取り込みのCLIが ${timeoutMs}ms 以内に終わらなかった:\n${output}`));
-      }, timeoutMs);
-      child.on("error", reject);
-      child.on("exit", (code) => {
-        clearTimeout(timer);
-        resolve(code ?? -1);
-      });
-    });
-    return { exitCode, output };
+    const args = ["import", options.sourceDir, "--url", yomiUrl, "--workspace", options.workspaceId, "--config", configPath, "--redirects", options.redirectOutput];
+    return await runNodeCli(args, { YOMI_TOKEN: options.token }, timeoutMs);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+/** CLI（cli/、ビルド済みの dist/index.js）を実行する。YOMI_TEST_CLI_BIN で別の場所を指定できる。 */
+async function runNodeCli(args: string[], env: Record<string, string>, timeoutMs = 120_000): Promise<CliResult> {
+  const bin = process.env["YOMI_TEST_CLI_BIN"] ?? fileURLToPath(new URL("../../../cli/dist/index.js", import.meta.url));
+  const child = spawn(process.execPath, [bin, ...args], { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ...env } });
+  let output = "";
+  child.stdout.on("data", (c: Buffer) => (output += c.toString("utf8")));
+  child.stderr.on("data", (c: Buffer) => (output += c.toString("utf8")));
+  const exitCode = await new Promise<number>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      reject(new Error(`CLI（${args[0]}）が ${timeoutMs}ms 以内に終わらなかった:\n${output}`));
+    }, timeoutMs);
+    child.on("error", reject);
+    child.on("exit", (code) => {
+      clearTimeout(timer);
+      resolve(code ?? -1);
+    });
+  });
+  return { exitCode, output };
 }
 
 /** CMSが登録したワークスペースのDBの名前（スキーマとロール）。 */

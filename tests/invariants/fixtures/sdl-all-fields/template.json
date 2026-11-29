@@ -1,0 +1,55 @@
+{
+  "$schema": "../../../../cli/schema/template.schema.json",
+  "locales": ["ja", "en"],
+  "defaultLocale": "ja",
+  "contentTypes": [
+    {
+      "name": "item",
+      "description": "SDL の書き出しの約束（INV-SCH-10）のテスト用。すべての型のフィールドを持つ",
+      "urlTemplate": "https://site.inv.test/{locale}/items/{slug}",
+      "titleField": "title",
+      "summaryField": "summary",
+      "listLimit": 20,
+      "aiMarkdown": { "title": "title", "meta": ["summary"], "fields": ["body", "faq"], "relations": ["related"] },
+      "fields": [
+        { "name": "title", "type": "text", "required": true, "searchable": true, "description": "題名" },
+        { "name": "slug", "type": "slug", "required": true },
+        { "name": "summary", "type": "text" },
+        { "name": "body", "type": "richtext", "searchable": true },
+        { "name": "note", "type": "richtext" },
+        { "name": "parent", "type": "reference", "referenceTo": "item", "acyclic": true },
+        { "name": "related", "type": "reference", "referenceTo": "item", "multiple": true },
+        { "name": "owner", "type": "reference", "referenceTo": "person" },
+        { "name": "cover", "type": "image" },
+        { "name": "rating", "type": "number", "integer": true, "min": 0, "max": 5 },
+        { "name": "price", "type": "number" },
+        { "name": "featured", "type": "boolean" },
+        { "name": "event_date", "type": "date" },
+        { "name": "starts_at", "type": "datetime" },
+        { "name": "kind", "type": "select", "options": [{ "value": "news" }, { "value": "howto", "label": { "ja": "使い方", "en": "How-to" } }] },
+        { "name": "topics", "type": "select", "multiple": true, "options": [{ "value": "rust" }, { "value": "nuxt" }] },
+        { "name": "faq", "type": "group", "maxItems": 10, "fields": [
+          { "name": "question", "type": "text", "required": true, "searchable": true },
+          { "name": "answer", "type": "text" },
+          { "name": "score", "type": "number" },
+          { "name": "shown", "type": "boolean" },
+          { "name": "on", "type": "date" },
+          { "name": "at", "type": "datetime" },
+          { "name": "level", "type": "select", "options": [{ "value": "easy" }, { "value": "hard" }] },
+          { "name": "picture", "type": "image" },
+          { "name": "see", "type": "reference", "referenceTo": "person" }
+        ] }
+      ]
+    },
+    {
+      "name": "person",
+      "urlTemplate": "https://site.inv.test/{locale}/people/{slug}",
+      "titleField": "name",
+      "listLimit": 10,
+      "fields": [
+        { "name": "name", "type": "text", "required": true },
+        { "name": "slug", "type": "slug", "required": true }
+      ]
+    }
+  ]
+}

@@ -1,4 +1,4 @@
-// 変換器とカスタムノードの約束: INV-NODE-01, INV-CNV-01
+// 変換器とカスタムノードの約束: INV-NODE-01, INV-CNV-01, INV-HTML-01
 //
 // - カスタムノードはテンプレートに宣言的に書き、変換関数（Markdown必須、HTML任意）を付ける。
 //   デプロイの拒否は、CLIを通さずデプロイのAPIを直接呼んで確かめる（13-security.md「デプロイ」）。
@@ -13,7 +13,7 @@ import { asBearer, asSession, driver, type IssuedSecret, type Session } from "./
 import { expectRefused, expectSuccess } from "./support/assert.js";
 import type { HttpResponse } from "./support/http.js";
 import { doc, heading, link, paragraph, text, type TiptapNode } from "./support/body.js";
-import { expectNoActiveHtml, findString, tagsOf } from "./support/html.js";
+import { attributesOf, expectNoActiveHtml, findString, tagsOf } from "./support/html.js";
 import { pngImage } from "./support/images.js";
 import { customToHtml, customToMarkdown } from "./support/scripts.js";
 import { cloneTemplate, type CustomNodeSpec, type TemplateSpec } from "./support/template.js";
@@ -175,4 +175,61 @@ inv("inv_cnv_01", "変換器が出力するHTMLでは、本文中の文字列が
   }
   expect(new RegExp(`<strong[^>]*>${safe}</strong>`).test(html!), "カスタムノードの関数が返した安全な部分が消えた").toBe(true);
   expect(html!.includes(`${safe}-inline`), "インラインのカスタムノードの関数が返した安全な部分が消えた").toBe(true);
+});
+
+inv("inv_html_01", "配信APIが返す本文のHTMLでは、本文の文字列がすべてエスケープされ、スクリプトの要素、イベントの属性、`style` 属性、許可していないスキームのリンクは含まれない", async () => {
+  const { yomi } = await world();
+  const m = marker("html");
+  // 本文の文字列（HTMLとして解釈されると危険なもの。どれも m を含む）
+  const nasty = [`<script>alert("${m}")</script>`, `<b style="color:red" onclick="alert(1)">${m}</b>`];
+  // 許可するスキームのリンク（13-security.md「本文」: http・https・mailto・tel と、スキームのない相対のリンク）
+  const allowed = ["https://example.com/ok", "http://example.com/ok", "mailto:a@example.com", "tel:+81-3-0000-0000", "/relative/ok", "#anchor-ok"];
+  // 許可していないスキームのリンク（危険なものと、危険ではないが許可していないもの）
+  const refused = [
+    "javascript:alert(1)", "JaVaScRiPt:alert(1)", "java&#x09;script:alert(1)", "vbscript:msgbox(1)", "data:text/html,x",
+    "file:///etc/passwd", "ftp://example.com/x", "ws://example.com/x", "blob:https://example.com/x", "intent://x#Intent;end",
+  ];
+  const links = [...allowed, ...refused].map((href, i) => `<a href="${href}">link-${i}</a>`).join("");
+  // カスタムノードのHTMLへの変換関数が返すHTML（style・イベントの属性・スクリプトの要素を含む）
+  const evil = `${links}<p style="color:red" onmouseover="alert(1)">styled</p><script>alert(1)</script><img src="x" onerror="alert(1)">`;
+  const name = templateName("html01");
+  expectSuccess(
+    await deployRaw(
+      withNodes(name, [{ name: "callout", attrs: [{ name: "label", type: "string" as const }], toMarkdown: customToMarkdown(), toHtml: customToHtml(evil) }]),
+    ),
+    "テンプレートのデプロイ",
+  );
+  const site = await siteOn(name);
+  const body = doc(
+    paragraph(nasty[0]!, link(nasty[1]!, "https://example.com/body-link")),
+    { type: "callout", attrs: { label: nasty[1]! } },
+  );
+  const { id } = await yomi.createEntry(site.editorSession, site.id, { title: marker("html01"), body });
+  await yomi.publishEntry(site.editorSession, site.id, id);
+
+  const query = await yomi.registerQuery(site.id, site.registerKey.secret, { kind: "byId", include: ["bodyHtml"] });
+  const res = await yomi.deliveryRaw(site.id, site.readKey.secret, query, { id, locale: "ja" });
+  expectSuccess(res, "本文のHTMLの配信");
+  const html = findString(JSON.parse(res.text) as unknown, "bodyHtml");
+  expect(html, "配信APIの応答に本文のHTMLがない").toBeTypeOf("string");
+
+  // 本文の文字列はエスケープされて出る
+  expect(html!.includes(m), "本文の文字列がHTMLに出ていない").toBe(true);
+  for (const s of nasty) {
+    expect(html!.includes(s), `本文の文字列がエスケープされずに出ている: ${s}`).toBe(false);
+  }
+  // スクリプトの要素・イベントの属性・style 属性がない
+  expectNoActiveHtml(html!, "配信APIが返した本文のHTML");
+  // リンクのスキームは許可したものだけ
+  for (const tag of tagsOf(html!)) {
+    for (const a of attributesOf(tag)) {
+      if (a.name !== "href" && a.name !== "src") continue;
+      const scheme = /^\s*([a-z][a-z0-9+.-]*):/i.exec(a.value.replace(/&#x?[0-9a-f]+;?/gi, ""))?.[1]?.toLowerCase();
+      expect(scheme === undefined || ["http", "https", "mailto", "tel"].includes(scheme), `許可していないスキームのリンクがある: ${tag}`).toBe(true);
+    }
+  }
+  // 対照: 許可したスキームのリンクと本文のリンクは残る
+  for (const href of [...allowed, "https://example.com/body-link"]) {
+    expect(html!.includes(`href="${href}"`), `許可したリンクが消えた: ${href}`).toBe(true);
+  }
 });
