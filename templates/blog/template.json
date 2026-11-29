@@ -21,7 +21,49 @@
         { "name": "summary", "label": { "ja": "要約", "en": "Summary" }, "type": "text", "description": "一覧や検索結果に出す短い説明" },
         { "name": "body", "label": { "ja": "本文", "en": "Body" }, "type": "richtext", "required": true, "searchable": true },
         { "name": "related", "label": { "ja": "関連記事", "en": "Related entries" }, "type": "reference", "referenceTo": "post", "multiple": true, "description": "関連する記事" },
-        { "name": "thumbnail", "label": { "ja": "サムネイル", "en": "Thumbnail" }, "type": "image", "description": "一覧やSNSでの共有に使う画像" }
+        { "name": "thumbnail", "label": { "ja": "サムネイル", "en": "Thumbnail" }, "type": "image", "description": "一覧やSNSでの共有に使う画像" },
+        { "name": "categories", "label": { "ja": "カテゴリー", "en": "Categories" }, "type": "reference", "referenceTo": "category", "multiple": true, "description": "記事が属するカテゴリー" },
+        { "name": "tags", "label": { "ja": "タグ", "en": "Tags" }, "type": "reference", "referenceTo": "tag", "multiple": true, "description": "記事に付けるタグ" },
+        { "name": "authors", "label": { "ja": "著者", "en": "Authors" }, "type": "reference", "referenceTo": "author", "multiple": true, "description": "記事を書いた人" }
+      ]
+    },
+    {
+      "name": "category",
+      "label": { "ja": "カテゴリー", "en": "Category" },
+      "description": "記事を分ける大きな分類",
+      "urlTemplate": "https://example.com/{locale}/blog/category/{slug}",
+      "titleField": "name",
+      "listLimit": 100,
+      "fields": [
+        { "name": "name", "label": { "ja": "名前", "en": "Name" }, "type": "text", "required": true, "description": "カテゴリーの名前" },
+        { "name": "slug", "label": { "ja": "スラッグ", "en": "Slug" }, "type": "slug", "required": true, "description": "URLに使う名前（英小文字・数字・ハイフン）" },
+        { "name": "description", "label": { "ja": "説明", "en": "Description" }, "type": "text", "description": "カテゴリーのページなどに出す説明" }
+      ]
+    },
+    {
+      "name": "tag",
+      "label": { "ja": "タグ", "en": "Tag" },
+      "description": "記事に付ける小さな目印",
+      "urlTemplate": "https://example.com/{locale}/blog/tag/{slug}",
+      "titleField": "name",
+      "listLimit": 100,
+      "fields": [
+        { "name": "name", "label": { "ja": "名前", "en": "Name" }, "type": "text", "required": true, "description": "タグの名前" },
+        { "name": "slug", "label": { "ja": "スラッグ", "en": "Slug" }, "type": "slug", "required": true, "description": "URLに使う名前（英小文字・数字・ハイフン）" }
+      ]
+    },
+    {
+      "name": "author",
+      "label": { "ja": "著者", "en": "Author" },
+      "description": "記事を書く人",
+      "urlTemplate": "https://example.com/{locale}/blog/author/{slug}",
+      "titleField": "name",
+      "listLimit": 100,
+      "fields": [
+        { "name": "name", "label": { "ja": "名前", "en": "Name" }, "type": "text", "required": true, "description": "著者の名前" },
+        { "name": "slug", "label": { "ja": "スラッグ", "en": "Slug" }, "type": "slug", "required": true, "description": "URLに使う名前（英小文字・数字・ハイフン）" },
+        { "name": "bio", "label": { "ja": "紹介文", "en": "Bio" }, "type": "text", "description": "著者の短い紹介" },
+        { "name": "avatar", "label": { "ja": "顔の画像", "en": "Avatar" }, "type": "image", "description": "著者の顔の画像" }
       ]
     }
   ]
