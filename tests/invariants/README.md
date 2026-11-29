@@ -31,7 +31,7 @@
 | `hooks.test.ts` | 組み込みJSとフック（HOOK-01〜05） |
 | `corrections.test.ts` | 訂正履歴・削除済みアンカー・訂正フィード・鮮度（COR-02〜04, FRS-01） |
 | `redirects.test.ts` | リダイレクト一覧（RED-01, 02） |
-| `converter.test.ts` | 変換器とカスタムノード（NODE-01, CNV-01） |
+| `converter.test.ts` | 変換器とカスタムノード、配信APIの本文のHTML（NODE-01, CNV-01, HTML-01） |
 | `permissions.test.ts` | 重い権限（PERM-02, 03） |
 | `budget.test.ts` | 予算（BUD-01） |
 | `answer.test.ts` | 質問応答（QA-01〜05, 10〜15） |
@@ -42,6 +42,7 @@
 | `fields.test.ts` | フィールドの型の検証（FLD-01, 02） |
 | `field-filters.test.ts` | 配信APIの一覧の絞り込みと並べ替え（FLD-03, 04） |
 | `acyclic.test.ts` | 循環しない参照（SCH-11） |
+| `sdl.test.ts` | 配信APIの SDL の書き出し（SCH-10。開発モードの新しいインスタンスで、`fixtures/sdl-all-fields` と同梱の見本を使う） |
 | `meta.test.ts` | 約束の一覧・テスト・`pending.txt` の整合。CMSなしで動く |
 
 | 部品（`support/`） | 役割 |
