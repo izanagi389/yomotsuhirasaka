@@ -1,0 +1,344 @@
+{
+  "locales": [
+    "ja",
+    "en"
+  ],
+  "defaultLocale": "ja",
+  "contentTypes": [
+    {
+      "name": "page",
+      "label": {
+        "ja": "ページ",
+        "en": "Page"
+      },
+      "description": "製品の説明書のページ",
+      "urlTemplate": "https://example.com/{locale}/docs/{slug}",
+      "titleField": "title",
+      "summaryField": "summary",
+      "review": {
+        "intervalDays": 365
+      },
+      "aiMarkdown": {
+        "title": "title",
+        "meta": [
+          "summary"
+        ],
+        "fields": [
+          "body"
+        ]
+      },
+      "listLimit": 100,
+      "fields": [
+        {
+          "name": "title",
+          "label": {
+            "ja": "タイトル",
+            "en": "Title"
+          },
+          "type": "text",
+          "required": true,
+          "searchable": true,
+          "description": "ページのタイトル"
+        },
+        {
+          "name": "slug",
+          "label": {
+            "ja": "スラッグ",
+            "en": "Slug"
+          },
+          "type": "slug",
+          "required": true,
+          "description": "URLに使う名前（英小文字・数字・ハイフン）。版を分ける製品では、版を含める（例: v2-install）"
+        },
+        {
+          "name": "summary",
+          "label": {
+            "ja": "要約",
+            "en": "Summary"
+          },
+          "type": "text",
+          "description": "一覧や検索結果に出す短い説明"
+        },
+        {
+          "name": "body",
+          "label": {
+            "ja": "本文",
+            "en": "Body"
+          },
+          "type": "richtext",
+          "required": true,
+          "searchable": true
+        },
+        {
+          "name": "parent",
+          "label": {
+            "ja": "親ページ",
+            "en": "Parent page"
+          },
+          "type": "reference",
+          "referenceTo": "page",
+          "acyclic": true,
+          "description": "このページの1つ上のページ。親をたどって自分に戻る親や、10を超える階層は選べない"
+        },
+        {
+          "name": "order",
+          "label": {
+            "ja": "並び順",
+            "en": "Order"
+          },
+          "type": "number",
+          "integer": true,
+          "min": 0,
+          "description": "同じ親の下での並び順（小さいほど前）"
+        },
+        {
+          "name": "version",
+          "label": {
+            "ja": "製品のバージョン",
+            "en": "Product version"
+          },
+          "type": "reference",
+          "referenceTo": "version",
+          "description": "このページが説明する製品のバージョン。版を分けない製品では空のまま"
+        }
+      ]
+    },
+    {
+      "name": "version",
+      "label": {
+        "ja": "製品のバージョン",
+        "en": "Product version"
+      },
+      "description": "説明書が対象にする製品のバージョン",
+      "urlTemplate": "https://example.com/{locale}/docs/version/{slug}",
+      "titleField": "name",
+      "listLimit": 100,
+      "fields": [
+        {
+          "name": "name",
+          "label": {
+            "ja": "名前",
+            "en": "Name"
+          },
+          "type": "text",
+          "required": true,
+          "description": "バージョンの名前（例: 2.0）"
+        },
+        {
+          "name": "slug",
+          "label": {
+            "ja": "スラッグ",
+            "en": "Slug"
+          },
+          "type": "slug",
+          "required": true,
+          "description": "URLに使う名前（英小文字・数字・ハイフン）"
+        },
+        {
+          "name": "released_on",
+          "label": {
+            "ja": "公開日",
+            "en": "Released on"
+          },
+          "type": "date",
+          "description": "このバージョンを公開した日"
+        },
+        {
+          "name": "status",
+          "label": {
+            "ja": "サポートの状態",
+            "en": "Support status"
+          },
+          "type": "select",
+          "required": true,
+          "options": [
+            {
+              "value": "supported",
+              "label": {
+                "ja": "サポート中",
+                "en": "Supported"
+              }
+            },
+            {
+              "value": "end_of_life",
+              "label": {
+                "ja": "サポート終了",
+                "en": "End of life"
+              }
+            }
+          ],
+          "description": "このバージョンをまだサポートしているか"
+        }
+      ]
+    }
+  ],
+  "body": {
+    "nodes": [
+      {
+        "name": "paragraph",
+        "children": [
+          "hardBreak",
+          "text"
+        ],
+        "attrs": [],
+        "marks": true
+      },
+      {
+        "name": "blockquote",
+        "children": [
+          "paragraph",
+          "blockquote",
+          "bulletList",
+          "codeBlock",
+          "heading",
+          "horizontalRule",
+          "orderedList",
+          "image",
+          "embed"
+        ],
+        "attrs": [],
+        "marks": false
+      },
+      {
+        "name": "bulletList",
+        "children": [
+          "listItem"
+        ],
+        "attrs": [],
+        "marks": false
+      },
+      {
+        "name": "codeBlock",
+        "children": [
+          "text"
+        ],
+        "attrs": [
+          "language"
+        ],
+        "marks": false
+      },
+      {
+        "name": "doc",
+        "children": [
+          "paragraph",
+          "blockquote",
+          "bulletList",
+          "codeBlock",
+          "heading",
+          "horizontalRule",
+          "orderedList",
+          "image",
+          "embed"
+        ],
+        "attrs": [],
+        "marks": false
+      },
+      {
+        "name": "hardBreak",
+        "children": [],
+        "attrs": [],
+        "marks": false
+      },
+      {
+        "name": "heading",
+        "children": [
+          "hardBreak",
+          "text"
+        ],
+        "attrs": [
+          "level"
+        ],
+        "marks": true
+      },
+      {
+        "name": "horizontalRule",
+        "children": [],
+        "attrs": [],
+        "marks": false
+      },
+      {
+        "name": "listItem",
+        "children": [
+          "paragraph",
+          "blockquote",
+          "bulletList",
+          "codeBlock",
+          "heading",
+          "horizontalRule",
+          "orderedList",
+          "image",
+          "embed"
+        ],
+        "attrs": [],
+        "marks": false
+      },
+      {
+        "name": "orderedList",
+        "children": [
+          "listItem"
+        ],
+        "attrs": [
+          "start",
+          "type"
+        ],
+        "marks": false
+      },
+      {
+        "name": "text",
+        "children": [],
+        "attrs": [],
+        "marks": false
+      },
+      {
+        "name": "image",
+        "children": [],
+        "attrs": [
+          "mediaId",
+          "alt",
+          "decorative"
+        ],
+        "marks": false
+      },
+      {
+        "name": "embed",
+        "children": [],
+        "attrs": [
+          "src"
+        ],
+        "marks": false
+      }
+    ],
+    "marks": [
+      {
+        "name": "link",
+        "attrs": [
+          "href",
+          "target",
+          "rel",
+          "class",
+          "title"
+        ]
+      },
+      {
+        "name": "bold",
+        "attrs": []
+      },
+      {
+        "name": "code",
+        "attrs": []
+      },
+      {
+        "name": "italic",
+        "attrs": []
+      },
+      {
+        "name": "strike",
+        "attrs": []
+      }
+    ],
+    "embedProviders": [
+      "www.youtube.com",
+      "www.youtube-nocookie.com"
+    ]
+  }
+}

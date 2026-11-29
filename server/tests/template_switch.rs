@@ -118,7 +118,7 @@ async fn switching_templates_maps_renames_and_rewrites_past_versions() {
         assert_eq!(names, vec!["tpl-b"]);
         let all = parse(&get(&server, "/api/admin/templates", &root).await);
         let names: Vec<&str> = all.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names, vec!["blog", "tpl-a", "tpl-b"]);
+        assert_eq!(names, vec!["blog", "docs", "news", "tpl-a", "tpl-b"]);
         assert!(all[0]["deployedAt"].is_null() && all[0]["bundled"] == true, "{all}");
 
         let switch = format!("/api/admin/workspaces/{ws}/template");

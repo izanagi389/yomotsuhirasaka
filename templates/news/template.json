@@ -1,0 +1,58 @@
+{
+  "$schema": "../../cli/schema/template.schema.json",
+  "locales": ["ja", "en"],
+  "defaultLocale": "ja",
+  "body": {
+    "embedProviders": ["www.youtube.com", "www.youtube-nocookie.com"]
+  },
+  "contentTypes": [
+    {
+      "name": "article",
+      "label": { "ja": "記事", "en": "Article" },
+      "description": "ニュースの記事",
+      "urlTemplate": "https://example.com/{locale}/news/{slug}",
+      "titleField": "title",
+      "summaryField": "summary",
+      "aiMarkdown": { "title": "title", "meta": ["summary"], "fields": ["body"], "relations": ["related"] },
+      "listLimit": 50,
+      "fields": [
+        { "name": "title", "label": { "ja": "タイトル", "en": "Title" }, "type": "text", "required": true, "searchable": true, "description": "記事の見出し" },
+        { "name": "slug", "label": { "ja": "スラッグ", "en": "Slug" }, "type": "slug", "required": true, "description": "URLに使う名前（英小文字・数字・ハイフン）" },
+        { "name": "summary", "label": { "ja": "要約", "en": "Summary" }, "type": "text", "description": "一覧や検索結果に出す短い説明" },
+        { "name": "body", "label": { "ja": "本文", "en": "Body" }, "type": "richtext", "required": true, "searchable": true },
+        { "name": "thumbnail", "label": { "ja": "サムネイル", "en": "Thumbnail" }, "type": "image", "description": "一覧やSNSでの共有に使う画像" },
+        { "name": "related", "label": { "ja": "関連記事", "en": "Related entries" }, "type": "reference", "referenceTo": "article", "multiple": true, "description": "関連する記事" },
+        { "name": "authors", "label": { "ja": "記者", "en": "Reporters" }, "type": "reference", "referenceTo": "author", "multiple": true, "description": "記事を書いた記者" },
+        { "name": "categories", "label": { "ja": "カテゴリー", "en": "Categories" }, "type": "reference", "referenceTo": "category", "multiple": true, "description": "記事が属するカテゴリー" },
+        { "name": "breaking", "label": { "ja": "速報", "en": "Breaking news" }, "type": "boolean", "description": "速報として目立たせる記事か" }
+      ]
+    },
+    {
+      "name": "author",
+      "label": { "ja": "記者", "en": "Reporter" },
+      "description": "記事を書く記者",
+      "urlTemplate": "https://example.com/{locale}/news/author/{slug}",
+      "titleField": "name",
+      "listLimit": 100,
+      "fields": [
+        { "name": "name", "label": { "ja": "名前", "en": "Name" }, "type": "text", "required": true, "description": "記者の名前" },
+        { "name": "slug", "label": { "ja": "スラッグ", "en": "Slug" }, "type": "slug", "required": true, "description": "URLに使う名前（英小文字・数字・ハイフン）" },
+        { "name": "bio", "label": { "ja": "紹介文", "en": "Bio" }, "type": "text", "description": "記者の短い紹介" },
+        { "name": "avatar", "label": { "ja": "顔の画像", "en": "Avatar" }, "type": "image", "description": "記者の顔の画像" }
+      ]
+    },
+    {
+      "name": "category",
+      "label": { "ja": "カテゴリー", "en": "Category" },
+      "description": "記事を分ける大きな分類",
+      "urlTemplate": "https://example.com/{locale}/news/category/{slug}",
+      "titleField": "name",
+      "listLimit": 100,
+      "fields": [
+        { "name": "name", "label": { "ja": "名前", "en": "Name" }, "type": "text", "required": true, "description": "カテゴリーの名前" },
+        { "name": "slug", "label": { "ja": "スラッグ", "en": "Slug" }, "type": "slug", "required": true, "description": "URLに使う名前（英小文字・数字・ハイフン）" },
+        { "name": "description", "label": { "ja": "説明", "en": "Description" }, "type": "text", "description": "カテゴリーのページなどに出す説明" }
+      ]
+    }
+  ]
+}

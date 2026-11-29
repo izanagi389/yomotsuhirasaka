@@ -12,7 +12,11 @@ use serde_json::Value;
 use super::manifest::Manifest;
 
 /// 同梱のテンプレートの名前と、まとめたマニフェストの JSON。
-const BUNDLED: &[(&str, &str)] = &[("blog", include_str!("../../bundled-templates/blog.json"))];
+const BUNDLED: &[(&str, &str)] = &[
+    ("blog", include_str!("../../bundled-templates/blog.json")),
+    ("docs", include_str!("../../bundled-templates/docs.json")),
+    ("news", include_str!("../../bundled-templates/news.json")),
+];
 
 /// 見本の公開URLのひな形の先頭のオリジン（デプロイのときに置き換える）。
 pub const PLACEHOLDER_ORIGIN: &str = "https://example.com";
@@ -97,6 +101,24 @@ mod tests {
             assert!(problems.is_empty(), "{name}: {problems:?}");
         }
         assert!(manifest_for("no-such-template", "https://blog.example.org").is_none());
+    }
+
+    #[test]
+    fn blog_docs_and_news_are_bundled() {
+        assert_eq!(names().collect::<Vec<_>>(), ["blog", "docs", "news"]);
+    }
+
+    #[test]
+    fn every_url_template_of_every_bundled_template_gets_the_site_origin() {
+        for name in names() {
+            let m = manifest_for(name, "https://site.example.org").unwrap();
+            let v = serde_json::to_value(&m).unwrap();
+            for ct in v["contentTypes"].as_array().unwrap() {
+                let t = ct["urlTemplate"].as_str().unwrap();
+                assert!(t.starts_with("https://site.example.org/"), "{name}: {t}");
+            }
+            assert!(same_as_bundled(name, &m), "{name}");
+        }
     }
 
     #[test]
