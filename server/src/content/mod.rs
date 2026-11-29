@@ -1,5 +1,6 @@
 //! 記事: 本文の検証、フィールド、下書き（03-content-and-editing.md）。
 
+pub mod acyclic;
 pub mod body;
 pub mod corrections;
 pub mod datetime;

@@ -460,6 +460,10 @@
           "type": "boolean",
           "default": false
         },
+        "acyclic": {
+          "description": "親をたどって自分に戻らず、親の数を10以下に保つか（自分のコンテンツタイプを指す単数の参照だけ。docs の親ページ）。",
+          "type": "boolean"
+        },
         "integer": {
           "description": "整数だけを受け付けるか（数値のフィールドだけ）。整数は配信APIで Int（32ビット）、そうでなければ Float で返す。",
           "type": "boolean"

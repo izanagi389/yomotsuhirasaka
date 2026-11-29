@@ -77,6 +77,22 @@ test("only text and richtext fields can be searchable (same rule as the server)"
   ]);
 });
 
+test("only a single reference to its own content type can be acyclic (same rule as the server)", () => {
+  const fields = [
+    { name: "parent", type: "reference", referenceTo: "page", acyclic: true },
+    { name: "parents", type: "reference", referenceTo: "page", multiple: true, acyclic: true },
+    { name: "other", type: "reference", referenceTo: "post", acyclic: true },
+    { name: "title", type: "text", acyclic: true },
+    { name: "links", type: "group", fields: [{ name: "to", type: "reference", referenceTo: "page", acyclic: true }] },
+  ];
+  assert.deepEqual(checkTemplateFunctions({ contentTypes: [{ name: "page", fields }] }), [
+    "contentTypes[0].fields[1].acyclic: only a single reference to its own content type can be acyclic",
+    "contentTypes[0].fields[2].acyclic: only a single reference to its own content type can be acyclic",
+    "contentTypes[0].fields[3].acyclic: only a single reference to its own content type can be acyclic",
+    "contentTypes[0].fields[4].fields[0].acyclic: only a single reference to its own content type can be acyclic",
+  ]);
+});
+
 test("labels are written only for the admin's languages (ja, en), short and on one line", () => {
   const ok = { label: { ja: "記事", en: "Post" }, fields: [{ name: "title", type: "text", label: { ja: "タイトル" } }] };
   assert.deepEqual(checkTemplateFunctions({ contentTypes: [ok] }), []);

@@ -82,6 +82,19 @@ export function checkTemplateFunctions(template: Json): string[] {
         problems.push(`contentTypes[${i}].fields[${j}].searchable: only text and richtext fields can be searchable`);
       }
     }
+    // 循環しない参照にできるのは、自分のコンテンツタイプを指す単数の参照だけ（グループの中は不可。server/src/schema/manifest.rs と同じ規則）
+    for (const [j, f] of list(ct["fields"]).entries()) {
+      if (!isObject(f)) continue;
+      const path = `contentTypes[${i}].fields[${j}]`;
+      if (f["acyclic"] === true && !(f["type"] === "reference" && f["multiple"] !== true && f["referenceTo"] === ct["name"])) {
+        problems.push(`${path}.acyclic: only a single reference to its own content type can be acyclic`);
+      }
+      for (const [k, inner] of list(f["fields"]).entries()) {
+        if (isObject(inner) && inner["acyclic"] === true) {
+          problems.push(`${path}.fields[${k}].acyclic: only a single reference to its own content type can be acyclic`);
+        }
+      }
+    }
     // 記事のタイトルと要約のフィールド（執筆支援の案を当てる先）は、text のフィールドで、同じフィールドではないこと
     const isText = (name: unknown) => list(ct["fields"]).some((f) => isObject(f) && f["name"] === name && f["type"] === "text");
     for (const key of ["titleField", "summaryField"]) {

@@ -24,7 +24,7 @@ pub enum Breaking {
         field: String,
     },
     /// 受け付ける値が狭まる（選択肢を外す、範囲を狭める、グループの件数の上限を下げる、グループの中のフィールドを
-    /// 外す・型を変える・必須にする、など。2026-11-25）。
+    /// 外す・型を変える・必須にする、`acyclic` を付ける、など。2026-11-25）。
     FieldNarrowed {
         content_type: String,
         field: String,
@@ -109,6 +109,8 @@ pub fn narrowed(old: &Field, new: &Field) -> bool {
     min_raised
         || max_lowered
         || option_removed
+        // 循環しない参照を後から付ける（02-schema-and-delivery-api.md「循環しない参照」）
+        || (new.acyclic && !old.acyclic)
         || new.group_max_items() < old.group_max_items()
         || group_fields_narrowed(old, new)
 }
@@ -210,6 +212,7 @@ mod tests {
     use super::*;
     use crate::schema::manifest::tests::sample;
     use crate::schema::manifest::{FieldType, Label};
+    use serde_json::json;
 
     #[test]
     fn additions_are_not_breaking() {
@@ -316,6 +319,17 @@ mod tests {
             .map(Breaking::describe)
             .collect();
         assert_eq!(found, ["field `post.s` narrows the values it accepts"]);
+    }
+
+    #[test]
+    fn adding_acyclic_narrows_and_removing_it_does_not() {
+        let loose = field(json!({"name": "parent", "type": "reference", "referenceTo": "post"}));
+        let strict = field(
+            json!({"name": "parent", "type": "reference", "referenceTo": "post", "acyclic": true}),
+        );
+        assert!(narrowed(&loose, &strict));
+        assert!(!narrowed(&strict, &loose));
+        assert!(!shape_changed(&loose, &strict));
     }
 
     #[test]
