@@ -161,3 +161,64 @@ async fn server_admins_deploy_the_bundled_blog_template_from_the_admin() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn the_bundled_docs_and_news_templates_deploy_and_take_entries() {
+    with_scratch(|app, migration| async move {
+        let server = start(config(&app, &migration)).await;
+        create_user(&server.pool, "root@example.test", true).await;
+        let root = login(&server, "root@example.test", PASSWORD).await;
+        let (secret, _) = enroll(&server, &root).await;
+        let docs = workspace_with_template(&server, &root, "D", "docs").await;
+        let news = workspace_with_template(&server, &root, "N", "news").await;
+        forget_used_steps(&server.pool, "root@example.test").await;
+        let res = send(
+            &server,
+            "POST",
+            "/api/admin/session/reauth",
+            &root,
+            Some(&format!("{{\"totpCode\":\"{}\"}}", code(&secret, 0))),
+        )
+        .await;
+        assert!(res.status < 300, "{}", res.body);
+
+        for name in ["docs", "news"] {
+            let res = send(
+                &server,
+                "POST",
+                &format!("/api/admin/bundled-templates/{name}/deploy"),
+                &root,
+                Some(SITE),
+            )
+            .await;
+            assert_eq!(res.status, 200, "{name}: {}", res.body);
+        }
+        let list: Value = serde_json::from_str(&get(&server, LIST, &root).await.body).unwrap();
+        for name in ["blog", "docs", "news"] {
+            assert!(
+                list.as_array().unwrap().iter().any(|t| t["name"] == name),
+                "{name}: {list}"
+            );
+        }
+
+        for (ws, body) in [
+            (
+                docs,
+                r#"{"contentType":"page","fields":{"title":"t","slug":"v2-install","order":0}}"#,
+            ),
+            (docs, r#"{"contentType":"version","fields":{"name":"2.0","slug":"v2","status":"supported"}}"#),
+            (news, r#"{"contentType":"article","fields":{"title":"t","slug":"s","breaking":true}}"#),
+        ] {
+            let res = send(
+                &server,
+                "POST",
+                &format!("/api/admin/workspaces/{ws}/entries"),
+                &root,
+                Some(body),
+            )
+            .await;
+            assert_eq!(res.status, 201, "{body}: {}", res.body);
+        }
+    })
+    .await;
+}
