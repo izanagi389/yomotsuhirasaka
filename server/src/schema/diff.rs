@@ -210,9 +210,9 @@ pub fn breaking_changes(old: Option<&Manifest>, new: &Manifest) -> Vec<Breaking>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::schema::manifest::tests::sample;
     use crate::schema::manifest::{FieldType, Label};
     use serde_json::json;
+    use yomi_schema::testing::sample;
 
     #[test]
     fn additions_are_not_breaking() {

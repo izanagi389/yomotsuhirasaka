@@ -14,21 +14,14 @@ use uuid::Uuid;
 
 use crate::keys::KeyRing;
 
+pub use yomi_schema::secret_names::{MAX_NAME_CHARS, valid_name};
+
 /// ワークスペースごとの数の上限。
 pub const MAX_SECRETS: i64 = 50;
 /// 値の大きさの上限（バイト）。
 pub const MAX_VALUE_BYTES: usize = 4096;
-/// 名前の長さの上限。
-pub const MAX_NAME_CHARS: usize = 64;
 
 const RFC3339: &str = r#"'YYYY-MM-DD"T"HH24:MI:SS"Z"'"#;
-
-/// 名前として正しいか（英字で始まる、英数字と `_`）。
-pub fn valid_name(name: &str) -> bool {
-    name.len() <= MAX_NAME_CHARS
-        && name.starts_with(|c: char| c.is_ascii_alphabetic())
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-}
 
 /// 暗号化のAAD。
 pub fn aad(workspace_id: Uuid, name: &str) -> Vec<u8> {

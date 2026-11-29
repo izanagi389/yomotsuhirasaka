@@ -17,7 +17,7 @@ export interface CustomAttrDecl {
   description?: string;
 }
 
-/** カスタムノードの宣言（server/src/schema/manifest.rs の CustomNode のうち、エディタが使う部分）。 */
+/** カスタムノードの宣言（crates/schema/src/manifest.rs の CustomNode のうち、エディタが使う部分）。 */
 export interface CustomNodeDecl {
   name: string;
   inline?: boolean;

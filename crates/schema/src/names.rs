@@ -12,7 +12,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::schema::manifest::Manifest;
+use crate::manifest::Manifest;
 
 /// CMSが使う型の名前。
 pub const QUERY_TYPE: &str = "Query";
@@ -157,7 +157,7 @@ pub fn problems(m: &Manifest) -> Vec<String> {
             }
         }
         for (j, f) in ct.fields.iter().enumerate() {
-            if f.kind == crate::schema::manifest::FieldType::Group {
+            if f.kind == crate::manifest::FieldType::Group {
                 let t = group_item_type(&ct.name, &f.name);
                 if RESERVED_TYPES.contains(&t.as_str()) || !types.insert(t) {
                     problems.push(format!(
@@ -166,7 +166,7 @@ pub fn problems(m: &Manifest) -> Vec<String> {
                 }
             }
             // 本文のフィールドは `<名前>Html`・`<名前>Markdown` も置く
-            if f.kind == crate::schema::manifest::FieldType::Richtext
+            if f.kind == crate::manifest::FieldType::Richtext
                 && format!("{}Markdown", f.name) == AI_MARKDOWN_FIELD
             {
                 problems.push(format!(
@@ -215,7 +215,7 @@ mod tests {
 
     #[test]
     fn collisions_are_reported() {
-        let mut m = crate::schema::manifest::tests::sample();
+        let mut m = crate::testing::sample();
         assert!(problems(&m).is_empty());
         let mut other = m.content_types[0].clone();
         other.name = "post_list".into();

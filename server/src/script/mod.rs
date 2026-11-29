@@ -23,12 +23,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use rquickjs::{Context, Ctx, Function, Module, Object, Runtime, Value as JsValue};
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tokio::sync::Semaphore;
 
 pub use host::Host;
+// 関数の宣言の型と上限は、テンプレートの定義と同じクレートに置く（CLI の WebAssembly でも使うため）
+pub use yomi_schema::script::{MAX_SOURCE_BYTES, Permission, Script};
 
 /// 本文の変換器（`packages/converter` をビルドしたもの。`npm run sync:server -w @yomotsuhirasaka/converter` で更新する）。
 pub const CONVERTER_SOURCE: &str = include_str!("converter.js");
@@ -51,8 +52,6 @@ pub struct Rendered {
     pub html: String,
 }
 
-/// 関数のソースの大きさの上限（バイト）。
-pub const MAX_SOURCE_BYTES: usize = 512 * 1024;
 /// 関数が返すURLの長さの上限。
 const MAX_URL_LEN: usize = 2000;
 /// 公開前のフックが返せる理由の数と、1つの理由の長さの上限。
@@ -60,40 +59,6 @@ const MAX_HOOK_ERRORS: usize = 20;
 const MAX_HOOK_MESSAGE_CHARS: usize = 500;
 /// JSのスタックの上限（バイト）。ブロッキング用のスレッドのスタック（2MB）より十分に小さくする。
 const MAX_STACK_BYTES: usize = 512 * 1024;
-
-/// 関数が権限として宣言できるホスト関数（04-hooks.md「外部へのアクセス」）。
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
-)]
-pub enum Permission {
-    /// 同じワークスペースの公開中の記事を読む（`yomi.content.get(id)`）。
-    #[serde(rename = "content.read")]
-    ContentRead,
-    /// 外部へHTTPで送る（`yomi.http.fetch(url, options)`）。非同期のフックだけ。宛先は `allowedHosts` に限る。
-    #[serde(rename = "http.fetch")]
-    HttpFetch,
-    /// ワークスペースに登録した秘密を読む（`yomi.secrets.get(name)`）。非同期のフックだけ。名前は `secrets` に宣言する。
-    #[serde(rename = "secrets.read")]
-    SecretsRead,
-}
-
-/// テンプレートに書かれた関数（CLIがTSをJSに変換して入れる。Q49）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Script {
-    /// ESモジュールのJSのソース。既定のエクスポートが関数本体。
-    pub source: String,
-    /// 呼べるホスト関数。ここにないものは呼べない（INV-HOOK-02）。
-    #[serde(default)]
-    pub permissions: Vec<Permission>,
-    /// `http.fetch` で送ってよいホスト名かIPアドレス。ここにあっても、内部向けのアドレスの遮断などの
-    /// 外部への送信の検査は外れない（13-security.md「外部への送信」、INV-HOOK-05）。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub allowed_hosts: Vec<String>,
-    /// `secrets.read` で読む秘密の名前。ここにない名前は読めない（値はワークスペースに登録する）。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub secrets: Vec<String>,
-}
 
 /// 1回の実行の上限（Q89）。
 #[derive(Debug, Clone, Copy)]

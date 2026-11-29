@@ -1,4 +1,4 @@
-// 管理APIが返す、スキーマと記事の形（server/src/schema/manifest.rs、server/src/content/*.rs）。
+// 管理APIが返す、スキーマと記事の形（crates/schema/src/manifest.rs、server/src/content/*.rs）。
 import type { JSONContent } from "@tiptap/core";
 import type { ManifestBody } from "@yomotsuhirasaka/editor-schema";
 
@@ -42,7 +42,7 @@ export interface Field {
   maxItems?: number;
 }
 
-/** 選択肢のフィールドの1つの値（server/src/schema/manifest.rs の SelectOption）。 */
+/** 選択肢のフィールドの1つの値（crates/schema/src/manifest.rs の SelectOption）。 */
 export interface SelectOption {
   value: string;
   label?: Label;
