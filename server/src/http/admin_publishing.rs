@@ -126,6 +126,14 @@ pub(super) fn refused(r: Refused) -> ApiError {
                 f.describe()
             ),
         ),
+        Refused::Reference(p) => ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            p.code(),
+            format!(
+                "This entry cannot be published because {}. Choose another parent.",
+                p.describe()
+            ),
+        ),
         Refused::HookFailed(f) => ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             "hook_failed",

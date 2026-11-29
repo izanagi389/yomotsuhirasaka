@@ -19,7 +19,7 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::entries::{self, Draft};
-use super::{fields, groups, sections};
+use super::{acyclic, fields, groups, sections};
 use crate::schema::manifest::{ContentType, FieldType, Manifest};
 use crate::script::{Engine, Failure, Host};
 
@@ -61,6 +61,8 @@ pub enum Refused {
     ConversionFailed(Failure),
     /// 版の数の上限に達した（記事ごと、またはワークスペースごと）。
     TooManyVersions,
+    /// `acyclic` の参照の親をたどると自分に戻るか、親の数が上限を超える（INV-SCH-11）。
+    Reference(acyclic::Problem),
 }
 
 /// 版の数の上限（第三者の確認の R14）。公開のたびに全フィールドのコピーが増えるので、ディスクを埋めさせない。
@@ -407,6 +409,17 @@ pub async fn check_before_publish(
     };
     let latest = latest_version(conn, entry_id).await?;
     let mut problems = problems(manifest, ct, &draft);
+    if let Err(p) = acyclic::check(
+        conn,
+        ct,
+        draft.translation_group_id,
+        &draft.locale,
+        &draft.fields,
+    )
+    .await?
+    {
+        problems.push(format!("reference: {}", p.describe()));
+    }
     match before_publish(scripts, ct, &draft).await {
         Ok(reasons) => problems.extend(reasons.into_iter().map(|r| format!("hook: {r}"))),
         Err(f) => problems.push(format!(
@@ -491,6 +504,17 @@ async fn prepare(
     };
     if let Err(r) = check(manifest, ct, draft) {
         return Ok(Err(r));
+    }
+    if let Err(p) = acyclic::check(
+        conn,
+        ct,
+        draft.translation_group_id,
+        &draft.locale,
+        &draft.fields,
+    )
+    .await?
+    {
+        return Ok(Err(Refused::Reference(p)));
     }
     match before_publish(scripts, ct, draft).await {
         Ok(reasons) if reasons.is_empty() => {}
@@ -607,9 +631,11 @@ pub async fn prepare_scheduled(
     prepare(conn, manifest, scripts, entry_id, &draft).await
 }
 
-/// 準備済みの予約版を公開する（予約の時刻に）。公開日時は実際に公開した日時。URLの重なりはこの時点でも確かめる。
+/// 準備済みの予約版を公開する（予約の時刻に）。公開日時は実際に公開した日時。URLの重なりと、`acyclic` の参照の
+/// 親（予約してから変わりうる。INV-SCH-11）は、この時点でも確かめる。
 pub async fn publish_prepared(
     conn: &mut PgConnection,
+    manifest: &Manifest,
     entry_id: Uuid,
     prepared: &Prepared,
     published_by: Uuid,
@@ -620,6 +646,18 @@ pub async fn publish_prepared(
     };
     if url_taken(conn, &prepared.url, entry_id).await? {
         return Ok(Err(Refused::UrlTaken));
+    }
+    let (content_type, locale, group): (String, String, Uuid) = sqlx::query_as(
+        "SELECT content_type, locale, translation_group_id FROM entries WHERE id = $1",
+    )
+    .bind(entry_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    let Some(ct) = manifest.content_type(&content_type) else {
+        return Ok(Err(Refused::NotFound));
+    };
+    if let Err(p) = acyclic::check(conn, ct, group, &locale, &prepared.fields).await? {
+        return Ok(Err(Refused::Reference(p)));
     }
     let number = latest_version(conn, entry_id)
         .await?

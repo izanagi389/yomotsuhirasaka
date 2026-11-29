@@ -381,7 +381,7 @@ pub async fn run(state: &AppState, payload: &[u8], attempts: i32) -> anyhow::Res
     };
     let ws = job.workspace_id;
     // まだテンプレートを適用していないワークスペースには、予約もない
-    let (Some(_), Some(db)) = (
+    let (Some(applied), Some(db)) = (
         applied_schema(&state.pool, ws).await?,
         workspace_db::lookup(&state.pool, ws).await?,
     ) else {
@@ -396,6 +396,7 @@ pub async fn run(state: &AppState, payload: &[u8], attempts: i32) -> anyhow::Res
     };
     let failure: &'static str = match publishing::publish_prepared(
         &mut tx,
+        &applied.manifest,
         entry_id,
         &prepared,
         by,
@@ -415,6 +416,7 @@ pub async fn run(state: &AppState, payload: &[u8], attempts: i32) -> anyhow::Res
         Err(Refused::UrlTaken) => "url_taken",
         Err(Refused::NotFound) => "entry_not_found",
         Err(Refused::TooManyVersions) => "too_many_versions",
+        Err(Refused::Reference(p)) => p.code(),
         Err(_) => "cannot_publish",
     };
     if elapsed >= scheduling::GIVE_UP_AFTER_SECONDS {

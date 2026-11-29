@@ -119,6 +119,7 @@ pub async fn import(
                     format!("the body could not be converted because {}", f.describe())
                 }
                 Refused::TooManyVersions => "the version limit was reached".to_owned(),
+                Refused::Reference(p) => p.describe(),
                 Refused::HookFailed(f) => {
                     format!("the beforePublish hook failed because {}", f.describe())
                 }

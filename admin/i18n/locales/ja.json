@@ -165,6 +165,8 @@
     "url_function_failed": "テンプレートのURL生成関数に問題があり、公開URLを作れませんでした。テンプレートの開発者に直してもらってください。",
     "publish_rejected_by_hook": "テンプレートの公開前のフックが、公開を止めました。",
     "hook_failed": "テンプレートの公開前のフックに問題があり、公開できませんでした。テンプレートの開発者に直してもらってください。",
+    "reference_cycle": "親をたどると、この記事に戻ってしまうため、公開できません。別の親を選んでください。",
+    "reference_too_deep": "この記事か、その下の記事の親が10を超えるため、公開できません。もっと上の階層の親を選んでください。",
     "schema_not_deployed": "このワークスペースには、まだスキーマが適用されていません。",
     "unsupported_media_type": "この形式の画像は使えません。",
     "invalid_image": "画像を読み込めませんでした。",
@@ -970,7 +972,9 @@
       "url_taken": "公開URLが、公開中の別の記事と重なっています",
       "schema_migration_pending": "スキーマの移行を待っています",
       "entry_not_found": "記事が見つかりません",
-      "cannot_publish": "公開できません"
+      "cannot_publish": "公開できません",
+      "reference_cycle": "親をたどると、この記事に戻ります",
+      "reference_too_deep": "この記事か、その下の記事の親が10を超えます"
     }
   },
   "editLock": {

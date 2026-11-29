@@ -82,6 +82,9 @@ pub struct Field {
     /// 複数の値を持つか（参照と選択肢のフィールドだけ）。
     #[serde(default)]
     pub multiple: bool,
+    /// 親をたどって自分に戻らず、親の数を10以下に保つか（自分のコンテンツタイプを指す単数の参照だけ。docs の親ページ）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub acyclic: bool,
     /// 整数だけを受け付けるか（数値のフィールドだけ）。整数は配信APIで Int（32ビット）、そうでなければ Float で返す。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub integer: bool,
@@ -1005,7 +1008,7 @@ pub fn validate(m: &Manifest) -> Vec<String> {
             &format!("{path}.fields"),
             &ct.fields,
             &type_names,
-            false,
+            Some(&ct.name),
         ));
         // URLを作るためのスラッグ
         let slugs = ct
@@ -1020,12 +1023,13 @@ pub fn validate(m: &Manifest) -> Vec<String> {
     problems
 }
 
-/// フィールドの一覧の検査（コンテンツタイプの直下と、グループの中。`in_group` はグループの中か）。
+/// フィールドの一覧の検査（コンテンツタイプの直下と、グループの中）。`owner` は直下のフィールドの持ち主の
+/// コンテンツタイプの名前で、グループの中なら None。
 fn fields_problems(
     path: &str,
     fields: &[Field],
     type_names: &BTreeSet<&str>,
-    in_group: bool,
+    owner: Option<&str>,
 ) -> Vec<String> {
     let mut problems = Vec::new();
     let mut seen = BTreeSet::new();
@@ -1039,7 +1043,7 @@ fn fields_problems(
         if !seen.insert(f.name.as_str()) {
             problems.push(format!("{fpath}.name: duplicated"));
         }
-        if in_group {
+        if owner.is_none() {
             // 各件の固定のID（Q10）を `id` に置くため
             if f.name == GROUP_ITEM_ID_KEY {
                 problems.push(format!(
@@ -1053,6 +1057,16 @@ fn fields_problems(
             }
         }
         problems.extend(field_problems(&fpath, f, type_names));
+        // 循環しない参照（02-schema-and-delivery-api.md「循環しない参照」）
+        if f.acyclic
+            && !(f.kind == FieldType::Reference
+                && !f.multiple
+                && owner.is_some_and(|o| f.reference_to.as_deref() == Some(o)))
+        {
+            problems.push(format!(
+                "{fpath}.acyclic: only a single reference to its own content type can be acyclic"
+            ));
+        }
     }
     problems
 }
@@ -1188,7 +1202,7 @@ fn group_problems(fpath: &str, f: &Field, type_names: &BTreeSet<&str>) -> Vec<St
         &format!("{fpath}.fields"),
         &f.fields,
         type_names,
-        true,
+        None,
     ));
     problems
 }
@@ -1277,6 +1291,53 @@ pub(crate) mod tests {
     #[test]
     fn sample_is_valid() {
         assert_eq!(validate(&sample()), Vec::<String>::new());
+    }
+
+    #[test]
+    fn only_a_single_reference_to_its_own_type_can_be_acyclic() {
+        let with = |field: serde_json::Value| -> Vec<String> {
+            let mut m = sample();
+            m.content_types[0]
+                .fields
+                .push(serde_json::from_value(field).unwrap());
+            validate(&m)
+        };
+        let acyclic_problem = |problems: &[String]| {
+            problems
+                .iter()
+                .any(|p| p.contains("fields[4].acyclic: only a single reference"))
+        };
+        assert_eq!(
+            with(
+                json!({"name": "parent", "type": "reference", "referenceTo": "post", "acyclic": true})
+            ),
+            Vec::<String>::new()
+        );
+        for field in [
+            json!({"name": "parent", "type": "reference", "referenceTo": "post", "multiple": true, "acyclic": true}),
+            json!({"name": "parent", "type": "text", "acyclic": true}),
+        ] {
+            assert!(acyclic_problem(&with(field.clone())), "{field}");
+        }
+        // 別のタイプを指す参照
+        let mut m = sample();
+        m.content_types.push(m.content_types[0].clone());
+        m.content_types[1].name = "page".into();
+        m.content_types[1].url_template = "https://example.com/{locale}/page/{slug}".into();
+        m.content_types[0].fields.push(
+            serde_json::from_value(json!({"name": "parent", "type": "reference", "referenceTo": "page", "acyclic": true})).unwrap(),
+        );
+        assert!(acyclic_problem(&validate(&m)));
+        // グループの中の参照
+        let problems = with(json!({"name": "links", "type": "group", "fields": [
+            {"name": "parent", "type": "reference", "referenceTo": "post", "acyclic": true}
+        ]}));
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("fields[4].fields[0].acyclic")),
+            "{problems:?}"
+        );
     }
 
     #[test]

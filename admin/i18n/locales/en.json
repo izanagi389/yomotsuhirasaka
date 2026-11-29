@@ -165,6 +165,8 @@
     "url_function_failed": "The public URL could not be made because of a problem in the template's URL function. Ask the template developer to fix it.",
     "publish_rejected_by_hook": "The template's beforePublish hook stopped publishing.",
     "hook_failed": "The template's beforePublish hook has a problem, so the entry could not be published. Ask the template developer to fix it.",
+    "reference_cycle": "Following the parents leads back to this entry, so it cannot be published. Choose another parent.",
+    "reference_too_deep": "This entry or an entry under it would have more than 10 parents, so it cannot be published. Choose a parent nearer the top.",
     "schema_not_deployed": "No schema has been applied to this workspace yet.",
     "unsupported_media_type": "This image format is not supported.",
     "invalid_image": "The image could not be read.",
@@ -970,7 +972,9 @@
       "url_taken": "Another published entry uses the same URL",
       "schema_migration_pending": "Waiting for a schema migration",
       "entry_not_found": "The entry was not found",
-      "cannot_publish": "Cannot publish"
+      "cannot_publish": "Cannot publish",
+      "reference_cycle": "Following the parents leads back to this entry",
+      "reference_too_deep": "This entry or an entry under it would have more than 10 parents"
     }
   },
   "editLock": {

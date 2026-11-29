@@ -5,6 +5,8 @@
 //!   公開中の版と予約版では、グループの中の必須のフィールドがそろっていることも確かめる（下書きは書きかけでよい）。
 //! - グループの中で外したフィールドと型を変えたフィールドの値は、直下のフィールドの列と同じく消す（下書きから取り除く）。
 //!   公開中の版と予約版には残るが、配信では新しい定義にないものとして読まない。
+//! - `acyclic` を後から付ける変更では、公開中の版と予約版の親をたどり、循環か親の数の上限を超えるものがあれば止める
+//!   （02-schema-and-delivery-api.md「循環しない参照」、INV-SCH-11）。
 
 use std::collections::BTreeSet;
 
@@ -16,7 +18,7 @@ use uuid::Uuid;
 use super::diff::shape_changed;
 use super::manifest::{Field, FieldType, GROUP_ITEM_ID_KEY};
 use super::migrate::{column_name, table_name};
-use crate::content::{fields, groups};
+use crate::content::{acyclic, fields, groups};
 use crate::workspace_db::WorkspaceDb;
 
 /// 移行の失敗の理由に載せる記事の数の上限。
@@ -108,6 +110,9 @@ pub async fn violations(
     .await?;
 
     let mut found = BTreeSet::new();
+    if new.acyclic && !old.acyclic {
+        found.extend(acyclic_violations(conn, db, content_type, &new.name).await?);
+    }
     let rows = drafts
         .iter()
         .map(|r| (r, false))
@@ -119,6 +124,41 @@ pub async fn violations(
         }
     }
     Ok(found.into_iter().take(MAX_LISTED_ENTRIES).collect())
+}
+
+/// `acyclic` を後から付けたフィールドで、約束（INV-SCH-11）を破っている公開中の版と予約版の記事。
+/// 下書きは確かめない（配信に出るのは公開中の版だけ）。予約版は、その版を公開したとして確かめる。
+async fn acyclic_violations(
+    conn: &mut PgConnection,
+    db: &WorkspaceDb,
+    content_type: &str,
+    field: &str,
+) -> Result<Vec<Uuid>> {
+    let schema = &db.schema;
+    let trees = acyclic::load(conn, Some(schema), content_type, field, None).await?;
+    let mut found: Vec<Uuid> = trees.values().flat_map(acyclic::Tree::violating).collect();
+    let scheduled: Vec<(Uuid, String, Uuid, Option<String>)> = sqlx::query_as(crate::sql!(
+        "SELECT e.id, e.locale, e.translation_group_id, s.prepared -> 'fields' ->> $2
+         FROM {schema}.schedules s JOIN {schema}.entries e ON e.id = s.entry_id
+         WHERE s.state = 'pending' AND e.deleted_at IS NULL AND e.content_type = $1"
+    ))
+    .bind(content_type)
+    .bind(field)
+    .fetch_all(&mut *conn)
+    .await?;
+    let empty = acyclic::Tree::default();
+    for (entry, locale, group, parent) in scheduled {
+        let parent = acyclic::parse_parent(parent.as_deref());
+        if trees
+            .get(&locale)
+            .unwrap_or(&empty)
+            .check(group, parent)
+            .is_err()
+        {
+            found.push(entry);
+        }
+    }
+    Ok(found)
 }
 
 /// 下書きのグループの値から、外れたフィールドと型が変わったフィールドの値を取り除く。
