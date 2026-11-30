@@ -46,6 +46,10 @@ ignore = false
 [bans]
 multiple-versions = "allow"
 wildcards = "deny"
+# Path dependencies between our own workspace crates (server -> crates/schema)
+# have no version. They are allowed only because every crate sets
+# publish = false; registry and git dependencies still must not be wildcards.
+allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"
