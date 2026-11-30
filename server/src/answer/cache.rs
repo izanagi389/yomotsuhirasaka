@@ -351,7 +351,7 @@ mod tests {
         assert_ne!(base, k(&a, ws, "ja", "s", "r"));
         // 項目の境目をずらしても、同じキーにならない
         assert_ne!(k(&a, ws, "ja", "sq", ""), k(&a, ws, "ja", "s", "q"));
-        let m = crate::schema::manifest::tests::sample();
+        let m = yomi_schema::testing::sample();
         assert_ne!(settings("model-a", &m, ""), settings("model-b", &m, ""));
         assert_ne!(settings("model-a", &m, ""), settings("model-a", &m, "tone"));
         // 検索の対象のフィールドを変えたら、設定も変わる

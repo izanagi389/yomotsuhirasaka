@@ -4517,6 +4517,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "yomi-schema"
+version = "1.0.0-rc.9"
+dependencies = [
+ "schemars",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "yomi-server"
 version = "1.0.0-rc.9"
 dependencies = [
@@ -4545,7 +4554,6 @@ dependencies = [
  "regex",
  "rquickjs",
  "rustls",
- "schemars",
  "serde",
  "serde_json",
  "sha1 0.11.0",
@@ -4562,6 +4570,7 @@ dependencies = [
  "uuid",
  "webauthn-rs",
  "webpki-roots",
+ "yomi-schema",
 ]
 
 [[package]]

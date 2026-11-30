@@ -1,5 +1,5 @@
 // ドライバーの一部: テストのテンプレート（template.ts の TemplateSpec）を、サーバーのデプロイのAPIが受け取る
-// マニフェスト（server/src/schema/manifest.rs）に組み立てる。
+// マニフェスト（crates/schema/src/manifest.rs）に組み立てる。
 // 本番ではCLIが、テンプレートのJSONとTiptapの拡張機能から同じ形を作る。ここでは、Tiptapの標準の拡張機能
 // （StarterKit と Link）と、CMSの画像（image）・埋め込み（embed）の定義を、名前から引いて書き出す。
 

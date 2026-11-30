@@ -10,7 +10,7 @@ import type { NodeType, Schema } from "@tiptap/pm/model";
 import type { CustomNodeDecl } from "./custom.ts";
 import { ANCHOR_ATTR } from "./nodes.ts";
 
-/** マニフェストの本文のノードの定義（server/src/schema/manifest.rs の BodyNode）。 */
+/** マニフェストの本文のノードの定義（crates/schema/src/manifest.rs の BodyNode）。 */
 export interface BodyNode {
   name: string;
   children?: string[];

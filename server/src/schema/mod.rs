@@ -3,7 +3,7 @@
 pub mod bundled;
 pub mod deploy;
 pub mod diff;
-pub mod manifest;
+pub use yomi_schema::manifest;
 pub mod migrate;
 pub mod narrowing;
 pub mod switch;

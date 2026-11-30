@@ -53,7 +53,7 @@ scripts/cargo-db-test.sh --test admin_auth   # 一部だけ
   - 読みやすさを下げるもの: `too_many_lines`、`assert_is_empty`、`format_collect`、`similar_names`
 - 対象外でも、関数は短く保つ（`code-quality` の「小さく保つ」）。`too_many_lines` を外したのは、既存の長い関数の分割を lint の修正と混ぜないため。
 - 説明文の固有名詞（`MaxMind`、`IdP` など）を `doc_markdown` がコード名と誤認するときは、バッククォートで囲まずに `clippy.toml` の `doc-valid-idents` に足す。日本語に続けて書くと1語と見なされるので、前後に空白を入れる。
-- `schema::manifest` の型の説明文は、テンプレートの JSON Schema（`cli/schema/template.schema.json`）に出る。lint のために文を変えず、理由を書いた `#[allow]` にする。
+- `yomi_schema::manifest`（`crates/schema`）の型の説明文は、テンプレートの JSON Schema（`cli/schema/template.schema.json`）に出る。lint のために文を変えず、理由を書いた `#[allow]` にする。
 
 - 数値の型変換（`as`）は、切り捨てやあふれが起きないことが明らかな場合を除き、`try_from` などで失敗を扱う。
 - lint を `#[allow(...)]` で黙らせるときは、理由をコメントに書く。

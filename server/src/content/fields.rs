@@ -324,8 +324,8 @@ pub fn is_empty(v: Option<&Value>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::schema::manifest::tests::sample;
     use serde_json::json;
+    use yomi_schema::testing::sample;
 
     fn conv(v: &Value) -> Result<Vec<(String, Column)>, Vec<String>> {
         let m = sample();

@@ -1,6 +1,6 @@
 // テンプレートの関数（URL生成関数・フック・カスタムノードの変換関数）を書くための型。
 // 使い方: `import type { ... } from "@yomotsuhirasaka/cli/types";`（型だけなので、CLIがJSにするときに消える）
-// 受け取る値と返す値は docs/decisions/04-hooks.md と server/src/schema/manifest.rs の Hooks・CustomNode を参照。
+// 受け取る値と返す値は docs/decisions/04-hooks.md と crates/schema/src/manifest.rs の Hooks・CustomNode を参照。
 
 /** 本文のノード（Tiptap の JSON）。 */
 export interface CustomNode {

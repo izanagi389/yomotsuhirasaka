@@ -1,5 +1,5 @@
 // テンプレートの関数（と検索の対象・タイトルと要約のフィールドの指定）の、サーバーと同じ規則による早めの検査（13-security.md「デプロイ」: 判定はサーバーが行い、ここは早く知らせるだけ）。
-// サーバーの検査は server/src/schema/manifest.rs（INV-NODE-01、INV-HOOK-01）。
+// サーバーの検査は crates/schema/src/manifest.rs（INV-NODE-01、INV-HOOK-01）。
 
 type Json = Record<string, unknown>;
 const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -10,7 +10,7 @@ const SYNC_HOOKS = ["beforeSave", "beforePublish"];
 const LABEL_LANGUAGES = ["ja", "en"];
 const MAX_LABEL_CHARS = 50;
 
-/** 表示名の検査（server/src/schema/manifest.rs の check_label と同じ規則）。 */
+/** 表示名の検査（crates/schema/src/manifest.rs の check_label と同じ規則）。 */
 function checkLabel(path: string, label: unknown, problems: string[]): void {
   if (label === undefined) return;
   if (!isObject(label)) {
@@ -76,13 +76,13 @@ export function checkTemplateFunctions(template: Json): string[] {
     for (const [j, f] of list(ct["fields"]).entries()) {
       if (isObject(f)) checkLabel(`contentTypes[${i}].fields[${j}].label`, f["label"], problems);
     }
-    // 検索・質問応答の対象にできるのは text と richtext だけ（server/src/schema/manifest.rs と同じ規則）
+    // 検索・質問応答の対象にできるのは text と richtext だけ（crates/schema/src/manifest.rs と同じ規則）
     for (const [j, f] of list(ct["fields"]).entries()) {
       if (isObject(f) && f["searchable"] === true && f["type"] !== "text" && f["type"] !== "richtext") {
         problems.push(`contentTypes[${i}].fields[${j}].searchable: only text and richtext fields can be searchable`);
       }
     }
-    // 循環しない参照にできるのは、自分のコンテンツタイプを指す単数の参照だけ（グループの中は不可。server/src/schema/manifest.rs と同じ規則）
+    // 循環しない参照にできるのは、自分のコンテンツタイプを指す単数の参照だけ（グループの中は不可。crates/schema/src/manifest.rs と同じ規則）
     for (const [j, f] of list(ct["fields"]).entries()) {
       if (!isObject(f)) continue;
       const path = `contentTypes[${i}].fields[${j}]`;

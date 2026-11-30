@@ -722,7 +722,7 @@ fn script_problems(path: &str, s: &crate::script::Script, is_async: bool) -> Vec
         problems.push(format!("{path}.secrets: at most {MAX_DECLARED_SECRETS}"));
     }
     for (i, name) in s.secrets.iter().enumerate() {
-        if !crate::hook_secrets::valid_name(name) {
+        if !crate::secret_names::valid_name(name) {
             problems.push(format!(
                 "{path}.secrets[{i}]: must start with a letter and use only letters, digits and underscores"
             ));
@@ -870,7 +870,7 @@ pub fn validate(m: &Manifest) -> Vec<String> {
         }
     }
     // 配信API（GraphQL）の名前がぶつからないこと
-    problems.extend(crate::delivery::names::problems(m));
+    problems.extend(crate::names::problems(m));
     // CMSが意味を知っているノードは、検証と公開の検査に使う属性を持たなければならない（Q75, Q97）
     for (i, n) in body.nodes.iter().enumerate() {
         let needed: &[&str] = match n.name.as_str() {
@@ -1253,40 +1253,10 @@ pub fn types_by_name(m: &Manifest) -> BTreeMap<&str, &ContentType> {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
+    use crate::testing::sample;
     use serde_json::json;
-
-    pub fn sample() -> Manifest {
-        serde_json::from_str(
-            r#"{
-              "locales": ["ja", "en"],
-              "defaultLocale": "ja",
-              "body": {
-                "nodes": [
-                  {"name": "doc", "children": ["paragraph"]},
-                  {"name": "paragraph", "children": ["text"], "marks": true},
-                  {"name": "text"}
-                ],
-                "marks": [{"name": "bold"}, {"name": "link", "attrs": ["href"]}],
-                "embedProviders": ["www.youtube.com"]
-              },
-              "contentTypes": [{
-                "name": "post",
-                "urlTemplate": "https://example.com/{locale}/blog/{slug}",
-                "listLimit": 20,
-                "devNote": "secret note",
-                "fields": [
-                  {"name": "title", "type": "text", "required": true},
-                  {"name": "slug", "type": "slug", "required": true},
-                  {"name": "body", "type": "richtext"},
-                  {"name": "related", "type": "reference", "referenceTo": "post", "multiple": true, "devNote": "x"}
-                ]
-              }]
-            }"#,
-        )
-        .unwrap()
-    }
 
     #[test]
     fn sample_is_valid() {
@@ -1770,7 +1740,7 @@ pub(crate) mod tests {
     #[test]
     fn template_json_schema_is_up_to_date() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../cli/schema/template.schema.json");
+            .join("../../cli/schema/template.schema.json");
         let generated = format!(
             "{}\n",
             serde_json::to_string_pretty(&template_json_schema()).unwrap()

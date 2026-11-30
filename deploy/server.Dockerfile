@@ -33,6 +33,7 @@ FROM toolchain AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY server ./server
+COPY crates ./crates
 # 質問応答のプロンプトと回答の形（擬似LLMと同じファイルを読む。server/src/answer/format.rs）
 COPY tools/mock-llm/src/format.json ./tools/mock-llm/src/format.json
 RUN cargo build --release --locked -p yomi-server
