@@ -2,12 +2,11 @@
 
 pub mod ai;
 mod ai_groups;
-pub mod answer;
 pub mod data;
 pub mod limiter;
 mod list_filter;
 pub use yomi_schema::names;
 pub mod queries;
+mod resolvers;
 pub mod schema;
-mod template_fields;
 pub mod validate;

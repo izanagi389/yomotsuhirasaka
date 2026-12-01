@@ -46,6 +46,17 @@ pub const ANSWER_FIELD: &str = "answer";
 pub const ANSWER_STREAM_FIELD: &str = "answerStream";
 /// 回答のフィールドの、訪問者の識別子の引数（訪問者ごとの回数制限。13-security.md「チャットボットへの悪用」）。
 pub const VISITOR_ID_ARG: &str = "visitorId";
+/// フィールドの引数の名前。スキーマの形とリゾルバーで同じものを使う（名前を変えたときに、片方だけ古い名前を読むことがないように）。
+pub const ID_ARG: &str = "id";
+pub const SLUG_ARG: &str = "slug";
+pub const LOCALE_ARG: &str = "locale";
+pub const LIMIT_ARG: &str = "limit";
+pub const OFFSET_ARG: &str = "offset";
+pub const FIRST_ARG: &str = "first";
+pub const URL_ARG: &str = "url";
+pub const TEXT_ARG: &str = "text";
+pub const MODE_ARG: &str = "mode";
+pub const QUESTION_ARG: &str = "question";
 pub const SUBSCRIPTION_TYPE: &str = "Subscription";
 pub const ANSWER_TYPE: &str = "YomiAnswer";
 pub const ANSWER_STATUS_TYPE: &str = "YomiAnswerStatus";

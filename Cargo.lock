@@ -4520,6 +4520,7 @@ dependencies = [
 name = "yomi-schema"
 version = "1.0.0-rc.9"
 dependencies = [
+ "async-graphql",
  "schemars",
  "serde",
  "serde_json",

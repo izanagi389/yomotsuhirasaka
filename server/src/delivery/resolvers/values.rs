@@ -1,0 +1,136 @@
+//! CMSが決める値の型（画像・訂正・検索・関連記事・リダイレクト・目録）のリゾルバー。親の値から取り出すだけで、DB を読まない。
+
+use async_graphql::Value as GqlValue;
+use uuid::Uuid;
+use yomi_schema::delivery::resolve::{
+    AiCatalogItemField as Ai, AlternateField as Alt, CorrectionFeedItemField as Feed,
+    CorrectionField as Cor, DeletedAnchorField as Del, FieldResolver, ImageField as Img,
+    RedirectField as Red, RelatedEntryField as Rel, SearchHitField as HitField,
+    SearchMatchField as MatchField, SearchResultField as Res,
+};
+
+use super::super::ai::CatalogItem;
+use super::super::data::{DeliveredImage, Entry};
+use super::{count, enum_value, id, items, optional_text, strings, text, value};
+use crate::content::corrections::{Correction, DeletedAnchor, FeedItem};
+use crate::content::redirects::Rule;
+use crate::search::query::{Availability, Hit, Match, Outcome as SearchOutcome};
+
+pub(super) fn alternate(f: Alt) -> FieldResolver {
+    match f {
+        Alt::Id => value::<Entry, _>(|e| Some(id(e.id))),
+        Alt::Locale => value::<Entry, _>(|e| Some(text(&e.locale))),
+        Alt::Url => value::<Entry, _>(|e| Some(text(&e.url))),
+    }
+}
+
+pub(super) fn image(f: Img) -> FieldResolver {
+    type I = DeliveredImage;
+    match f {
+        Img::Url => value::<I, _>(|i| Some(text(&i.url))),
+        Img::Width => value::<I, _>(|i| Some(GqlValue::from(i.width))),
+        Img::Height => value::<I, _>(|i| Some(GqlValue::from(i.height))),
+        Img::Alt => value::<I, _>(|i| Some(i.alt.clone().map_or(GqlValue::Null, GqlValue::from))),
+        Img::Decorative => value::<I, _>(|i| Some(GqlValue::from(i.decorative))),
+    }
+}
+
+pub(super) fn correction(f: Cor) -> FieldResolver {
+    match f {
+        Cor::CorrectedAt => value::<Correction, _>(|c| Some(text(&c.corrected_at))),
+        Cor::Description => value::<Correction, _>(|c| optional_text(c.description.as_ref())),
+        Cor::Sections => value::<Correction, _>(|c| Some(strings(&c.sections))),
+    }
+}
+
+pub(super) fn deleted_anchor(f: Del) -> FieldResolver {
+    match f {
+        Del::Anchor => value::<DeletedAnchor, _>(|d| Some(text(&d.anchor))),
+        Del::DeletedAt => value::<DeletedAnchor, _>(|d| Some(text(&d.deleted_at))),
+        Del::Description => value::<DeletedAnchor, _>(|d| optional_text(d.description.as_ref())),
+    }
+}
+
+pub(super) fn correction_feed_item(f: Feed) -> FieldResolver {
+    match f {
+        Feed::EntryId => value::<FeedItem, _>(|i| Some(id(i.entry_id))),
+        Feed::ContentType => value::<FeedItem, _>(|i| Some(text(&i.content_type))),
+        Feed::Url => value::<FeedItem, _>(|i| Some(text(&i.url))),
+        Feed::Title => value::<FeedItem, _>(|i| optional_text(i.title.as_ref())),
+        Feed::CorrectedAt => value::<FeedItem, _>(|i| Some(text(&i.corrected_at))),
+        Feed::Description => value::<FeedItem, _>(|i| optional_text(i.description.as_ref())),
+        Feed::Sections => value::<FeedItem, _>(|i| Some(strings(&i.sections))),
+    }
+}
+
+pub(super) fn catalog_item(f: Ai) -> FieldResolver {
+    match f {
+        Ai::EntryId => value::<CatalogItem, _>(|i| Some(id(i.entry_id))),
+        Ai::ContentType => value::<CatalogItem, _>(|i| Some(text(&i.content_type))),
+        Ai::Url => value::<CatalogItem, _>(|i| Some(text(&i.url))),
+        Ai::Title => value::<CatalogItem, _>(|i| optional_text(i.title.as_ref())),
+        Ai::Locale => value::<CatalogItem, _>(|i| Some(text(&i.locale))),
+        Ai::UpdatedAt => value::<CatalogItem, _>(|i| Some(text(&i.updated_at))),
+    }
+}
+
+pub(super) fn search_result(f: Res) -> FieldResolver {
+    let availability = |a: Availability| Some(enum_value(a.name()));
+    match f {
+        Res::Hits => items::<SearchOutcome, _, _>(|o| &o.hits),
+        Res::VectorSearch => value::<SearchOutcome, _>(move |o| availability(o.vector)),
+        Res::KeywordSearch => value::<SearchOutcome, _>(move |o| availability(o.keyword)),
+    }
+}
+
+pub(super) fn search_hit(f: HitField) -> FieldResolver {
+    match f {
+        HitField::EntryId => value::<Hit, _>(|h| Some(id(h.entry_id))),
+        HitField::Locale => value::<Hit, _>(|h| Some(text(&h.locale))),
+        HitField::Url => value::<Hit, _>(|h| optional_text(h.url.as_ref())),
+        HitField::Anchor => value::<Hit, _>(|h| optional_text(h.anchor.as_ref())),
+        HitField::Breadcrumb => value::<Hit, _>(|h| Some(strings(&h.breadcrumb))),
+        HitField::Excerpt => value::<Hit, _>(|h| Some(text(&h.excerpt))),
+        HitField::Matches => items::<Hit, _, _>(|h| &h.matches),
+        HitField::Score => value::<Hit, _>(|h| Some(GqlValue::from(h.score))),
+    }
+}
+
+pub(super) fn search_match(f: MatchField) -> FieldResolver {
+    match f {
+        MatchField::Start => value::<Match, _>(|m| Some(count(m.start))),
+        MatchField::Length => value::<Match, _>(|m| Some(count(m.length))),
+    }
+}
+
+/// 関連記事の1件。
+#[derive(Clone)]
+pub(super) struct RelatedView {
+    pub id: Uuid,
+    pub content_type: String,
+    pub locale: String,
+    pub url: String,
+    pub title: Option<String>,
+    pub pinned: bool,
+    pub score: f64,
+}
+
+pub(super) fn related_entry(f: Rel) -> FieldResolver {
+    match f {
+        Rel::Id => value::<RelatedView, _>(|r| Some(id(r.id))),
+        Rel::ContentType => value::<RelatedView, _>(|r| Some(text(&r.content_type))),
+        Rel::Locale => value::<RelatedView, _>(|r| Some(text(&r.locale))),
+        Rel::Url => value::<RelatedView, _>(|r| Some(text(&r.url))),
+        Rel::Title => value::<RelatedView, _>(|r| optional_text(r.title.as_ref())),
+        Rel::Pinned => value::<RelatedView, _>(|r| Some(GqlValue::from(r.pinned))),
+        Rel::Score => value::<RelatedView, _>(|r| Some(GqlValue::from(r.score))),
+    }
+}
+
+pub(super) fn redirect(f: Red) -> FieldResolver {
+    match f {
+        Red::From => value::<Rule, _>(|r| Some(text(&r.from))),
+        Red::To => value::<Rule, _>(|r| optional_text(r.to.as_ref())),
+        Red::Status => value::<Rule, _>(|r| Some(GqlValue::from(i32::from(r.status)))),
+    }
+}
