@@ -22,9 +22,10 @@ use crate::workspace_db::{self, WorkspaceDb};
 
 /// 記事ごとに保存する候補の数（返す数の上限の3倍。照合で落ちても短くなりにくいように）。
 pub const STORED: usize = 30;
-/// 返す数の既定と上限。
-pub const DEFAULT_FIRST: i64 = 5;
-pub const MAX_FIRST: i64 = 10;
+/// 返す数の既定と上限（配信APIの説明に書くので、スキーマの形と同じ値を使う）。
+pub use yomi_schema::delivery::limits::{
+    RELATED_DEFAULT_FIRST as DEFAULT_FIRST, RELATED_MAX_FIRST as MAX_FIRST,
+};
 /// ほぼ同じ内容とみなす類似度。
 const DUPLICATE_SIMILARITY: f64 = 0.97;
 /// 確認期限切れの記事の点数にかける値。

@@ -50,24 +50,8 @@ const MIN_SIMILARITY: f64 = 0.2;
 /// 「情報なし」の文言がロケールにも英語にもないときの文。
 pub(crate) const NO_INFORMATION_FALLBACK: &str = "No relevant information was found.";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Status {
-    Answered,
-    NoInformation,
-    /// 本文の途中で規則違反（宣言していない番号の引用）を検知した（ストリーミングだけ。配信した後なので、最終判定で示す）。
-    ViolationDetected,
-}
-
-impl Status {
-    /// GraphQL の列挙の値。
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Answered => "ANSWERED",
-            Self::NoInformation => "NO_INFORMATION",
-            Self::ViolationDetected => "VIOLATION_DETECTED",
-        }
-    }
-}
+/// 回答の状態（GraphQL の列挙。スキーマの形と共有する）。
+pub use yomi_schema::delivery::enums::AnswerStatus as Status;
 
 /// 回答の出典（記事の該当セクション）。
 #[derive(Debug, Clone)]

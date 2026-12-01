@@ -36,9 +36,9 @@ use crate::egress::Egress;
 use crate::llm::Llm;
 use crate::schema::manifest::Manifest;
 
-/// `first` の既定と上限。
+/// `first` の既定と上限（上限は配信APIの説明に書くので、スキーマの形と同じ値を使う）。
 pub const DEFAULT_FIRST: i64 = 10;
-pub const MAX_FIRST: i64 = 50;
+pub const MAX_FIRST: i64 = yomi_schema::delivery::limits::SEARCH_MAX_FIRST;
 /// 抜粋の文字数の上限。
 pub const EXCERPT_CHARS: usize = 200;
 /// 検索語の文字数の上限（超える分は使わない。費用を抑えるため）。
@@ -83,51 +83,8 @@ impl Cache {
     }
 }
 
-/// ベクトル検索・キーワード検索が使えるか。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Availability {
-    Available,
-    /// 予算が尽きている（ベクトル検索だけ）。
-    BudgetExhausted,
-    /// 使えない（LLMの接続先や拡張がない）。
-    Disabled,
-}
-
-impl Availability {
-    /// GraphQL の列挙の値。
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Available => "AVAILABLE",
-            Self::BudgetExhausted => "BUDGET_EXHAUSTED",
-            Self::Disabled => "DISABLED",
-        }
-    }
-}
-
-/// 検索の方法。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mode {
-    Hybrid,
-    Vector,
-    Keyword,
-}
-
-impl Mode {
-    pub const ALL: [Mode; 3] = [Mode::Hybrid, Mode::Vector, Mode::Keyword];
-
-    /// GraphQL の列挙の値。
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Hybrid => "HYBRID",
-            Self::Vector => "VECTOR",
-            Self::Keyword => "KEYWORD",
-        }
-    }
-
-    pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|m| m.name() == name)
-    }
-}
+/// ベクトル検索・キーワード検索が使えるか・検索の方法（GraphQL の列挙。スキーマの形と共有する）。
+pub use yomi_schema::delivery::enums::{Availability, SearchMode as Mode};
 
 /// 抜粋の中で、検索語と一致した箇所（UTF-16 の単位の位置と長さ）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
