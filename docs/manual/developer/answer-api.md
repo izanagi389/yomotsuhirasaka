@@ -97,6 +97,75 @@ subscription AskStream($q: String!, $locale: String!, $visitor: String) {
 - 確認期限切れの記事も根拠に使います。出典の `reviewExpired` が true なら、そのことを画面に出すとよいでしょう。
 - `truncated` が true なら、長さの上限で打ち切っています。
 
+## 返る型
+
+`answer` は `YomiAnswer` を返します。`answerStream` は `YomiAnswerEvent`（`YomiAnswerVerdict`・`YomiAnswerDelta`・`YomiAnswerFinal` のどれか）を順に返すので、`__typename` で見分けてください。
+
+ここの表は、CMS のテストでスキーマと照らし合わせています。
+
+### `YomiAnswer`
+
+| フィールド | 型 | 内容 |
+|---|---|---|
+| `status` | `YomiAnswerStatus!` | 回答できたか |
+| `text` | `String!` | 回答の本文（Markdown）。`NO_INFORMATION` ならワークスペースの定型文。表示する前にエスケープする |
+| `truncated` | `Boolean!` | 長さの上限で打ち切ったか |
+| `cached` | `Boolean!` | 回答キャッシュから返したか。訪問者に渡さない |
+| `sources` | `[YomiAnswerSource!]!` | 出典 |
+
+### `YomiAnswerFinal`
+
+ストリーミングの最後に届く、最終の判定です。フィールドは `YomiAnswer` と同じです。
+
+| フィールド | 型 | 内容 |
+|---|---|---|
+| `status` | `YomiAnswerStatus!` | 回答できたか |
+| `text` | `String!` | 最終の本文。それまでに届いた本文をこれで置き換える |
+| `truncated` | `Boolean!` | 長さの上限で打ち切ったか |
+| `cached` | `Boolean!` | 回答キャッシュから返したか。訪問者に渡さない |
+| `sources` | `[YomiAnswerSource!]!` | 出典 |
+
+### `YomiAnswerVerdict`
+
+ストリーミングの最初に届く判定です。`answerable` が `false` なら、本文の断片は届きません。
+
+| フィールド | 型 | 内容 |
+|---|---|---|
+| `answerable` | `Boolean!` | 記事から回答できるか |
+| `sources` | `[YomiAnswerSource!]!` | 出典 |
+
+### `YomiAnswerDelta`
+
+本文の断片です。
+
+| フィールド | 型 | 内容 |
+|---|---|---|
+| `text` | `String!` | 本文の続き |
+
+### `YomiAnswerSource`
+
+回答の根拠にした、公開中の記事のセクションです。
+
+| フィールド | 型 | 内容 |
+|---|---|---|
+| `citation` | `Int!` | 本文の `[1]` のような引用の印の番号 |
+| `entryId` | `ID!` | 記事の ID |
+| `locale` | `String!` | ロケール |
+| `url` | `String` | 公開 URL（アンカーなし）。セクションへは `url#anchor` でリンクする |
+| `anchor` | `String` | セクションのアンカー ID |
+| `breadcrumb` | `[String!]!` | セクションまでの見出し |
+| `versionId` | `ID!` | 根拠にした公開中の版の ID |
+| `lastReviewedAt` | `String` | 最後に内容を確認した日時 |
+| `reviewExpired` | `Boolean!` | 確認期限が切れているか |
+
+### `YomiAnswerStatus`
+
+| 値 | 内容 |
+|---|---|
+| `ANSWERED` | 回答した |
+| `NO_INFORMATION` | 記事に答えがない |
+| `VIOLATION_DETECTED` | ストリーミングの本文が引用の規則を破った。最終の本文を表示する |
+
 ## 回数の制限
 
 | 単位 | 既定 | 超えたとき |

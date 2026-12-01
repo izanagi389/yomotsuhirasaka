@@ -11,6 +11,8 @@ mod entry;
 pub mod enums;
 pub mod limits;
 pub mod list_filter;
+#[cfg(test)]
+mod manual;
 pub mod resolve;
 mod values;
 

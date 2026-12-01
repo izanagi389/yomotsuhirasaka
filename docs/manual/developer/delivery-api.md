@@ -62,7 +62,169 @@ Nuxt を使うなら、[Nuxtモジュール](nuxt-module.md) がこの章の内�
 
 本文（`richtext`）は Tiptap の JSON で返ります。自分で描くときは、**すべての文字列をエスケープし、リンクの URL を確かめてください。**
 
-**画像**のフィールド（`image`）は `{ url width height alt decorative }` で返ります（例: `thumbnail { url width height alt decorative }`）。メディアが削除されていれば `null` です。`decorative` が `true` の画像は、`alt=""` で描いてください。SNS の共有ボタンや OGP（`og:image` など）は、この値と題名・要約・URL からサイト側で作ります。
+**画像**のフィールド（`image`）は [`YomiImage`](#yomiimage) で返ります（例: `thumbnail { url width height alt decorative }`）。メディアが削除されていれば `null` です。`decorative` が `true` の画像は、`alt=""` で描いてください。SNS の共有ボタンや OGP（`og:image` など）は、この値と題名・要約・URL からサイト側で作ります。
+
+## CMS が決める値の型
+
+記事の型のフィールドやルートのフィールドが返す、CMS が決める型です。テンプレートによらず同じ形です。型の `!` は `null` にならないことを表します。回答 API の型は [回答API](answer-api.md#返る型) にあります。
+
+ここの表は、CMS のテストでスキーマと照らし合わせています。
+
+### `YomiImage`
+
+画像のフィールドの値です。
+
+| フィールド | 型 | 内容 |
+|---|---|---|
+| `url` | `String!` | 画像の URL |
+| `width` | `Int!` | 幅（ピクセル） |
+| `height` | `Int!` | 高さ（ピクセル） |
+| `alt` | `String` | 代替テキスト |
+| `decorative` | `Boolean!` | 飾りの画像か。`true` なら `alt=""` で描く |
+
+### `YomiAlternate`
+
+同じ翻訳グループの、ほかのロケールの公開中の記事です（記事の `alternates`）。
+
+| フィールド | 型 | 内容 |
+|---|---|---|
+| `id` | `ID!` | 記事の ID |
+| `locale` | `String!` | ロケール |
+| `url` | `String!` | 公開 URL |
+
+### `YomiCorrection`
+
+訂正として公開した版です（記事の `corrections`、古い順）。
+
+| フィールド | 型 | 内容 |
+|---|---|---|
+| `correctedAt` | `String!` | 訂正として公開した日時 |
+| `description` | `String` | 訂正の説明 |
+| `sections` | `[String!]!` | 訂正したセクションのアンカー ID |
+
+### `YomiDeletedAnchor`
+
+今の版にはもうないアンカー ID です（記事の `deletedAnchors`）。古いリンクから来た訪問者に、セクションが消えたことを知らせるのに使います。
+
+| フィールド | 型 | 内容 |
+|---|---|---|
+| `anchor` | `String!` | アンカー ID |
+| `deletedAt` | `String!` | なくなった日時 |
+| `description` | `String` | 訂正で消したときの、訂正の説明 |
+
+### `YomiCorrectionFeedItem`
+
+サイト全体の訂正フィードの1件です（ルートの `corrections`、新しい順）。
+
+| フィールド | 型 | 内容 |
+|---|---|---|
+| `entryId` | `ID!` | 記事の ID |
+| `contentType` | `String!` | コンテンツタイプの名前 |
+| `url` | `String!` | 公開 URL |
+| `title` | `String` | 題名（`titleField` のあるコンテンツタイプだけ） |
+| `correctedAt` | `String!` | 訂正として公開した日時 |
+| `description` | `String` | 訂正の説明 |
+| `sections` | `[String!]!` | 訂正したセクションのアンカー ID |
+
+### `YomiAiCatalogItem`
+
+AI 向けの目録の1件です（ルートの `aiCatalog`、更新の新しい順）。
+
+| フィールド | 型 | 内容 |
+|---|---|---|
+| `entryId` | `ID!` | 記事の ID |
+| `contentType` | `String!` | コンテンツタイプの名前 |
+| `url` | `String!` | 公開 URL |
+| `title` | `String` | 題名 |
+| `locale` | `String!` | ロケール |
+| `updatedAt` | `String!` | 今の版を公開した日時 |
+
+### `YomiRedirect`
+
+リダイレクトの1件です（ルートの `redirects`）。
+
+| フィールド | 型 | 内容 |
+|---|---|---|
+| `from` | `String!` | 古い公開 URL |
+| `to` | `String` | 今の公開 URL。記事を削除したときは `null` |
+| `status` | `Int!` | 返す HTTP のステータス（`301`、削除したときは `410`） |
+
+### `YomiSearchResult`
+
+サイト内検索の結果です（ルートの `search`）。
+
+| フィールド | 型 | 内容 |
+|---|---|---|
+| `hits` | `[YomiSearchHit!]!` | 見つかった記事。1つの記事から1件で、よく合うものから順に並ぶ |
+| `vectorSearch` | `YomiSearchAvailability!` | 意味での検索を行えたか |
+| `keywordSearch` | `YomiSearchAvailability!` | キーワードでの検索を使えるか |
+
+### `YomiSearchHit`
+
+検索で見つかった、1つの記事のいちばん合うセクションです。
+
+| フィールド | 型 | 内容 |
+|---|---|---|
+| `entryId` | `ID!` | 記事の ID |
+| `locale` | `String!` | ロケール |
+| `url` | `String` | 公開 URL（アンカーなし）。セクションへは `url#anchor` でリンクする |
+| `anchor` | `String` | セクションのアンカー ID |
+| `breadcrumb` | `[String!]!` | セクションまでの見出し |
+| `excerpt` | `String!` | 抜粋 |
+| `matches` | `[YomiSearchMatch!]!` | 抜粋の中で検索語と一致した箇所。意味での検索だけで見つかったときは空 |
+| `score` | `Float!` | 並べるための値。同じ応答の中でだけ比べられる |
+
+### `YomiSearchMatch`
+
+抜粋の中で検索語と一致した箇所です。位置と長さは、JavaScript の文字列と同じ UTF-16 の単位で数えます。
+
+| フィールド | 型 | 内容 |
+|---|---|---|
+| `start` | `Int!` | 始まりの位置 |
+| `length` | `Int!` | 長さ |
+
+### `YomiSearchAvailability`
+
+検索の方式を使えたかどうかです。
+
+| 値 | 内容 |
+|---|---|
+| `AVAILABLE` | 使えた |
+| `BUDGET_EXHAUSTED` | 訪問者の分の埋め込みの予算切れ（キーワード検索の結果だけを返す） |
+| `DISABLED` | 使えない（意味での検索なら埋め込みを使えない設定、キーワード検索なら日本語の全文検索の拡張がないサーバー） |
+
+### `YomiSearchMode`
+
+ルートの `search` の `mode` に渡す、検索の方式です。
+
+| 値 | 内容 |
+|---|---|
+| `HYBRID` | 意味とキーワードの両方で探して混ぜる（既定） |
+| `VECTOR` | 意味だけで探す |
+| `KEYWORD` | キーワードだけで探す |
+
+### `YomiRelatedEntry`
+
+関連記事の1件です（記事の `relatedEntries`）。同じコンテンツタイプ・同じロケールの記事で、固定した記事が先に並びます。
+
+| フィールド | 型 | 内容 |
+|---|---|---|
+| `id` | `ID!` | 記事の ID |
+| `contentType` | `String!` | コンテンツタイプの名前 |
+| `locale` | `String!` | ロケール |
+| `url` | `String!` | 公開 URL |
+| `title` | `String` | 題名 |
+| `pinned` | `Boolean!` | 編集者が固定した記事か |
+| `score` | `Float!` | 並べるための値（候補にない固定の記事は `0`） |
+
+### `YomiSortDirection`
+
+一覧の `orderBy` に渡す、並べ替えの向きです。
+
+| 値 | 内容 |
+|---|---|
+| `ASC` | 小さいもの・古いものから |
+| `DESC` | 大きいもの・新しいものから |
 
 ## 一覧の絞り込みと並べ替え
 
@@ -101,7 +263,7 @@ query ($category: String) {
 | `search(text, locale, mode, first)` | サイト内検索。`mode` は `HYBRID`（既定）、`VECTOR`、`KEYWORD`、`first` は50まで、`text` は500文字まで。検索語を URL に載せない（プロキシやアクセスログに残さない）ため、POST でだけ実行できる（GET は `search_requires_post`） |
 | `answer`、`answerStream` | [回答API](answer-api.md) |
 
-検索の応答の `vectorSearch` が `BUDGET_EXHAUSTED` なら訪問者の分の埋め込みの予算切れ（キーワード検索の結果だけ）、`keywordSearch` が `DISABLED` なら日本語の全文検索の拡張がないサーバーです。
+検索の応答の `vectorSearch` と `keywordSearch` の値は [`YomiSearchAvailability`](#yomisearchavailability) を見てください。
 
 非公開、削除、対象外の記事は、返すたびに今の状態と照合して落とします。
 
