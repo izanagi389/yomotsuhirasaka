@@ -907,6 +907,11 @@ export interface YomiClient {
   uploadMediaRaw(session: Session, workspaceId: string, file: UploadFile): Promise<HttpResponse>;
   uploadMedia(session: Session, workspaceId: string, file: UploadFile): Promise<{ id: string; url: string }>;
   fetchMediaRaw(url: string): Promise<HttpResponse & { bytes: Buffer }>;
+  /**
+   * メディアを、幅と形式を指定して取得する（画像の変換）。format を省くと形式を指定しない（元の形式）。
+   * width と format は、検査のために一覧にない値や数でない値も渡せる。
+   */
+  fetchMediaVariantRaw(url: string, variant: { width: number | string; format?: string }): Promise<HttpResponse & { bytes: Buffer }>;
   /** メディアを削除する。force が true なら、使われていても削除する。 */
   deleteMediaRaw(session: Session, workspaceId: string, mediaId: string, options?: { force?: boolean }): Promise<HttpResponse>;
 
@@ -1106,6 +1111,11 @@ export interface ServerConfig {
   alerts?: { loginFailures?: number; rateLimited?: number; windowSeconds?: number; cooldownSeconds?: number };
   /** インスタンス全体の監査ログの書き出し先（Webhook。M2）。secret はドライバーがファイルに書いて渡す。 */
   auditExportWebhooks?: { url: string; secret: string }[];
+  /**
+   * 画像の変換（13-security.md「画像の変換」）。undefined の項目はサーバーの既定。
+   * widths は選べる幅の一覧、maxConcurrent は同時に行う変換の数の上限。
+   */
+  imageTransforms?: { widths?: number[]; maxConcurrent?: number };
 }
 
 export interface StartedServer {
