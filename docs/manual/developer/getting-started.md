@@ -59,7 +59,7 @@ YOMI_TOKEN=<個人トークン> yomi deploy templates/blog --url https://yomi.ex
 
 ## 5. サイトを作る
 
-[Nuxtモジュール](nuxt-module.md) を使うのが近道です。ほかのフレームワークでは、[配信API](delivery-api.md) をサイトのサーバーから直接呼びます。
+[Nuxtモジュール](nuxt-module.md) を使うのが近道です。ほかのフレームワークでは、[API だけで連携する](api-only.md) の手順で、[配信API](delivery-api.md) をサイトのサーバーから呼びます。
 
 ## 6. Webhook をつなぐ
 

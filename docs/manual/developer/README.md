@@ -11,7 +11,8 @@ CMS はデータを返すだけで、公開サイトの見た目や部品は持�
 3. [関数（URL生成関数・フック・変換関数）](functions.md)
 4. [配信API](delivery-api.md)
 5. [Nuxtモジュール](nuxt-module.md)
-6. [Webhookの受け方と署名の書式](webhooks.md)
-7. [回答API（チャットボット）](answer-api.md)
+6. [API だけで連携する](api-only.md)（Next.js、Astro、Vue、React など）
+7. [Webhookの受け方と署名の書式](webhooks.md)
+8. [回答API（チャットボット）](answer-api.md)
 
 権限やエラーの意味は [共通の資料](../reference/README.md) を見てください。
