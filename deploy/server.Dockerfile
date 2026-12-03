@@ -25,9 +25,10 @@ FROM rust:1.100-slim-trixie@sha256:6f14b2b4b278ec0d50aa1d69541c304ce0f95e0f62684
 # パスキーの照合（webauthn-rs）が OpenSSL を使う
 RUN apt-get update -q && apt-get install -y --no-install-recommends pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
 
-# 手元のチェック用（deploy/docker-compose.tools.yml）。slim のイメージには rustfmt と clippy が入っていないので足す。リリースのビルドは使わない
+# 手元のチェック用（deploy/docker-compose.tools.yml）。slim のイメージには rustfmt と clippy が入っていないので足す。リリースのビルドは使わない。
+# CLI の SDL の書き出しの WebAssembly（scripts/build-schema-wasm.sh）もビルドできるようにする
 FROM toolchain AS checks
-RUN rustup component add rustfmt clippy
+RUN rustup component add rustfmt clippy && rustup target add wasm32-wasip1
 
 FROM toolchain AS build
 WORKDIR /src
@@ -42,6 +43,20 @@ RUN cargo build --release --locked -p yomi-server
 FROM scratch AS dist
 COPY --from=build /src/target/release/yomi-server /yomi-server
 COPY --from=admin /src/admin/.output/public /admin
+
+# CLI の SDL の書き出しの WebAssembly（crates/schema-wasm。02-schema-and-delivery-api.md「SDL の書き出し」）。
+# アーキテクチャによらず同じものなので、release.yml の schema-wasm のジョブが `--target schema-wasm --output type=local` で取り出す
+# ビルドの手順は CI・手元と同じ scripts/build-schema-wasm.sh
+FROM checks AS schema-wasm-build
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY server ./server
+COPY crates ./crates
+COPY scripts/build-schema-wasm.sh ./scripts/
+RUN scripts/build-schema-wasm.sh
+
+FROM scratch AS schema-wasm
+COPY --from=schema-wasm-build /src/cli/dist/yomi-schema.wasm /yomi-schema.wasm
 
 FROM debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2
 RUN apt-get update -q && apt-get install -y --no-install-recommends libssl3t64 ca-certificates && rm -rf /var/lib/apt/lists/* \

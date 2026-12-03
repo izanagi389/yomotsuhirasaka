@@ -80,7 +80,7 @@ jobs:
             # パスキーの照合（webauthn-rs）が OpenSSL を使う。テストの DNS（dnsmasq）と DB の準備（psql）の分もここでまとめて入れる。
             # パッケージの取得は、ミラーに一時的に届かなくてもやり直す（v1.0.0-rc.3 のリリースで、ミラーの名前の解決が続けて失敗した）
             - run: sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update -q && sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y --no-install-recommends libssl-dev pkg-config dnsmasq-base postgresql-client >/dev/null
-            - run: rustup toolchain install stable --profile minimal && rustup default stable
+            - run: rustup toolchain install stable --profile minimal --target wasm32-wasip1 && rustup default stable
             - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
             - run: cargo build --locked
             - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -125,9 +125,12 @@ jobs:
                   npm run typecheck -w @yomotsuhirasaka/nuxt
                   npm test -w @yomotsuhirasaka/nuxt
                   npm run build -w @yomotsuhirasaka/nuxt
-            # CLI（約束のテストが dist/index.js を実行する）。単体テストもここで流す
+            # CLI（約束のテストが dist/index.js を実行する）。単体テストもここで流す。
+            # SDL の書き出しの WebAssembly は、リポジトリに置かずにここでビルドする（02-schema-and-delivery-api.md「SDL の書き出し」）
             - name: Build and test the CLI
-              run: npm test -w @yomotsuhirasaka/cli
+              run: |
+                  npm test -w @yomotsuhirasaka/cli
+                  scripts/build-schema-wasm.sh
             - name: Check the templates bundled into the server
               run: node scripts/check-bundled-templates.mjs
             - name: Check the links in the manual
