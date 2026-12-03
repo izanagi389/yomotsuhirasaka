@@ -142,6 +142,28 @@ jobs:
                   if-no-files-found: error
                   retention-days: 7
 
+    # CLI の SDL の書き出しの WebAssembly（02-schema-and-delivery-api.md「SDL の書き出し」）。アーキテクチャによらないので、
+    # build と並べて1回だけ作る
+    schema-wasm:
+        needs: [guard, ci, approve]
+        if: ${{ !cancelled() && needs.guard.result == 'success' && (needs.guard.outputs.publish != 'true' || needs.approve.result == 'success') }}
+        runs-on: ubuntu-24.04
+        permissions:
+            contents: read
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+            - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+            - run: |
+                  docker buildx build --target schema-wasm --output type=local,dest=upload -f deploy/server.Dockerfile .
+            - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+              with:
+                  name: build-schema-wasm
+                  path: upload/
+                  if-no-files-found: error
+                  retention-days: 7
+
     # 2つのアーキテクチャのイメージを1つにまとめ、署名し、SBOM を attestation として付ける
     publish-image:
         needs: [guard, build]
@@ -215,7 +237,7 @@ jobs:
 
     # バイナリの SBOM・チェックサム・署名を作り、GitHub Releases に置く
     publish-release:
-        needs: [guard, build, publish-image]
+        needs: [guard, build, schema-wasm, publish-image]
         if: needs.guard.outputs.publish == 'true'
         runs-on: ubuntu-24.04
         permissions:
@@ -256,7 +278,7 @@ jobs:
             - name: Place the archives and their SBOMs
               run: |
                   mkdir -p release
-                  mv artifacts/*.tar.gz release/
+                  mv artifacts/*.tar.gz artifacts/yomi-schema.wasm release/
                   # 中身はアーキテクチャによらず同じ依存（どちらも同じロックファイルからビルドする）
                   for arch in x86_64 aarch64; do
                     cp deps.spdx.json "release/yomotsuhirasaka-$VERSION-linux-$arch.spdx.json"
@@ -264,8 +286,8 @@ jobs:
             - name: Checksums and signatures
               working-directory: release
               run: |
-                  sha256sum ./*.tar.gz ./*.spdx.json > SHA256SUMS
-                  for f in ./*.tar.gz ./*.spdx.json SHA256SUMS; do
+                  sha256sum ./*.tar.gz ./*.spdx.json ./yomi-schema.wasm > SHA256SUMS
+                  for f in ./*.tar.gz ./*.spdx.json ./yomi-schema.wasm SHA256SUMS; do
                     cosign sign-blob --yes --bundle "$f.sigstore" "$f"
                   done
             - name: Create the GitHub release

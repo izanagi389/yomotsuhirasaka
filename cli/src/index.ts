@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// CMSのCLI。テンプレートのデプロイ（`yomi deploy`・`yomi schema build`）、カスタムノードの雛形（`yomi node scaffold`）、
+// CMSのCLI。テンプレートのデプロイ（`yomi deploy`・`yomi schema build`）、配信APIの SDL の書き出し（`yomi schema sdl`）、カスタムノードの雛形（`yomi node scaffold`）、
 // 既存のブログからの取り込み（`yomi import`）。
 // メッセージは英語（CLAUDE.md「言語」）。トークンは環境変数 YOMI_TOKEN で渡す（引数に書くとプロセスの一覧に出るため）。
 
@@ -10,11 +10,13 @@ import { ConfigError, loadConfig } from "./import/config.js";
 import { runImport, type Logger } from "./import/run.js";
 import { deploy } from "./schema/deploy.js";
 import { scaffoldNode } from "./schema/scaffold.js";
-import { TemplateError, loadTemplate } from "./schema/template.js";
+import { exportSdl } from "./schema/sdl.js";
+import { type Manifest, TemplateError, loadTemplate } from "./schema/template.js";
 
 const USAGE = `Usage:
   yomi deploy <template folder> --url <CMS URL> [--dry-run] [--allow-destructive] [--allow-broken-queries]
   yomi schema build <template folder> [--out <manifest .json>]
+  yomi schema sdl <template folder> [--out <schema .graphql>]
   yomi node scaffold <node name> --template <template folder> [--inline]
   yomi import <folder> --url <CMS URL> --workspace <workspace ID> --redirects <output.json>
              [--config <import config .json>] [--static-dir <folder>]
@@ -39,17 +41,18 @@ function token(): string | null {
   return t || null;
 }
 
-/** `yomi schema build`: マニフェストを書き出す（デプロイしない。中身を確かめるため）。 */
-async function schemaBuild(rest: string[]): Promise<number> {
+/** `yomi schema build` と `yomi schema sdl`: テンプレートから作ったものを `--out` のファイルか標準出力に書く。 */
+async function schemaOutput(rest: string[], render: (manifest: Manifest) => string | Promise<string>): Promise<number> {
   const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { out: { type: "string" } } });
   if (positionals.length !== 1) {
     process.stderr.write(`${USAGE}\n`);
     return 2;
   }
   const { manifest } = await loadTemplate(positionals[0]!);
-  const json = `${JSON.stringify(manifest, null, 2)}\n`;
-  if (values.out) writeFileSync(values.out, json);
-  else process.stdout.write(json);
+  const text = await render(manifest);
+  const output = text.endsWith("\n") ? text : `${text}\n`;
+  if (values.out) writeFileSync(values.out, output);
+  else process.stdout.write(output);
   return 0;
 }
 
@@ -104,7 +107,10 @@ async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv;
   try {
     if (command === "deploy") return await deployCommand(rest);
-    if (command === "schema" && rest[0] === "build") return await schemaBuild(rest.slice(1));
+    // build: マニフェストを書き出す（デプロイしない。中身を確かめるため）
+    if (command === "schema" && rest[0] === "build") return await schemaOutput(rest.slice(1), (m) => JSON.stringify(m, null, 2));
+    // sdl: 配信APIの SDL を書き出す。サーバーには問い合わせない（02-schema-and-delivery-api.md「SDL の書き出し」）
+    if (command === "schema" && rest[0] === "sdl") return await schemaOutput(rest.slice(1), exportSdl);
     if (command === "node" && rest[0] === "scaffold") return nodeScaffold(rest.slice(1));
   } catch (e) {
     if (e instanceof TemplateError) {

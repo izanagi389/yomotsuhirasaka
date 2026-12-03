@@ -14,12 +14,13 @@ pub mod list_filter;
 #[cfg(test)]
 mod manual;
 pub mod resolve;
+mod sdl;
 mod values;
 
 use std::collections::HashSet;
 
 use async_graphql::dynamic::{
-    Field, InputValue, Object, Scalar, Schema, SchemaError, Subscription, TypeRef,
+    Field, InputValue, Object, Scalar, Schema, SchemaError, Subscription, Type, TypeRef,
 };
 
 pub use resolve::{NoResolvers, Resolvers};
@@ -190,6 +191,11 @@ pub fn build(
     introspection: bool,
     limits: QueryLimits,
 ) -> Result<Schema, SchemaError> {
+    finish(schema_types(manifest, r), introspection, limits)
+}
+
+/// スキーマに登録する型（ルートの型を含む）。どこからも使われない型も含む（[`sdl`] が取り除く）。
+fn schema_types(manifest: &Manifest, r: &dyn Resolvers) -> Vec<Type> {
     let mut query = cms_root_fields(r, Object::new(QUERY_TYPE));
     let specs = list_specs(manifest);
     for (ct, spec) in manifest.content_types.iter().zip(&specs) {
@@ -200,55 +206,76 @@ pub fn build(
     }
     let subscription =
         Subscription::new(names::SUBSCRIPTION_TYPE).field(answer::answer_stream_field(r));
-    let mut builder = Schema::build(QUERY_TYPE, None, Some(names::SUBSCRIPTION_TYPE))
-        .register(
-            Scalar::new(JSON_SCALAR).description("A JSON value (rich text bodies as Tiptap JSON)."),
-        )
-        .register(values::alternate_type(r))
-        .register(values::image_type(r))
-        .register(values::redirect_type(r))
-        .register(values::correction_type(r))
-        .register(values::deleted_anchor_type(r))
-        .register(values::correction_feed_item_type(r))
-        .register(values::catalog_item_type(r))
-        .register(values::search_result_type(r))
-        .register(values::search_hit_type(r))
-        .register(values::search_availability_type())
-        .register(values::search_mode_type())
-        .register(values::search_match_type(r))
-        .register(values::related_entry_type(r))
-        .register(subscription)
-        .limit_depth(limits.depth)
-        .limit_complexity(limits.complexity)
-        .disable_suggestions();
+    let mut types: Vec<Type> = vec![
+        query.into(),
+        subscription.into(),
+        Scalar::new(JSON_SCALAR)
+            .description("A JSON value (rich text bodies as Tiptap JSON).")
+            .into(),
+        values::alternate_type(r).into(),
+        values::image_type(r).into(),
+        values::redirect_type(r).into(),
+        values::correction_type(r).into(),
+        values::deleted_anchor_type(r).into(),
+        values::correction_feed_item_type(r).into(),
+        values::catalog_item_type(r).into(),
+        values::search_result_type(r).into(),
+        values::search_hit_type(r).into(),
+        values::search_availability_type().into(),
+        values::search_mode_type().into(),
+        values::search_match_type(r).into(),
+        values::related_entry_type(r).into(),
+    ];
     for (ct, spec) in manifest.content_types.iter().zip(&specs) {
         let mut extra = Vec::new();
-        builder = builder.register(entry::entry_type(r, ct, &mut extra));
-        for item_type in extra {
-            builder = builder.register(item_type);
-        }
+        types.push(entry::entry_type(r, ct, &mut extra).into());
+        types.extend(extra.into_iter().map(Type::from));
         if let Some(spec) = spec {
             if spec.filterable() {
-                builder = builder.register(spec.where_type(&names::where_type(&ct.name)));
+                types.push(spec.where_type(&names::where_type(&ct.name)).into());
             }
-            builder = builder.register(spec.order_by_type(&names::order_by_type(&ct.name)));
+            types.push(spec.order_by_type(&names::order_by_type(&ct.name)).into());
         }
     }
     let (filter_inputs, sort_direction) = list_filter::shared_types();
-    for input in filter_inputs {
-        builder = builder.register(input);
-    }
-    builder = builder.register(sort_direction);
+    types.extend(filter_inputs.into_iter().map(Type::from));
+    types.push(sort_direction.into());
     let (answer_objects, answer_status, answer_event) = answer::types(r);
-    for o in answer_objects {
-        builder = builder.register(o);
+    types.extend(answer_objects.into_iter().map(Type::from));
+    types.push(answer_status.into());
+    types.push(answer_event.into());
+    types
+}
+
+/// 型を登録してスキーマにする。
+fn finish(
+    types: Vec<Type>,
+    introspection: bool,
+    limits: QueryLimits,
+) -> Result<Schema, SchemaError> {
+    let mut builder = Schema::build(QUERY_TYPE, None, Some(names::SUBSCRIPTION_TYPE))
+        .limit_depth(limits.depth)
+        .limit_complexity(limits.complexity)
+        .disable_suggestions();
+    for ty in types {
+        builder = builder.register(ty);
     }
-    builder = builder.register(answer_status).register(answer_event);
     if !introspection {
         builder = builder.disable_introspection();
     }
-    builder = builder.register(query);
     builder.finish()
+}
+
+/// CLI が書き出す SDL（02-schema-and-delivery-api.md「SDL の書き出し」）。
+///
+/// どこからも使われない型（このテンプレートにない値の型など）は、サーバーの配信APIのイントロスペクションに出ないので、
+/// SDL からも除く（INV-SCH-10）。一度組み立てた SDL を読み、ルートからたどれる型だけで組み立て直す。
+pub fn sdl(manifest: &Manifest) -> Result<String, SchemaError> {
+    let full = build(manifest, &NoResolvers, true, sdl::LIMITS)?.sdl();
+    let used = sdl::reachable(&full, &[QUERY_TYPE, names::SUBSCRIPTION_TYPE])?;
+    let mut types = schema_types(manifest, &NoResolvers);
+    types.retain(|ty| used.contains(sdl::type_name(ty)));
+    Ok(finish(types, true, sdl::LIMITS)?.sdl())
 }
 
 #[cfg(test)]

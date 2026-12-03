@@ -1,0 +1,22 @@
+[package]
+name = "yomi-schema-wasm"
+version = "1.0.0-rc.9"
+description = "テンプレートのマニフェストから配信APIの SDL を作る WebAssembly（WASI）。CLI の `yomi schema sdl` が Node の WASI で動かす（02-schema-and-delivery-api.md「SDL の書き出し」）"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "yomi-schema"
+path = "src/main.rs"
+
+[dependencies]
+yomi-schema = { path = "../schema" }
+serde_json = "1.0.145"
+
+[dev-dependencies]
+yomi-schema = { path = "../schema", features = ["test-support"] }

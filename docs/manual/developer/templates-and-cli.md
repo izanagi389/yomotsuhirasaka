@@ -8,12 +8,24 @@ CLI の入れ方は [最初のサイトを作るまでの流れ](getting-started
 |---|---|---|
 | `yomi deploy <フォルダ> --url <CMSのURL>` | テンプレートをデプロイする | デプロイの範囲 |
 | `yomi schema build <フォルダ> [--out <ファイル>]` | マニフェストを書き出すだけ | 不要 |
+| `yomi schema sdl <フォルダ> [--out <ファイル>]` | 配信APIのスキーマ（GraphQL の SDL）を書き出す | 不要 |
 | `yomi node scaffold <名前> --template <フォルダ> [--inline]` | カスタムノードの雛形を作る | 不要 |
 | `yomi import <フォルダ> --url <CMSのURL> --workspace <ID> --redirects <出力>` | 既存のブログを取り込む | 読むと書くの範囲 |
 
 トークンは環境変数 `YOMI_TOKEN` で渡します（引数に書くと、プロセスの一覧に出るためです）。トークンは管理画面の「アカウント」→「個人トークン」で発行します。
 
 終了コード: 0 成功、1 デプロイしなかった・取り込まなかった、2 使い方の誤り、3 予期しないエラー。
+
+### 配信APIの SDL の書き出し
+
+`yomi schema sdl` は、テンプレートをデプロイしたときの配信APIのスキーマを、CMS に問い合わせずに書き出します。GraphQL Code Generator などで、サイトのクエリに型を付けるのに使えます。`--out` がなければ標準出力に書きます。テンプレートに問題があれば、デプロイと同じ検査の結果を出して終了コード 1 で終わります。
+
+書き出しには、CLI の `dist/` に置いた `yomi-schema.wasm` を使います（サーバーと同じ Rust のコードで、スキーマの形を組み立てます。ファイルやネットワークには触れません）。次のどちらかで用意します。
+
+- CMS の版の GitHub のリリースから `yomi-schema.wasm` を取り、`cli/dist/` に置く（`SHA256SUMS` とその署名で確かめられます）
+- リポジトリで `scripts/build-schema-wasm.sh` を動かしてビルドする（Rust と `rustup target add wasm32-wasip1` が要ります）
+
+CLI と `yomi-schema.wasm` は、CMS と同じ版のものを使ってください。版が違うと、書き出した SDL がサーバーのスキーマと合わないことがあります。Node.js の WASI（実験的な機能）を使います。
 
 ## テンプレートの書き方
 

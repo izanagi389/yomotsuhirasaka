@@ -2,7 +2,7 @@
 // サーバーの検査は crates/schema/src/manifest.rs（INV-NODE-01、INV-HOOK-01）。
 
 type Json = Record<string, unknown>;
-const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
+export const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
 const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 
 const SYNC_HOOKS = ["beforeSave", "beforePublish"];
