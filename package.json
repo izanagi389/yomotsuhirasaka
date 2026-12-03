@@ -14,6 +14,7 @@
   ],
   "overrides": {
     "esbuild": "0.28.2",
-    "readdir-glob": "4.0.0"
+    "readdir-glob": "4.0.0",
+    "tar": "8.1.0"
   }
 }
