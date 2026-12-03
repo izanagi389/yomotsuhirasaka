@@ -979,7 +979,7 @@ async fn serve(config: Config) -> Result<()> {
         ring.active_version()
     );
 
-    yomi_server::media::store::prepare_root(&config.media.root)?;
+    yomi_server::media::storage::Storage::from_config(&config.media).prepare()?;
     let (app_pool, migration_pool, app_role) = prepare_database(&config).await?;
     auth::password::warm_up();
     let listen = config.listen.clone();

@@ -177,6 +177,8 @@ pub struct Inner {
     pub hook_slots: tokio::sync::Semaphore,
     /// メディアの同時配信の枠。
     pub media_serves: Arc<tokio::sync::Semaphore>,
+    /// メディアのファイルの保存先。
+    pub media_storage: crate::media::storage::Storage,
 }
 
 impl Deref for AppState {
@@ -261,6 +263,7 @@ impl AppState {
             events: realtime::Events::default(),
             hook_slots: tokio::sync::Semaphore::new(HOOK_SLOTS),
             media_serves,
+            media_storage: crate::media::storage::Storage::from_config(&config.media),
             scripts,
             oidc,
             admin_ui,

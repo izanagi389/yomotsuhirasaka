@@ -198,8 +198,9 @@ pub async fn upload(
         return Err(file_too_large());
     }
 
-    let root = &state.config.media.root;
-    let file = store::write_file(root, ws, &processed).await?;
+    let storage = &state.media_storage;
+    let file = store::new_file_name(processed.format);
+    storage.put(ws, &file, &processed.bytes).await?;
     let base = media_base(&state);
     let id = Uuid::new_v4();
     let saved = async {
@@ -231,11 +232,11 @@ pub async fn upload(
     let info = match saved {
         Ok(Some(info)) => info,
         Ok(None) => {
-            store::remove_file(root, ws, &file).await?;
+            storage.remove(ws, &file).await?;
             return Err(quota_exceeded());
         }
         Err(e) => {
-            let _ = store::remove_file(root, ws, &file).await;
+            let _ = storage.remove(ws, &file).await;
             return Err(e.into());
         }
     };
@@ -358,7 +359,7 @@ pub async fn delete(
         .await?;
     }
     tx.commit().await.map_err(anyhow::Error::from)?;
-    store::remove_file(&state.config.media.root, ws, &file).await?;
+    state.media_storage.remove(ws, &file).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -626,22 +627,27 @@ pub async fn serve(
         }
         return res;
     }
-    let Some((path, format)) = store::served_path(&state.config.media.root, &ws, &file) else {
+    let Some((ws, format)) = store::served_file(&ws, &file) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let Ok(permit) = state.media_serves.clone().try_acquire_owned() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    let opened = async {
-        let file = tokio::fs::File::open(&path).await?;
-        let meta = file.metadata().await?;
-        std::io::Result::Ok((file, meta))
+    let opened = match state.media_storage.open(ws, &file).await {
+        Ok(Some(opened)) => opened,
+        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+        Err(e) => {
+            tracing::error!("cannot open media file: {e:#}");
+            return StatusCode::NOT_FOUND.into_response();
+        }
     };
-    let (file, len) = match opened.await {
-        Ok((file, meta)) if meta.is_file() => (file, meta.len()),
-        _ => return StatusCode::NOT_FOUND.into_response(),
-    };
-    let mut res = serve::file_body(file, len, permit, serve::SendLimits::DEFAULT).into_response();
+    let mut res = serve::file_body(
+        opened.reader,
+        opened.len,
+        permit,
+        serve::SendLimits::DEFAULT,
+    )
+    .into_response();
     let headers = res.headers_mut();
     headers.insert(
         header::CONTENT_TYPE,
