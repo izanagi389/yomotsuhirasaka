@@ -92,6 +92,9 @@ export function renderConfig(config: ServerConfig, listen: string): string {
   if (smtpPort) lines.push("", "[smtp]", `host = "127.0.0.1"`, `port = ${Number(smtpPort)}`, `security = "none"`, `from = "CMS <yomi@inv.test>"`);
   // メディアの保存先: テストが調べるファイルシステムの範囲（YOMI_TEST_FS_ROOT）の中に置く
   lines.push("", "[media]", `root = ${tomlString(join(process.env["YOMI_TEST_FS_ROOT"] ?? tmpdir(), "media"))}`);
+  const transforms = config.imageTransforms;
+  if (transforms?.widths !== undefined) lines.push(`transform_widths = [${transforms.widths.join(", ")}]`);
+  if (transforms?.maxConcurrent !== undefined) lines.push(`max_concurrent_transforms = ${transforms.maxConcurrent}`);
   const session: string[] = [];
   if (config.sessionLifetimeSeconds !== undefined) session.push(`absolute_lifetime_seconds = ${config.sessionLifetimeSeconds}`);
   if (config.reauthWindowSeconds !== undefined) session.push(`reauth_window_seconds = ${config.reauthWindowSeconds}`);

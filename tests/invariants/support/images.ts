@@ -172,6 +172,59 @@ export function hasGpsExif(bytes: Buffer): boolean {
 }
 
 // ---------------------------------------------------------------------------
+// 形式と大きさの読み取り（画像の変換の確認に使う）
+// ---------------------------------------------------------------------------
+
+export type ImageFormatName = "png" | "jpeg" | "gif" | "webp";
+
+/** ファイルの先頭のバイト列から、形式と幅・高さを読む。読めなければ null。 */
+export function imageInfo(b: Buffer): { format: ImageFormatName; width: number; height: number } | null {
+  if (b.length >= 24 && b.subarray(0, 8).equals(PNG_SIGNATURE)) {
+    return { format: "png", width: b.readUInt32BE(16), height: b.readUInt32BE(20) };
+  }
+  if (b.length >= 10 && b.subarray(0, 4).toString("latin1") === "GIF8") {
+    return { format: "gif", width: b.readUInt16LE(6), height: b.readUInt16LE(8) };
+  }
+  if (b.length >= 30 && b.subarray(0, 4).toString("latin1") === "RIFF" && b.subarray(8, 12).toString("latin1") === "WEBP") {
+    return webpInfo(b);
+  }
+  if (b.length >= 4 && b[0] === 0xff && b[1] === 0xd8) return jpegInfo(b);
+  return null;
+}
+
+function webpInfo(b: Buffer): { format: "webp"; width: number; height: number } | null {
+  const chunk = b.subarray(12, 16).toString("latin1");
+  if (chunk === "VP8 ") {
+    // 劣化あり: フレームの見出し（3バイト）と開始の印（3バイト）の後に、14ビットずつの幅と高さ
+    return { format: "webp", width: b.readUInt16LE(26) & 0x3fff, height: b.readUInt16LE(28) & 0x3fff };
+  }
+  if (chunk === "VP8L") {
+    // 劣化なし: 署名（1バイト）の後に、14ビットずつの「幅-1」と「高さ-1」
+    const bits = b.readUInt32LE(21);
+    return { format: "webp", width: (bits & 0x3fff) + 1, height: ((bits >>> 14) & 0x3fff) + 1 };
+  }
+  if (chunk === "VP8X") {
+    // 拡張: 24ビットずつの「幅-1」と「高さ-1」
+    return { format: "webp", width: b.readUIntLE(24, 3) + 1, height: b.readUIntLE(27, 3) + 1 };
+  }
+  return null;
+}
+
+function jpegInfo(b: Buffer): { format: "jpeg"; width: number; height: number } | null {
+  let i = 2;
+  while (i + 9 < b.length) {
+    if (b[i] !== 0xff) return null;
+    const marker = b[i + 1]!;
+    // SOF0〜SOF15（DHT・JPG・DAC を除く）が、画像の大きさを持つ
+    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+      return { format: "jpeg", width: b.readUInt16BE(i + 7), height: b.readUInt16BE(i + 5) };
+    }
+    i += 2 + b.readUInt16BE(i + 2);
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
 // 許可していない形式
 // ---------------------------------------------------------------------------
 

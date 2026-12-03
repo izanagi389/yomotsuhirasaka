@@ -60,6 +60,13 @@ function ensure(what: string, res: HttpResponse): HttpResponse {
 export function connectAdmin(baseUrl: string, todo: (what: string) => never): YomiClient {
   const base = baseUrl.replace(/\/+$/, "");
 
+  /** メディアを取得する。配信のURLは公開URL（テストの環境では待ち受けていない）を指すので、パスとクエリだけをこのサーバーに送る。 */
+  async function fetchMedia(url: URL): Promise<HttpResponse & { bytes: Buffer }> {
+    const res = await fetch(new URL(url.pathname + url.search, base), { redirect: "manual" });
+    const bytes = Buffer.from(await res.arrayBuffer());
+    return { status: res.status, headers: res.headers, setCookies: res.headers.getSetCookie(), text: bytes.toString("latin1"), bytes };
+  }
+
   async function request(method: string, path: string, options: RequestOptions = {}): Promise<HttpResponse> {
     const url = new URL(base + path);
     for (const [k, v] of Object.entries(options.extras?.query ?? {})) url.searchParams.set(k, v);
@@ -1046,12 +1053,12 @@ export function connectAdmin(baseUrl: string, todo: (what: string) => never): Yo
       if (typeof id !== "string" || typeof url !== "string") throw new SetupError("メディアのアップロードの応答の読み取り", res);
       return { id, url };
     },
-    async fetchMediaRaw(url: string): Promise<HttpResponse & { bytes: Buffer }> {
-      // 配信のURLは公開URL（テストの環境では待ち受けていない）を指すので、パスだけを使ってこのサーバーに送る
+    fetchMediaRaw: (url: string) => fetchMedia(new URL(url)),
+    fetchMediaVariantRaw(url: string, variant: { width: number | string; format?: string }): Promise<HttpResponse & { bytes: Buffer }> {
       const u = new URL(url);
-      const res = await fetch(new URL(u.pathname + u.search, base), { redirect: "manual" });
-      const bytes = Buffer.from(await res.arrayBuffer());
-      return { status: res.status, headers: res.headers, setCookies: res.headers.getSetCookie(), text: bytes.toString("latin1"), bytes };
+      u.searchParams.set("w", String(variant.width));
+      if (variant.format !== undefined) u.searchParams.set("format", variant.format);
+      return fetchMedia(u);
     },
     setEmbeddingBudgetRaw(auth: Auth, workspaceId: string, budget: EmbeddingBudget): Promise<HttpResponse> {
       return setEmbeddingBudgetRaw(auth, workspaceId, budget);
