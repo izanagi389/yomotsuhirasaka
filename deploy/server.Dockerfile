@@ -58,7 +58,7 @@ RUN scripts/build-schema-wasm.sh
 FROM scratch AS schema-wasm
 COPY --from=schema-wasm-build /src/cli/dist/yomi-schema.wasm /yomi-schema.wasm
 
-FROM debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 RUN apt-get update -q && apt-get install -y --no-install-recommends libssl3t64 ca-certificates && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --home-dir /data --shell /usr/sbin/nologin yomi
 COPY --from=build /src/target/release/yomi-server /usr/local/bin/yomi-server
