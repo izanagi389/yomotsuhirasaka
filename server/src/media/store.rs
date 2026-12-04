@@ -1,12 +1,9 @@
-//! メディアのファイルとDBの記録（13-security.md「メディア」、Q96, Q100）。
+//! メディアのファイルの名前とDBの記録（13-security.md「メディア」、Q96, Q100）。
 //!
-//! - ファイルは `<保存先>/<ワークスペースIDの32桁>/<ランダムな32桁>.<拡張子>` に置く。名前はすべてサーバーが決め、
-//!   利用者が指定したファイル名やパスは使わない（INV-MED-04）。
-//! - 書き込みは、同じディレクトリの一時ファイルに書いてから名前を変える（途中までのファイルを配信しない）。
+//! - ファイルの名前は `<ランダムな32桁>.<拡張子>`。名前はすべてサーバーが決め、利用者が指定したファイル名やパスは
+//!   使わない（INV-MED-04）。ファイルの読み書きは [`storage`](super::storage) が行う。
 //! - 配信のパスは、決まった形（ワークスペースのID・32桁の16進数・許可した拡張子）だけを受け付ける。
 //! - DBの記録はワークスペースのスキーマの `media`（ワークスペースのロールに切り替えたトランザクションの中で扱う）。
-
-use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use serde::Serialize;
@@ -18,41 +15,6 @@ use crate::schema::manifest::{FieldType, Manifest};
 use crate::schema::migrate::{column_name, table_name};
 
 const RFC3339: &str = r#"'YYYY-MM-DD"T"HH24:MI:SS"Z"'"#;
-
-/// 保存先のディレクトリを用意する（なければ作る。他の利用者には読ませない）。サーバーの起動時に呼ぶ。
-pub fn prepare_root(root: &Path) -> Result<()> {
-    std::fs::create_dir_all(root)
-        .with_context(|| format!("cannot create media directory {}", root.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700))
-            .with_context(|| format!("cannot set permissions of {}", root.display()))?;
-    }
-    Ok(())
-}
-
-fn workspace_dir(root: &Path, workspace_id: Uuid) -> PathBuf {
-    root.join(workspace_id.simple().to_string())
-}
-
-/// 削除したワークスペースのメディアのファイルをすべて消す。まず配信の形に合わない名前へ変えて（すぐに配信されなくなる）、
-/// それから中身を消す。ディレクトリがなければ何もしない。
-pub async fn remove_workspace(root: &Path, workspace_id: Uuid) -> Result<()> {
-    let dir = workspace_dir(root, workspace_id);
-    let trash = root.join(format!(".deleted-{}", Uuid::new_v4().simple()));
-    match tokio::fs::rename(&dir, &trash).await {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => {
-            return Err(e)
-                .with_context(|| format!("cannot remove media of workspace {workspace_id}"));
-        }
-    }
-    tokio::fs::remove_dir_all(&trash)
-        .await
-        .with_context(|| format!("cannot remove media of workspace {workspace_id}"))
-}
 
 /// 保存したファイルの名前として正しい形か（`<32桁の16進数>.<拡張子>`）。
 pub fn valid_file_name(name: &str) -> bool {
@@ -66,8 +28,13 @@ pub fn valid_file_name(name: &str) -> bool {
         && Format::from_extension(ext).is_some()
 }
 
-/// 配信のときに読むファイルの場所。形が正しくなければ None（保存先の外を指すことはない）。
-pub fn served_path(root: &Path, workspace: &str, file: &str) -> Option<(PathBuf, Format)> {
+/// 新しいファイルの名前（ランダム）。
+pub fn new_file_name(format: Format) -> String {
+    format!("{}.{}", Uuid::new_v4().simple(), format.extension())
+}
+
+/// 配信のパスの、ワークスペースのIDとファイルの形式。形が正しくなければ None（保存先の外を指すことはない）。
+pub fn served_file(workspace: &str, file: &str) -> Option<(Uuid, Format)> {
     let ws = Uuid::try_parse(workspace).ok()?;
     // IDの表記ゆれ（大文字やハイフンの有無）を受け付けず、保存に使う形と一致するものだけ
     if ws.simple().to_string() != workspace && ws.hyphenated().to_string() != workspace {
@@ -77,50 +44,7 @@ pub fn served_path(root: &Path, workspace: &str, file: &str) -> Option<(PathBuf,
         return None;
     }
     let format = Format::from_extension(file.rsplit_once('.')?.1)?;
-    Some((workspace_dir(root, ws).join(file), format))
-}
-
-/// ファイルを書く。書いたファイルの名前を返す。
-pub async fn write_file(root: &Path, workspace_id: Uuid, processed: &Processed) -> Result<String> {
-    let dir = workspace_dir(root, workspace_id);
-    tokio::fs::create_dir_all(&dir)
-        .await
-        .with_context(|| format!("cannot create media directory {}", dir.display()))?;
-    let name = format!(
-        "{}.{}",
-        Uuid::new_v4().simple(),
-        processed.format.extension()
-    );
-    let tmp = dir.join(format!(".{}.tmp", Uuid::new_v4().simple()));
-    let result = async {
-        let mut f = tokio::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)
-            .await?;
-        tokio::io::AsyncWriteExt::write_all(&mut f, &processed.bytes).await?;
-        f.sync_all().await?;
-        drop(f);
-        tokio::fs::rename(&tmp, dir.join(&name)).await
-    }
-    .await;
-    if let Err(e) = result {
-        let _ = tokio::fs::remove_file(&tmp).await;
-        return Err(e).context("cannot write media file");
-    }
-    Ok(name)
-}
-
-/// ファイルを消す（もうなければ何もしない）。
-pub async fn remove_file(root: &Path, workspace_id: Uuid, name: &str) -> Result<()> {
-    if !valid_file_name(name) {
-        anyhow::bail!("unexpected media file name");
-    }
-    match tokio::fs::remove_file(workspace_dir(root, workspace_id).join(name)).await {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e).context("cannot remove media file"),
-    }
+    Some((ws, format))
 }
 
 /// メディアの情報。
@@ -365,13 +289,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn served_paths_stay_inside_the_root() {
-        let root = Path::new("/srv/media");
+    fn only_served_paths_of_the_saved_shape_are_accepted() {
         let ws = Uuid::new_v4();
         let file = format!("{}.png", Uuid::new_v4().simple());
-        let (p, f) = served_path(root, &ws.simple().to_string(), &file).unwrap();
-        assert_eq!(p, root.join(ws.simple().to_string()).join(&file));
-        assert_eq!(f, Format::Png);
+        assert_eq!(
+            served_file(&ws.simple().to_string(), &file),
+            Some((ws, Format::Png))
+        );
+        assert_eq!(
+            served_file(&ws.hyphenated().to_string(), &file),
+            Some((ws, Format::Png))
+        );
+        assert!(valid_file_name(&new_file_name(Format::Webp)));
         for (w, f) in [
             (ws.simple().to_string(), "../x.png".to_owned()),
             (
@@ -397,7 +326,7 @@ mod tests {
             ("..".to_owned(), file.clone()),
             (ws.simple().to_string().to_uppercase(), file.clone()),
         ] {
-            assert!(served_path(root, &w, &f).is_none(), "{w}/{f}");
+            assert!(served_file(&w, &f).is_none(), "{w}/{f}");
         }
     }
 }

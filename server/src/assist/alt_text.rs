@@ -22,10 +22,11 @@ use crate::answer::format::FORMAT;
 use crate::answer::prompt::one_line;
 use crate::llm::ChatMessage;
 use crate::media::process::Format;
+use crate::media::storage::Storage;
 use crate::media::store;
 
 /// 送る画像の大きさの上限（バイト）。
-pub const MAX_IMAGE_BYTES: i64 = 5 * 1024 * 1024;
+pub const MAX_IMAGE_BYTES: u64 = 5 * 1024 * 1024;
 /// 画像の前後の段落から送る文字数の上限（それぞれ）。
 pub const CONTEXT_CHARS: usize = 300;
 /// 案の数と、案の文字数の上限（超えた案は捨てる）。
@@ -181,30 +182,23 @@ pub async fn sendable(conn: &mut PgConnection, media_id: Uuid) -> Result<Option<
             .await?;
     Ok(row.and_then(|(file, bytes)| {
         let format = Format::from_extension(file.rsplit_once('.')?.1)?;
-        (bytes <= MAX_IMAGE_BYTES && store::valid_file_name(&file)).then_some((file, format))
+        (u64::try_from(bytes).is_ok_and(|b| b <= MAX_IMAGE_BYTES) && store::valid_file_name(&file))
+            .then_some((file, format))
     }))
 }
 
 /// 自分のメディアの保存先から画像を読み、`data:` の URL にする。GIF は1枚目を PNG にする（アニメーションを送らない）。
 /// ファイルが読めない・大きすぎる・変換に失敗したら None。
 pub async fn image_data_url(
-    root: &std::path::Path,
+    storage: &Storage,
     workspace: Uuid,
     file: &str,
     format: Format,
     timeout: Duration,
 ) -> Result<Option<String>> {
-    let Some((path, _)) = store::served_path(root, &workspace.simple().to_string(), file) else {
+    let Some(bytes) = storage.read(workspace, file, MAX_IMAGE_BYTES).await? else {
         return Ok(None);
     };
-    let bytes = match tokio::fs::read(&path).await {
-        Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e.into()),
-    };
-    if i64::try_from(bytes.len()).unwrap_or(i64::MAX) > MAX_IMAGE_BYTES {
-        return Ok(None);
-    }
     let (bytes, content_type) = if format == Format::Gif {
         let job = tokio::task::spawn_blocking(move || first_frame_png(&bytes));
         match tokio::time::timeout(timeout, job).await {

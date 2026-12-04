@@ -213,7 +213,7 @@ pub async fn delete_workspace(
         &[id],
     )
     .await?;
-    if let Err(e) = crate::media::store::remove_workspace(&state.config.media.root, id).await {
+    if let Err(e) = state.media_storage.remove_workspace(id).await {
         tracing::error!(workspace_id = %id, "cannot remove the media of a deleted workspace: {e:#}");
     }
     Ok(StatusCode::NO_CONTENT)

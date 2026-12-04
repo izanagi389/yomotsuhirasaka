@@ -937,7 +937,9 @@ async fn work_alt_text(
     };
     let media = &state.config.media;
     let timeout = std::time::Duration::from_secs(u64::from(media.processing_timeout_seconds));
-    let Some(url) = alt_text::image_data_url(&media.root, ws, &file, format, timeout).await? else {
+    let Some(url) =
+        alt_text::image_data_url(&state.media_storage, ws, &file, format, timeout).await?
+    else {
         return finish(pool, db, p, "failed", None, &none).await;
     };
     let images = [url];

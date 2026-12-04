@@ -62,9 +62,9 @@ impl hyper::body::Body for FileBody {
     }
 }
 
-/// 開いたファイルを送る本文を作る。`permit` は、送り終えるか諦めるまで持ち続ける。
+/// 読み始めたファイルを送る本文を作る。`permit` は、送り終えるか諦めるまで持ち続ける。
 pub fn file_body(
-    mut file: tokio::fs::File,
+    mut file: Pin<Box<dyn tokio::io::AsyncRead + Send>>,
     len: u64,
     permit: OwnedSemaphorePermit,
     limits: SendLimits,
@@ -105,11 +105,16 @@ mod tests {
 
     use super::*;
 
-    async fn file_of(len: usize) -> (std::path::PathBuf, tokio::fs::File) {
+    async fn file_of(
+        len: usize,
+    ) -> (
+        std::path::PathBuf,
+        Pin<Box<dyn tokio::io::AsyncRead + Send>>,
+    ) {
         let path = std::env::temp_dir().join(format!("yomi-serve-{}", uuid::Uuid::new_v4()));
         tokio::fs::write(&path, vec![7u8; len]).await.unwrap();
         let file = tokio::fs::File::open(&path).await.unwrap();
-        (path, file)
+        (path, Box::pin(file))
     }
 
     #[tokio::test]
