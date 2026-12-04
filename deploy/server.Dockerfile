@@ -30,6 +30,13 @@ RUN apt-get update -q && apt-get install -y --no-install-recommends pkg-config l
 FROM toolchain AS checks
 RUN rustup component add rustfmt clippy && rustup target add wasm32-wasip1
 
+# 手元のチェック用のコンテナが使う段。依存の検査（deny.toml）を CI と同じ版の cargo-deny で動かせるようにする（scripts/cargo.sh deny check）。
+# リリースのビルド（schema-wasm-build も）は checks から作るので、この段を使わない
+FROM checks AS local-checks
+# 脆弱性の情報（RustSec）の取得に git を使う
+RUN apt-get update -q && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
+RUN cargo install cargo-deny --locked --version 0.20.2 && rm -rf /usr/local/cargo/registry
+
 FROM toolchain AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./

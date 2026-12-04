@@ -1,7 +1,8 @@
 # 手元で Rust のチェック（fmt・clippy・test）を動かすためのコンテナ。本番では使わない。
-# このマシンに Rust を入れずに、リリースのビルドと同じツールチェーン（server.Dockerfile の toolchain に rustfmt と clippy を足した checks）を使う。
+# このマシンに Rust を入れずに、リリースのビルドと同じツールチェーン（server.Dockerfile の toolchain に rustfmt と clippy を足した checks に、cargo-deny を足した local-checks）を使う。
 #
 #   scripts/cargo.sh clippy --all-targets -- -D warnings
+#   scripts/cargo.sh deny check   # 依存の脆弱性・ライセンス・取得元（deny.toml。CI と同じ cargo-deny 0.20.2）
 #
 # - 起動したまま待たせておき、コマンドは `docker compose exec` で送る（毎回コンテナを作るより速い）。
 # - ビルドの結果（target）と依存のキャッシュは名前付きボリュームに置く。ホストの target/ には触れない。
@@ -18,7 +19,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/server.Dockerfile
-      target: checks
+      target: local-checks
     image: yomotsuhirasaka/rust-toolchain:local
     command: ["sleep", "infinity"]
     init: true

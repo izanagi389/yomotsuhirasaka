@@ -15,6 +15,7 @@ description: server/（Rust のCMSサーバー）のコードを書く・直す�
 scripts/cargo.sh fmt --check
 scripts/cargo.sh clippy --locked --all-targets -- -D warnings
 scripts/cargo.sh test --locked
+scripts/cargo.sh deny check   # 依存を足した・上げたとき（脆弱性・ライセンス・取得元。CI と同じ cargo-deny）
 ```
 
 ツールチェーンは `deploy/server.Dockerfile` の `toolchain` の段階と同じ版。
