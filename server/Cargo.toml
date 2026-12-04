@@ -50,6 +50,7 @@ url = "2.5"
 # 配信API（GraphQL）。テンプレートの版ごとに、動的スキーマ機能でスキーマを組み立てる（02-schema-and-delivery-api.md、Q55, Q130）
 async-graphql = { version = "=7.2.1", default-features = false, features = ["dynamic-schema"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
+webpx = { version = "0.4.1", default-features = false, features = ["encode", "std"] }
 # 外部へのHTTPの送信の共通の仕組み（13-security.md「外部への送信」、Q112, Q128）。
 # 検査したIPアドレスに自分で接続し、その上でHTTP/1.1を送る（リダイレクトはたどらない）。
 # いずれも axum・sqlx・lettre が既に使っている版。暗号の実装は ring（lettre と同じ）

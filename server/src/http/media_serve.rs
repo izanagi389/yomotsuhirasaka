@@ -1,0 +1,248 @@
+//! 公開: メディアの配信と、画像の変換（13-security.md「メディア」「画像の変換」）。
+//!
+//! | メソッド | パス | 内容 |
+//! |---|---|---|
+//! | GET | /media/{ws}/{file} | 配信（認証なし。名前はランダムで推測できない） |
+//! | GET | /media/{ws}/{file}?w=640&format=webp | 幅と形式を変えた画像（`format` を省けば元の形式） |
+//!
+//! - 応答には、スクリプトの実行を禁じるヘッダー（CSPの sandbox、nosniff）を必ず付ける（INV-MED-03）。変換した画像も同じ。
+//! - 配信はファイルを少しずつ送る（全体をメモリに読まない）。同時に配信する数と、送る時間に上限を付ける（`media::serve`）。
+//! - 幅は設定の一覧（`media.transform_widths`）の中からだけ選べる。一覧にない幅、WebP 以外の形式は断る（INV-MED-07）。
+//! - 一度作った画像は保存して次から返す。変換は同時に行う数に上限を付け、超えたら待たせずに 503 を返す（INV-MED-08）。
+//!   変換にも、アップロードのときと同じ画素数と時間の上限を当てる。
+//! - 変換した画像は、返すたびに元のファイルがあるかを確かめる。元を削除したら、保存したものが残っていても返さない
+//!   （原則3、INV-MED-09）。
+//! - 下書きや非公開の記事で使っているメディアも、URLを知っていれば取得できる（13-security.md「メディア」）。
+
+use std::time::Duration;
+
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use serde::Deserialize;
+use uuid::Uuid;
+
+use super::AppState;
+use super::admin_media::{Slowed, run_with_permit};
+use super::extract::ClientIp;
+use crate::media::process::Format;
+use crate::media::serve;
+use crate::media::storage::{Opened, Variant};
+use crate::media::store;
+use crate::media::transform::{self, Output};
+
+/// メディアの応答のヘッダー（INV-MED-03）。セキュリティヘッダーの共通の値より先に付ける。
+const MEDIA_HEADERS: &[(&str, &str)] = &[
+    ("content-security-policy", "default-src 'none'; sandbox"),
+    ("x-content-type-options", "nosniff"),
+    // 公開サイトから画像として読み込めるようにする
+    ("cross-origin-resource-policy", "cross-origin"),
+    // 削除したら取得できなくなるよう、長くはキャッシュさせない
+    ("cache-control", "public, max-age=3600"),
+    ("content-disposition", "inline"),
+];
+
+/// 変換が混んでいて断ったときに、やり直すまで待ってもらう秒数。
+const TRANSFORM_RETRY_AFTER_SECONDS: u64 = 5;
+
+/// 配信しなかった理由。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Refused {
+    NotFound,
+    /// 変換が混んでいる（やり直してもらう）。
+    Busy,
+    Failed,
+}
+
+impl IntoResponse for Refused {
+    fn into_response(self) -> Response {
+        match self {
+            Self::NotFound => StatusCode::NOT_FOUND.into_response(),
+            Self::Busy => with_retry_after(
+                StatusCode::SERVICE_UNAVAILABLE,
+                TRANSFORM_RETRY_AFTER_SECONDS,
+            ),
+            Self::Failed => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        }
+    }
+}
+
+/// 変換の指定（URL の問い合わせ）。
+#[derive(Debug, Deserialize)]
+pub struct VariantQuery {
+    w: Option<String>,
+    format: Option<String>,
+}
+
+pub async fn serve(
+    State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
+    Path((ws, file)): Path<(String, String)>,
+    Query(query): Query<VariantQuery>,
+) -> Response {
+    // 接続元ごとの回数（第三者の確認の R17）。帯域は別にリバースプロキシや CDN で守る
+    if let Some(limiter) = &state.media_limiter
+        && let Err(retry_after) = limiter.check(ip)
+    {
+        return with_retry_after(StatusCode::TOO_MANY_REQUESTS, retry_after);
+    }
+    let Some((ws, format)) = store::served_file(&ws, &file) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let variant = match variant_of(&state, &query, format) {
+        Ok(v) => v,
+        Err(status) => return status.into_response(),
+    };
+    let Ok(permit) = state.media_serves.clone().try_acquire_owned() else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let opened = match variant {
+        None => opened_or_404(state.media_storage.open(ws, &file).await),
+        Some(v) => transformed(&state, ws, &file, format, v).await,
+    };
+    let opened = match opened {
+        Ok(o) => o,
+        Err(refused) => return refused.into_response(),
+    };
+    let served_format = variant.map_or(format, |(v, _)| v.format);
+    let mut res = serve::file_body(
+        opened.reader,
+        opened.len,
+        permit,
+        serve::SendLimits::DEFAULT,
+    )
+    .into_response();
+    with_media_headers(&mut res, served_format);
+    res
+}
+
+/// 変換の指定を確かめる。指定がなければ None（元のファイル）。幅は一覧にあるものだけ（INV-MED-07）。
+fn variant_of(
+    state: &AppState,
+    query: &VariantQuery,
+    source: Format,
+) -> Result<Option<(Variant, Output)>, StatusCode> {
+    let Some(w) = query.w.as_deref() else {
+        // 幅のない形式だけの指定は受け付けない（作られる画像の種類を増やさない）
+        return if query.format.is_some() {
+            Err(StatusCode::BAD_REQUEST)
+        } else {
+            Ok(None)
+        };
+    };
+    // 数字だけを受け付ける（`+200` や `200px` は断る）
+    let width = (!w.is_empty() && w.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| w.parse::<u32>().ok())
+        .flatten()
+        .filter(|w| state.config.media.transform_widths.contains(w))
+        .ok_or(StatusCode::BAD_REQUEST)?;
+    let output = Output::from_query(query.format.as_deref()).ok_or(StatusCode::BAD_REQUEST)?;
+    Ok(Some((
+        Variant {
+            width,
+            format: output.format(source),
+        },
+        output,
+    )))
+}
+
+/// 変換した画像を読み始める。保存したものがなければ作って保存する。元がなければ 404。
+async fn transformed(
+    state: &AppState,
+    ws: Uuid,
+    file: &str,
+    source_format: Format,
+    (variant, output): (Variant, Output),
+) -> Result<Opened, Refused> {
+    let storage = &state.media_storage;
+    // 保存したものがあっても、元が削除されていれば返さない（INV-MED-09）
+    match storage.exists(ws, file).await {
+        Ok(true) => {}
+        Ok(false) => return Err(Refused::NotFound),
+        Err(e) => {
+            tracing::error!("cannot check media file: {e:#}");
+            return Err(Refused::NotFound);
+        }
+    }
+    match storage.open_variant(ws, file, variant).await {
+        Ok(Some(opened)) => return Ok(opened),
+        Ok(None) => {}
+        // 読めなければ作り直す
+        Err(e) => tracing::error!("cannot open transformed image: {e:#}"),
+    }
+    // 同時に行う変換の数の上限。待たせずに断る（INV-MED-08）。元を読む前に取る（断る要求でメモリを使わない）
+    let Ok(slot) = state.media_transforms.clone().try_acquire_owned() else {
+        return Err(Refused::Busy);
+    };
+    let media = &state.config.media;
+    let source = match storage.read(ws, file, media.max_file_bytes).await {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return Err(Refused::NotFound),
+        Err(e) => {
+            tracing::error!("cannot read media file: {e:#}");
+            return Err(Refused::NotFound);
+        }
+    };
+    let max_pixels = media.max_pixels;
+    let deadline = tokio::time::Instant::now()
+        + Duration::from_secs(u64::from(media.processing_timeout_seconds));
+    let bytes = match run_with_permit(slot, deadline, move || {
+        transform::transform(&source, source_format, variant.width, output, max_pixels)
+    })
+    .await
+    {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(rejected)) => {
+            // 保存した画像は検査してエンコードし直したものなので、ここには来ないはず
+            tracing::error!("cannot transform media file: {rejected:?}");
+            return Err(Refused::Failed);
+        }
+        Err(Slowed::Timeout | Slowed::NoSlot) => return Err(Refused::Busy),
+        Err(Slowed::Panicked) => return Err(Refused::Failed),
+    };
+    if let Err(e) = storage.put_variant(ws, file, variant, &bytes).await {
+        // 保存できなくても、作った画像は返す（次の要求でまた作る）
+        tracing::error!("cannot save transformed image: {e:#}");
+    }
+    // 変換の間に元が削除されていたら、作ったものを消して返さない
+    if !storage.exists(ws, file).await.unwrap_or(false) {
+        if let Err(e) = storage.remove_variants(ws, file).await {
+            tracing::error!("cannot remove transformed images: {e:#}");
+        }
+        return Err(Refused::NotFound);
+    }
+    Ok(Opened {
+        len: bytes.len() as u64,
+        reader: Box::pin(std::io::Cursor::new(bytes)),
+    })
+}
+
+fn opened_or_404(opened: anyhow::Result<Option<Opened>>) -> Result<Opened, Refused> {
+    match opened {
+        Ok(Some(opened)) => Ok(opened),
+        Ok(None) => Err(Refused::NotFound),
+        Err(e) => {
+            tracing::error!("cannot open media file: {e:#}");
+            Err(Refused::NotFound)
+        }
+    }
+}
+
+fn with_retry_after(status: StatusCode, seconds: u64) -> Response {
+    let mut res = status.into_response();
+    if let Ok(v) = HeaderValue::from_str(&seconds.to_string()) {
+        res.headers_mut().insert(header::RETRY_AFTER, v);
+    }
+    res
+}
+
+fn with_media_headers(res: &mut Response, format: Format) {
+    let headers = res.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static(format.content_type()),
+    );
+    for (name, value) in MEDIA_HEADERS {
+        headers.insert(*name, HeaderValue::from_static(value));
+    }
+}

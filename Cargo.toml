@@ -28,3 +28,44 @@ opt-level = 3
 
 [profile.dev.package.blake2]
 opt-level = 3
+
+# テスト（開発ビルド）でも画像の検査・変換を速くする（最適化なしだと1200万画素の変換1回に10秒以上かかり、
+# 処理の時間の上限を超える。INV-MED-08 のテストは大きな画像を同時に変換する）
+[profile.dev.package.image]
+opt-level = 3
+
+[profile.dev.package.png]
+opt-level = 3
+
+[profile.dev.package.fdeflate]
+opt-level = 3
+
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+
+[profile.dev.package.simd-adler32]
+opt-level = 3
+
+[profile.dev.package.crc32fast]
+opt-level = 3
+
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+
+[profile.dev.package.gif]
+opt-level = 3
+
+[profile.dev.package.weezl]
+opt-level = 3
+
+[profile.dev.package.color_quant]
+opt-level = 3
+
+[profile.dev.package.image-webp]
+opt-level = 3
+
+[profile.dev.package.libwebp-sys]
+opt-level = 3
+
+[profile.dev.package.webpx]
+opt-level = 3

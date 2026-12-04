@@ -214,6 +214,7 @@ fn schema_types(manifest: &Manifest, r: &dyn Resolvers) -> Vec<Type> {
             .into(),
         values::alternate_type(r).into(),
         values::image_type(r).into(),
+        values::image_format_type().into(),
         values::redirect_type(r).into(),
         values::correction_type(r).into(),
         values::deleted_anchor_type(r).into(),

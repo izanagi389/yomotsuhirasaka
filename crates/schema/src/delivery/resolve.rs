@@ -147,6 +147,7 @@ pub enum AlternateField {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageField {
     Url,
+    Widths,
     Width,
     Height,
     Alt,

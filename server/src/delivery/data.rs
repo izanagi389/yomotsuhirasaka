@@ -351,13 +351,21 @@ pub async fn by_ids(conn: &mut PgConnection, ids: &[Uuid]) -> Result<Vec<Entry>>
 
 /// 変換した本文の画像の参照先（`yomi-media:<ID>`）を、その時点のメディアのURLに置き換える。
 /// 削除されたメディアの参照先は空にする（原則3、INV-PUB-06）。
+///
+/// `srcset_widths` を渡したとき（HTML）は、変換器が出した `<img src="yomi-media:<ID>"` に、変換の幅の一覧のうち元の幅を
+/// 超えない幅の WebP を `srcset` として足し、`sizes` を元の幅にする（02「本文のHTML」）。GIF は WebP にすると動かなく
+/// なるので足さない。
 pub async fn resolve_media_refs(
     conn: &mut PgConnection,
     media_base: &str,
     workspace_id: Uuid,
     text: &str,
+    srcset_widths: Option<&[u32]>,
 ) -> Result<String> {
     const SCHEME: &str = "yomi-media:";
+    if !text.contains(SCHEME) {
+        return Ok(text.to_owned());
+    }
     let mut ids = Vec::new();
     let mut rest = text;
     while let Some(i) = rest.find(SCHEME) {
@@ -367,18 +375,20 @@ pub async fn resolve_media_refs(
         }
         rest = after;
     }
-    if !text.contains(SCHEME) {
-        return Ok(text.to_owned());
-    }
-    let rows: Vec<(Uuid, String)> = if ids.is_empty() {
+    let rows: Vec<(Uuid, String, i32)> = if ids.is_empty() {
         Vec::new()
     } else {
-        sqlx::query_as("SELECT id, file FROM media WHERE id = ANY($1) AND deleted_at IS NULL")
-            .bind(&ids)
-            .fetch_all(conn)
-            .await?
+        sqlx::query_as(
+            "SELECT id, file, width FROM media WHERE id = ANY($1) AND deleted_at IS NULL",
+        )
+        .bind(&ids)
+        .fetch_all(conn)
+        .await?
     };
-    let found: HashMap<Uuid, String> = rows.into_iter().collect();
+    let found: HashMap<Uuid, (String, i32)> = rows
+        .into_iter()
+        .map(|(id, file, width)| (id, (file, width)))
+        .collect();
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(i) = rest.find(SCHEME) {
@@ -386,8 +396,17 @@ pub async fn resolve_media_refs(
         let after = &rest[i + SCHEME.len()..];
         match after.get(..36).and_then(|s| Uuid::parse_str(s).ok()) {
             Some(id) => {
-                if let Some(file) = found.get(&id) {
-                    out.push_str(&crate::media::store::url_of(media_base, workspace_id, file));
+                if let Some((file, width)) = found.get(&id) {
+                    let url = crate::media::store::url_of(media_base, workspace_id, file);
+                    out.push_str(&url);
+                    if let Some(widths) = srcset_widths
+                        && out.ends_with(&format!("<img src=\"{url}"))
+                        && after[36..].starts_with('"')
+                        && file.rsplit_once('.').map(|(_, ext)| ext)
+                            != Some(crate::media::process::Format::Gif.extension())
+                    {
+                        out.push_str(&srcset_attributes(&url, widths, *width));
+                    }
                 }
                 rest = &after[36..];
             }
@@ -397,6 +416,25 @@ pub async fn resolve_media_refs(
     }
     out.push_str(rest);
     Ok(out)
+}
+
+/// `src` の値の続きに書く `srcset` と `sizes`（閉じる引用符は元の HTML のものを使う）。足すものがなければ空。
+fn srcset_attributes(url: &str, widths: &[u32], original_width: i32) -> String {
+    let within = crate::media::store::widths_within(widths, original_width);
+    if within.is_empty() {
+        return String::new();
+    }
+    let candidates: Vec<String> = within
+        .iter()
+        .map(|w| {
+            let variant = crate::media::store::variant_url(url, *w, true);
+            format!("{} {w}w", variant.replace('&', "&amp;"))
+        })
+        .collect();
+    format!(
+        "\" srcset=\"{}\" sizes=\"(max-width: {original_width}px) 100vw, {original_width}px",
+        candidates.join(", ")
+    )
 }
 
 /// 画像のフィールドの、配信する値。

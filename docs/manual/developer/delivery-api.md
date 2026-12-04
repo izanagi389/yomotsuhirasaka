@@ -76,11 +76,21 @@ Nuxt を使うなら、[Nuxtモジュール](nuxt-module.md) がこの章の内�
 
 | フィールド | 型 | 内容 |
 |---|---|---|
-| `url` | `String!` | 画像の URL |
+| `url` | `String!` | 画像の URL。`width`（サーバーの変換の幅の一覧のどれか）を渡すと縮めた画像の URL、`format: WEBP` も渡すと WebP の URL になる。元の画像より大きくはならない |
+| `widths` | `[Int!]!` | 変換の幅の一覧のうち、元の画像の幅を超えないもの（小さい順）。`srcset` を組むときに使う |
 | `width` | `Int!` | 幅（ピクセル） |
 | `height` | `Int!` | 高さ（ピクセル） |
 | `alt` | `String` | 代替テキスト |
 | `decorative` | `Boolean!` | 飾りの画像か。`true` なら `alt=""` で描く |
+
+### `YomiImageFormat`
+
+`YomiImage` の `url` の `format` に渡す、変換した画像の形式です。
+
+| 値 | 内容 |
+|---|---|
+| `ORIGINAL` | 元の画像と同じ形式（既定） |
+| `WEBP` | WebP |
 
 ### `YomiAlternate`
 

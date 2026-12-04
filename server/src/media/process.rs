@@ -83,7 +83,7 @@ pub enum Rejected {
     Corrupt,
 }
 
-fn rejected(e: &ImageError) -> Rejected {
+pub(super) fn rejected(e: &ImageError) -> Rejected {
     match e {
         ImageError::Limits(_) => Rejected::TooManyPixels,
         ImageError::Unsupported(_) => Rejected::UnsupportedFormat,
@@ -91,14 +91,14 @@ fn rejected(e: &ImageError) -> Rejected {
     }
 }
 
-fn limits(max_pixels: u64) -> Limits {
+pub(super) fn limits(max_pixels: u64) -> Limits {
     let mut l = Limits::default();
     // デコードで確保するメモリ（RGBAで16ビットの場合も含め、画素数の上限から決める）
     l.max_alloc = Some(max_pixels.saturating_mul(8).max(64 * 1024 * 1024));
     l
 }
 
-fn too_many(width: u32, height: u32, max_pixels: u64) -> bool {
+pub(super) fn too_many(width: u32, height: u32, max_pixels: u64) -> bool {
     u64::from(width) * u64::from(height) > max_pixels
 }
 
@@ -130,24 +130,8 @@ pub fn process(input: &[u8], max_pixels: u64) -> Result<Processed, Rejected> {
     let (width, height) = (img.width(), img.height());
     let mut out = Vec::new();
     let result = match format {
-        Format::Jpeg => {
-            let enc = JpegEncoder::new_with_quality(&mut out, 90);
-            // JPEGは透過を持てないので、色だけにする
-            let img = if img.color().has_color() {
-                DynamicImage::ImageRgb8(img.to_rgb8())
-            } else {
-                DynamicImage::ImageLuma8(img.to_luma8())
-            };
-            img.write_with_encoder(enc)
-        }
-        Format::Png => {
-            let enc = PngEncoder::new_with_quality(
-                &mut out,
-                CompressionType::Default,
-                FilterType::Adaptive,
-            );
-            img.write_with_encoder(enc)
-        }
+        Format::Jpeg => write_jpeg(&img, &mut out),
+        Format::Png => write_png(&img, &mut out),
         Format::Webp => {
             let enc = WebPEncoder::new_lossless(&mut out);
             let img = if img.color().has_alpha() {
@@ -168,8 +152,37 @@ pub fn process(input: &[u8], max_pixels: u64) -> Result<Processed, Rejected> {
     })
 }
 
-/// GIF（アニメーションを含む）。全フレームの画素数の合計で上限を確かめる。
-fn gif(input: &[u8], max_pixels: u64) -> Result<Processed, Rejected> {
+/// JPEG（画質90）で書く。JPEGは透過を持てないので、色だけにする。
+pub(super) fn write_jpeg(img: &DynamicImage, out: &mut Vec<u8>) -> Result<(), ImageError> {
+    let enc = JpegEncoder::new_with_quality(out, 90);
+    let img = if img.color().has_color() {
+        DynamicImage::ImageRgb8(img.to_rgb8())
+    } else {
+        DynamicImage::ImageLuma8(img.to_luma8())
+    };
+    img.write_with_encoder(enc)
+}
+
+pub(super) fn write_png(img: &DynamicImage, out: &mut Vec<u8>) -> Result<(), ImageError> {
+    let enc = PngEncoder::new_with_quality(out, CompressionType::Default, FilterType::Adaptive);
+    img.write_with_encoder(enc)
+}
+
+/// GIF のフレームを書く（2枚以上ならくり返す）。
+pub(super) fn write_gif(frames: Vec<image::Frame>, out: &mut Vec<u8>) -> Result<(), ImageError> {
+    let many = frames.len() > 1;
+    let mut enc = GifEncoder::new_with_speed(out, 10);
+    if many {
+        enc.set_repeat(Repeat::Infinite)?;
+    }
+    enc.encode_frames(frames)
+}
+
+/// GIF の全フレームを読む。全フレームの画素数の合計で上限を確かめる。
+pub(super) fn gif_frames(
+    input: &[u8],
+    max_pixels: u64,
+) -> Result<(Vec<image::Frame>, u32, u32), Rejected> {
     let mut decoder = GifDecoder::new(Cursor::new(input)).map_err(|e| rejected(&e))?;
     decoder
         .set_limits(limits(max_pixels))
@@ -192,15 +205,14 @@ fn gif(input: &[u8], max_pixels: u64) -> Result<Processed, Rejected> {
     if frames.is_empty() {
         return Err(Rejected::Corrupt);
     }
+    Ok((frames, width, height))
+}
+
+/// GIF（アニメーションを含む）。全フレームの画素数の合計で上限を確かめる。
+fn gif(input: &[u8], max_pixels: u64) -> Result<Processed, Rejected> {
+    let (frames, width, height) = gif_frames(input, max_pixels)?;
     let mut out = Vec::new();
-    {
-        let mut enc = GifEncoder::new_with_speed(&mut out, 10);
-        if frames.len() > 1 {
-            enc.set_repeat(Repeat::Infinite)
-                .map_err(|_| Rejected::Corrupt)?;
-        }
-        enc.encode_frames(frames).map_err(|_| Rejected::Corrupt)?;
-    }
+    write_gif(frames, &mut out).map_err(|_| Rejected::Corrupt)?;
     Ok(Processed {
         format: Format::Gif,
         bytes: out,

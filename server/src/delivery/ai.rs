@@ -303,9 +303,9 @@ pub async fn markdown(
                     .and_then(|r| r.get("markdown"))
                     .and_then(Value::as_str)
                 {
-                    Some(md) => {
-                        Some(data::resolve_media_refs(conn, media_base, workspace_id, md).await?)
-                    }
+                    Some(md) => Some(
+                        data::resolve_media_refs(conn, media_base, workspace_id, md, None).await?,
+                    ),
                     None => None,
                 }
             }

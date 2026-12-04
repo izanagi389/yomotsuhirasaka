@@ -162,6 +162,10 @@ pub fn check_config(config: &Config) -> Report {
             config.limits.login_attempts_per_ip_per_minute,
         ),
         (
+            "media.max_concurrent_transforms",
+            config.media.max_concurrent_transforms,
+        ),
+        (
             "login_history.retention_seconds",
             config.login_history.retention_seconds,
         ),
@@ -176,6 +180,9 @@ pub fn check_config(config: &Config) -> Report {
                 .push(Problem::fatal(format!("`{name}` must be greater than 0")));
         }
     }
+    report
+        .problems
+        .extend(check_transform_widths(&config.media.transform_widths));
     if !(1024 * 1024..=4 * 1024 * 1024 * 1024).contains(&config.scripts.memory_limit_bytes) {
         report.problems.push(Problem::fatal(
             "`scripts.memory_limit_bytes` must be between 1 MiB and 4 GiB",
@@ -297,6 +304,34 @@ pub fn check_config(config: &Config) -> Report {
 
 /// 監査ログの外部への書き出しの検査。Webhook は https だけ（本番）。ただし、外部への送信の例外として許した内部の宛先には
 /// http も許す（Q139）。秘密のファイルは読めて、十分に強いこと。
+/// 画像の変換の幅の一覧（13-security.md「画像の変換」）。数と大きさに上限を設け、同じ幅を重ねない。
+fn check_transform_widths(widths: &[u32]) -> Vec<Problem> {
+    use crate::config::{MAX_TRANSFORM_WIDTH, MAX_TRANSFORM_WIDTHS};
+    let mut problems = Vec::new();
+    if widths.len() > MAX_TRANSFORM_WIDTHS {
+        problems.push(Problem::fatal(format!(
+            "`media.transform_widths` must have at most {MAX_TRANSFORM_WIDTHS} widths"
+        )));
+    }
+    if widths
+        .iter()
+        .any(|w| !(1..=MAX_TRANSFORM_WIDTH).contains(w))
+    {
+        problems.push(Problem::fatal(format!(
+            "`media.transform_widths` must be between 1 and {MAX_TRANSFORM_WIDTH}"
+        )));
+    }
+    let mut sorted = widths.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    if sorted.len() != widths.len() {
+        problems.push(Problem::fatal(
+            "`media.transform_widths` must not repeat a width",
+        ));
+    }
+    problems
+}
+
 fn check_audit_export(
     export: &crate::config::AuditExportConfig,
     exceptions: &[String],

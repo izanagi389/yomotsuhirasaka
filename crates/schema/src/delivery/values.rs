@@ -1,8 +1,8 @@
 //! CMSが決める値の型（画像・訂正・検索・関連記事・リダイレクト・目録）の形。
 
-use async_graphql::dynamic::{Enum, EnumItem, Field, Object, TypeRef};
+use async_graphql::dynamic::{Enum, EnumItem, Field, InputValue, Object, TypeRef};
 
-use super::enums::{Availability, SearchMode};
+use super::enums::{Availability, ImageFormat, SearchMode};
 use super::resolve::{
     AiCatalogItemField as Ai, AlternateField as Alt, CorrectionFeedItemField as Feed,
     CorrectionField as Cor, DeletedAnchorField as Del, ImageField as Img, RedirectField as Red,
@@ -11,8 +11,9 @@ use super::resolve::{
 };
 use crate::names::{
     AI_CATALOG_ITEM_TYPE, ALTERNATE_TYPE, CORRECTION_FEED_ITEM_TYPE, CORRECTION_TYPE,
-    DELETED_ANCHOR_TYPE, IMAGE_TYPE, REDIRECT_TYPE, RELATED_ENTRY_TYPE, SEARCH_AVAILABILITY_TYPE,
-    SEARCH_HIT_TYPE, SEARCH_MATCH_TYPE, SEARCH_MODE_TYPE, SEARCH_RESULT_TYPE,
+    DELETED_ANCHOR_TYPE, FORMAT_ARG, IMAGE_FORMAT_TYPE, IMAGE_TYPE, REDIRECT_TYPE,
+    RELATED_ENTRY_TYPE, SEARCH_AVAILABILITY_TYPE, SEARCH_HIT_TYPE, SEARCH_MATCH_TYPE,
+    SEARCH_MODE_TYPE, SEARCH_RESULT_TYPE, WIDTH_ARG,
 };
 
 /// 一覧から当てたリゾルバーを持つフィールド。
@@ -54,7 +55,28 @@ pub(super) fn image_type(r: &dyn Resolvers) -> Object {
     let f = |name, ty, which| field(r, name, ty, Resolve::Image(which));
     Object::new(IMAGE_TYPE)
         .description("An image of an image field. The field is null when the media was deleted.")
-        .field(f("url", string_nn(), Img::Url))
+        .field(
+            f("url", string_nn(), Img::Url)
+                .description(
+                    "The image URL. With `width` (one of the server's transform widths), a resized \
+                     image; it is never larger than the original. `format` needs `width`.",
+                )
+                .argument(InputValue::new(WIDTH_ARG, TypeRef::named(TypeRef::INT)))
+                .argument(InputValue::new(
+                    FORMAT_ARG,
+                    TypeRef::named(IMAGE_FORMAT_TYPE),
+                )),
+        )
+        .field(
+            f(
+                "widths",
+                TypeRef::named_nn_list_nn(TypeRef::INT),
+                Img::Widths,
+            )
+            .description(
+                "The transform widths not larger than this image, for `url(width:)` and `srcset`.",
+            ),
+        )
         .field(f("width", TypeRef::named_nn(TypeRef::INT), Img::Width))
         .field(f("height", TypeRef::named_nn(TypeRef::INT), Img::Height))
         .field(f("alt", string(), Img::Alt))
@@ -176,6 +198,14 @@ pub(super) fn search_availability_type() -> Enum {
         SEARCH_AVAILABILITY_TYPE,
         Availability::ALL.into_iter().map(Availability::name),
     )
+}
+
+pub(super) fn image_format_type() -> Enum {
+    enum_type(
+        IMAGE_FORMAT_TYPE,
+        ImageFormat::ALL.into_iter().map(ImageFormat::name),
+    )
+    .description("The format of a resized image: ORIGINAL keeps the uploaded format (default).")
 }
 
 pub(super) fn search_mode_type() -> Enum {

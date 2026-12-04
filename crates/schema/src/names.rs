@@ -20,6 +20,8 @@ pub const JSON_SCALAR: &str = "YomiJSON";
 pub const ALTERNATE_TYPE: &str = "YomiAlternate";
 /// 画像のフィールドの型（M5）。
 pub const IMAGE_TYPE: &str = "YomiImage";
+/// 画像の変換の形式（13-security.md「画像の変換」）。
+pub const IMAGE_FORMAT_TYPE: &str = "YomiImageFormat";
 pub const REDIRECT_TYPE: &str = "YomiRedirect";
 /// CMSが置くルートのフィールド（リダイレクト一覧）。コンテンツタイプから決まる名前とぶつけない。
 pub const REDIRECTS_FIELD: &str = "redirects";
@@ -56,6 +58,9 @@ pub const FIRST_ARG: &str = "first";
 pub const URL_ARG: &str = "url";
 pub const TEXT_ARG: &str = "text";
 pub const MODE_ARG: &str = "mode";
+/// 画像の URL の、変換の幅と形式の引数。
+pub const WIDTH_ARG: &str = "width";
+pub const FORMAT_ARG: &str = "format";
 pub const QUESTION_ARG: &str = "question";
 pub const SUBSCRIPTION_TYPE: &str = "Subscription";
 pub const ANSWER_TYPE: &str = "YomiAnswer";

@@ -38,6 +38,7 @@ pub mod admin_workspaces;
 pub mod delivery;
 pub mod error;
 pub mod extract;
+pub mod media_serve;
 pub mod realtime;
 pub mod serve;
 
@@ -177,6 +178,8 @@ pub struct Inner {
     pub hook_slots: tokio::sync::Semaphore,
     /// メディアの同時配信の枠。
     pub media_serves: Arc<tokio::sync::Semaphore>,
+    /// 同時に行う画像の変換の枠（INV-MED-08）。
+    pub media_transforms: Arc<tokio::sync::Semaphore>,
     /// メディアのファイルの保存先。
     pub media_storage: crate::media::storage::Storage,
 }
@@ -263,6 +266,9 @@ impl AppState {
             events: realtime::Events::default(),
             hook_slots: tokio::sync::Semaphore::new(HOOK_SLOTS),
             media_serves,
+            media_transforms: Arc::new(tokio::sync::Semaphore::new(
+                config.media.max_concurrent_transforms as usize,
+            )),
             media_storage: crate::media::storage::Storage::from_config(&config.media),
             scripts,
             oidc,
@@ -854,7 +860,7 @@ pub fn router(state: AppState) -> Router {
         .fallback(not_found);
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
-        .route("/media/{ws}/{file}", get(admin_media::serve))
+        .route("/media/{ws}/{file}", get(media_serve::serve))
         .route("/ws/{ws}/graphql", get(delivery::get).post(delivery::post))
         .route("/ws/{ws}/graphql/queries", post(delivery::register))
         .route("/ws/{ws}/preview", get(delivery::preview_info))

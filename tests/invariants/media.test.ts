@@ -9,7 +9,7 @@ import { inv } from "./support/inv.js";
 import { driver, type UploadFile } from "./support/driver.js";
 import { expectRefused, expectSuccess } from "./support/assert.js";
 import { env } from "./support/env.js";
-import { isSuccess } from "./support/http.js";
+import { isSuccess, type HttpResponse } from "./support/http.js";
 import {
   AVIF_IMAGE,
   exifWithGps,
@@ -94,23 +94,46 @@ inv("inv_med_02", "アップロードした画像の位置情報は、既定で�
   }
 });
 
-inv("inv_med_03", "メディアの応答には、スクリプトの実行を禁じるヘッダーが付く", async () => {
-  const { yomi, a } = await world();
-  for (const [label, f] of [
-    ["PNG", file("h.png", pngImage(8, 8), "image/png")],
-    ["JPEG", file("h.jpg", jpegImage(), "image/jpeg")],
-    ["GIFとスクリプトを兼ねるファイル", file("h.gif", GIF_JS_POLYGLOT, "image/gif")],
-  ] as const) {
-    const up = await yomi.uploadMediaRaw(a.editorSession, a.id, f);
-    if (!isSuccess(up)) continue; // 受け付けないなら配信もされない
-    const media = await yomi.uploadMedia(a.editorSession, a.id, f);
-    const res = await yomi.fetchMediaRaw(media.url);
-    expectSuccess(res, `${label}の取得`);
-    expect(res.headers.get("x-content-type-options")?.toLowerCase(), `${label}の X-Content-Type-Options`).toBe("nosniff");
-    const csp = (res.headers.get("content-security-policy") ?? "").toLowerCase();
-    expect(/(^|;)\s*sandbox(\s|;|$)/.test(csp), `${label}のCSPに sandbox がない: ${csp}`).toBe(true);
-  }
-});
+inv(
+  "inv_med_03",
+  "メディアの応答には、スクリプトの実行を禁じるヘッダーが付く",
+  async () => {
+    const { a } = await world();
+    // 変換した画像（INV-MED-07）も確かめるため、変換の幅の一覧を決めたサーバーを起動する（既定の一覧に頼らない）
+    const width = 4;
+    const server = await driver.startServer({ ...(await driver.validServerConfig()), imageTransforms: { widths: [width] } });
+    if (server.outcome !== "ready" || !server.client) throw new Error(`画像の変換の設定をしたサーバーが起動しない:\n${server.output}`);
+    try {
+      const yomi = server.client;
+      const session = await yomi.login(a.editor);
+      for (const [label, f] of [
+        ["PNG", file("h.png", pngImage(8, 8), "image/png")],
+        ["JPEG", file("h.jpg", jpegImage(), "image/jpeg")],
+        ["GIFとスクリプトを兼ねるファイル", file("h.gif", GIF_JS_POLYGLOT, "image/gif")],
+      ] as const) {
+        const up = await yomi.uploadMediaRaw(session, a.id, f);
+        if (!isSuccess(up)) continue; // 受け付けないなら配信もされない
+        const media = await yomi.uploadMedia(session, a.id, f);
+        expectScriptForbidden(await yomi.fetchMediaRaw(media.url), label);
+        // 変換した画像にも付く
+        for (const format of ["webp", undefined]) {
+          expectScriptForbidden(await yomi.fetchMediaVariantRaw(media.url, { width, format }), `${label}の幅 ${width}（形式 ${format ?? "指定なし"}）`);
+        }
+      }
+    } finally {
+      await server.stop();
+    }
+  },
+  180_000,
+);
+
+/** スクリプトの実行を禁じるヘッダー（nosniff と、CSP の sandbox）が付いているか。 */
+function expectScriptForbidden(res: HttpResponse, label: string): void {
+  expectSuccess(res, `${label}の取得`);
+  expect(res.headers.get("x-content-type-options")?.toLowerCase(), `${label}の X-Content-Type-Options`).toBe("nosniff");
+  const csp = (res.headers.get("content-security-policy") ?? "").toLowerCase();
+  expect(/(^|;)\s*sandbox(\s|;|$)/.test(csp), `${label}のCSPに sandbox がない: ${csp}`).toBe(true);
+}
 
 inv("inv_med_04", "利用者が指定したファイル名やパス（取り込みを含む）によって、保存先の外にファイルを書けない", async () => {
   const { yomi, a } = await world();

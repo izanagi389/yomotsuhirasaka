@@ -30,6 +30,8 @@ pub struct RequestData {
     pub tx: Mutex<Option<Transaction<'static, Postgres>>>,
     pub workspace_id: Uuid,
     pub media_base: String,
+    /// 画像の変換で指定できる幅の一覧（`media.transform_widths`）。
+    pub transform_widths: Vec<u32>,
     /// プレビューする記事（プレビュー用トークンが有効なときだけ）。1件を取るクエリ（IDとスラッグ）でだけ、公開中の版の代わりに
     /// これを返す。一覧や参照の解決には使わない（INV-PRV-01）。
     pub preview: Option<Entry>,

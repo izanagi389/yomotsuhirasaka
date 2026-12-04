@@ -255,6 +255,7 @@ pub async fn check(schema: &Schema, query: &str) -> Result<(), Vec<String>> {
         tx: Mutex::new(None),
         workspace_id: Uuid::nil(),
         media_base: String::new(),
+        transform_widths: Vec::new(),
         preview: None,
         app: None,
         db: None,
