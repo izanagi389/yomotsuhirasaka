@@ -240,7 +240,7 @@ async fn streaming_peer(head_delay: Duration, chunks: Vec<(Duration, &'static st
                     got.extend_from_slice(&buf[..n]);
                 }
                 tokio::time::sleep(head_delay).await;
-                let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n";
+                let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\netag: \"v1\"\r\ntransfer-encoding: chunked\r\n\r\n";
                 if s.write_all(head.as_bytes()).await.is_err() {
                     return;
                 }
@@ -302,6 +302,12 @@ async fn streaming_returns_chunks_as_they_arrive() {
         .await
         .unwrap();
     assert_eq!(stream.status(), 200);
+    // 応答のヘッダーも返す（S3互換の保存先が ETag などを読む）
+    assert_eq!(stream.headers().get("etag").unwrap(), "\"v1\"");
+    assert_eq!(
+        stream.headers().get("content-type").unwrap(),
+        "text/event-stream"
+    );
     let (chunks, err) = read_all(&mut stream).await;
     assert_eq!(err, None);
     assert_eq!(chunks.concat(), "data: a\n\ndata: b\n\ndata: c\n\n");
