@@ -363,6 +363,25 @@ pub struct MediaConfig {
     /// 0 なら数えない。CDN を前に置くなら、CDN を `trusted_proxies` に入れる（入れないと CDN の分がまとめて数えられる）。
     #[serde(default = "default_requests_per_ip_per_minute")]
     pub requests_per_ip_per_minute: u32,
+    /// 画像の変換で指定できる幅の一覧（13-security.md「画像の変換」）。空なら変換しない。
+    #[serde(default = "default_transform_widths")]
+    pub transform_widths: Vec<u32>,
+    /// 同時に行う画像の変換の数の上限（既定は CPU の数の半分、最低1）。超えた分は 503 を返す（INV-MED-08）。
+    #[serde(default = "default_max_concurrent_transforms")]
+    pub max_concurrent_transforms: u32,
+}
+
+/// 変換の幅の一覧に書ける数の上限と、幅の上限。保存する変換の画像の数を抑える（元の画像の数 × 幅の数 × 形式の数）。
+pub const MAX_TRANSFORM_WIDTHS: usize = 32;
+pub const MAX_TRANSFORM_WIDTH: u32 = 8192;
+
+fn default_transform_widths() -> Vec<u32> {
+    vec![320, 640, 960, 1280, 1920]
+}
+
+fn default_max_concurrent_transforms() -> u32 {
+    let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    u32::try_from(cpus / 2).unwrap_or(u32::MAX).max(1)
 }
 
 fn default_requests_per_ip_per_minute() -> u32 {
@@ -397,6 +416,8 @@ impl MediaConfig {
             processing_timeout_seconds: default_processing_timeout_seconds(),
             max_concurrent_serves: default_max_concurrent_serves(),
             requests_per_ip_per_minute: default_requests_per_ip_per_minute(),
+            transform_widths: default_transform_widths(),
+            max_concurrent_transforms: default_max_concurrent_transforms(),
         }
     }
 }

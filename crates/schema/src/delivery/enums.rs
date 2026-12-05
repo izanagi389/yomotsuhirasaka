@@ -1,5 +1,29 @@
 //! 配信APIの列挙の値（GraphQL の enum。サーバーの処理とスキーマの形の両方で使う）。
 
+/// 画像の変換の形式（13-security.md「画像の変換」）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageFormat {
+    /// 元の画像と同じ形式。
+    Original,
+    Webp,
+}
+
+impl ImageFormat {
+    pub const ALL: [Self; 2] = [Self::Original, Self::Webp];
+
+    /// GraphQL の列挙の値。
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Original => "ORIGINAL",
+            Self::Webp => "WEBP",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|f| f.name() == name)
+    }
+}
+
 /// ベクトル検索・キーワード検索が使えるか。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Availability {

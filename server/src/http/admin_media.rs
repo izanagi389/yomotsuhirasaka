@@ -1,4 +1,4 @@
-//! 管理API: メディアとワークスペースの上限。公開: メディアの配信。
+//! 管理API: メディアとワークスペースの上限。メディアの配信は `media_serve`。
 //!
 //! | メソッド | パス | 内容 |
 //! |---|---|---|
@@ -8,16 +8,12 @@
 //! | DELETE | /api/admin/workspaces/{ws}/media/{id} | 削除（記事で使っていれば 409。`?force=true` で削除する） |
 //! | GET | /api/admin/workspaces/{ws}/limits | 容量の上限と使用量 |
 //! | PUT | /api/admin/workspaces/{ws}/limits | 容量の上限と、埋め込みの作成の予算の天井を変える（サーバー管理者・再認証。書いた項目だけを変える） |
-//! | GET | /media/{ws}/{file} | 配信（認証なし。名前はランダムで推測できない） |
 //!
 //! - アップロードは管理者・編集者・執筆者とサーバー管理者。削除は管理者・編集者とサーバー管理者（記事の削除と同じ。Q200）。
 //! - 画像は中身で形式を判定し、検査してエンコードし直したものだけを保存する（`media::process`）。
 //!   処理は別のスレッドで、同時に動かす数と時間に上限を付けて行う。処理のスレッドは止められないので、同時に動かす枠は、
 //!   応答を返した後も処理が本当に終わるまで持ち続ける。
 //! - 容量の上限を超えるアップロードは 413 にする（INV-MED-05）。
-//! - 配信の応答には、スクリプトの実行を禁じるヘッダー（CSPの sandbox、nosniff）を必ず付ける（INV-MED-03）。
-//! - 配信はファイルを少しずつ送る（全体をメモリに読まない）。同時に配信する数と、送る時間に上限を付ける（`media::serve`）。
-//! - 下書きや非公開の記事で使っているメディアも、URLを知っていれば取得できる（13-security.md「メディア」）。
 
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -26,22 +22,21 @@ use axum::Json;
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
 
 use super::AppState;
 use super::admin_entries::{db, editor, parse, reader};
 use super::error::ApiError;
-use super::extract::{AuthSession, ClientIp, JsonBody};
+use super::extract::{AuthSession, JsonBody};
 use crate::access::{self, Access, Role};
 use crate::audit::{self, action};
 use crate::auth::session::Current;
 use crate::content::applied_schema;
 use crate::media::process::{self, Rejected};
-use crate::media::serve;
 use crate::media::store::{self, MediaInfo, Usage};
 use crate::workspace_db;
 
@@ -65,6 +60,15 @@ async fn run_in_slot<T: Send + 'static>(
         .await
         .map_err(|_| Slowed::NoSlot)?
         .map_err(|_| Slowed::Panicked)?;
+    run_with_permit(permit, deadline, work).await
+}
+
+/// 取った枠で、別のスレッドで処理する。枠は `work` が終わるまで持ち続ける（[`run_in_slot`] と同じ理由）。
+pub(super) async fn run_with_permit<T: Send + 'static>(
+    permit: OwnedSemaphorePermit,
+    deadline: tokio::time::Instant,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, Slowed> {
     let job = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         work()
@@ -78,7 +82,7 @@ async fn run_in_slot<T: Send + 'static>(
 
 /// [`run_in_slot`] で結果が得られなかった理由。
 #[derive(Debug, PartialEq, Eq)]
-enum Slowed {
+pub(super) enum Slowed {
     NoSlot,
     Timeout,
     Panicked,
@@ -599,64 +603,6 @@ pub async fn set_limits(
         super::admin_publishing::schedule_search(&state, ws).await;
     }
     Ok(Json(limits_of(&state, ws).await?))
-}
-
-/// メディアの応答のヘッダー（INV-MED-03）。セキュリティヘッダーの共通の値より先に付ける。
-const MEDIA_HEADERS: &[(&str, &str)] = &[
-    ("content-security-policy", "default-src 'none'; sandbox"),
-    ("x-content-type-options", "nosniff"),
-    // 公開サイトから画像として読み込めるようにする
-    ("cross-origin-resource-policy", "cross-origin"),
-    // 削除したら取得できなくなるよう、長くはキャッシュさせない
-    ("cache-control", "public, max-age=3600"),
-    ("content-disposition", "inline"),
-];
-
-pub async fn serve(
-    State(state): State<AppState>,
-    ClientIp(ip): ClientIp,
-    Path((ws, file)): Path<(String, String)>,
-) -> Response {
-    // 接続元ごとの回数（第三者の確認の R17）。帯域は別にリバースプロキシや CDN で守る
-    if let Some(limiter) = &state.media_limiter
-        && let Err(retry_after) = limiter.check(ip)
-    {
-        let mut res = StatusCode::TOO_MANY_REQUESTS.into_response();
-        if let Ok(v) = HeaderValue::from_str(&retry_after.to_string()) {
-            res.headers_mut().insert(header::RETRY_AFTER, v);
-        }
-        return res;
-    }
-    let Some((ws, format)) = store::served_file(&ws, &file) else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    let Ok(permit) = state.media_serves.clone().try_acquire_owned() else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    };
-    let opened = match state.media_storage.open(ws, &file).await {
-        Ok(Some(opened)) => opened,
-        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
-        Err(e) => {
-            tracing::error!("cannot open media file: {e:#}");
-            return StatusCode::NOT_FOUND.into_response();
-        }
-    };
-    let mut res = serve::file_body(
-        opened.reader,
-        opened.len,
-        permit,
-        serve::SendLimits::DEFAULT,
-    )
-    .into_response();
-    let headers = res.headers_mut();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static(format.content_type()),
-    );
-    for (name, value) in MEDIA_HEADERS {
-        headers.insert(*name, HeaderValue::from_static(value));
-    }
-    res
 }
 
 #[cfg(test)]

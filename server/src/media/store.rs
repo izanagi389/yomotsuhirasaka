@@ -73,6 +73,26 @@ pub fn url_of(base: &str, workspace_id: Uuid, file: &str) -> String {
     )
 }
 
+/// 変換した画像の URL（`?w=<幅>`、WebP なら `&format=webp`）。幅は設定の一覧にあるもの。
+pub fn variant_url(url: &str, width: u32, webp: bool) -> String {
+    if webp {
+        format!("{url}?w={width}&format=webp")
+    } else {
+        format!("{url}?w={width}")
+    }
+}
+
+/// 設定の幅の一覧のうち、元の画像の幅 `original_width` を超えないもの（小さい順）。
+pub fn widths_within(widths: &[u32], original_width: i32) -> Vec<u32> {
+    let mut within: Vec<u32> = widths
+        .iter()
+        .copied()
+        .filter(|w| i64::from(*w) <= i64::from(original_width))
+        .collect();
+    within.sort_unstable();
+    within
+}
+
 fn info(base: &str, workspace_id: Uuid, r: MediaRow) -> MediaInfo {
     let (id, file, content_type, bytes, width, height, created_by, created_at) = r;
     MediaInfo {

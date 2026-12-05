@@ -6,7 +6,10 @@
 //!   （SVG・MathML を経由した mXSS の報告が続いているため、どちらも使わせない）。
 //! - 属性は、要素ごとに必要なものと、`id`・`class`・`title`・`data-*` だけ。`style` とイベントの属性は許さない。
 //! - URLは http(s)・mailto・tel と相対パスだけ。リンクには `rel="noopener noreferrer"` を付ける。
+//! - 画像の `srcset`・`sizes`（配信のときに足す。02「本文のHTML」）は、決まった形のものだけを残す。ammonia は `srcset` の
+//!   URL を確かめないので、ここで http(s) と相対パスの URL と幅の記述（`640w`）だけに限る。
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::OnceLock;
 
@@ -74,7 +77,12 @@ fn builder() -> &'static Builder<'static> {
             .generic_attributes(["id", "class", "title"].into_iter().collect())
             .generic_attribute_prefixes(["data-"].into_iter().collect())
             .add_tag_attributes("a", ["href"])
-            .add_tag_attributes("img", ["src", "alt", "width", "height"])
+            .add_tag_attributes("img", ["src", "alt", "width", "height", "srcset", "sizes"])
+            .attribute_filter(|element, attribute, value| match (element, attribute) {
+                ("img", "srcset") => valid_srcset(value).then_some(Cow::Borrowed(value)),
+                ("img", "sizes") => valid_sizes(value).then_some(Cow::Borrowed(value)),
+                _ => Some(Cow::Borrowed(value)),
+            })
             .add_tag_attributes("ol", ["start"])
             .add_tag_attributes("th", ["colspan", "rowspan"])
             .add_tag_attributes("td", ["colspan", "rowspan"])
@@ -84,6 +92,32 @@ fn builder() -> &'static Builder<'static> {
             .strip_comments(true);
         b
     })
+}
+
+/// `srcset` が「URL と幅の記述」の並びだけか。URL は http(s) か `/` で始まる相対パス。
+fn valid_srcset(value: &str) -> bool {
+    !value.trim().is_empty()
+        && value.split(',').all(|candidate| {
+            let mut parts = candidate.split_ascii_whitespace();
+            let (Some(url), Some(width), None) = (parts.next(), parts.next(), parts.next()) else {
+                return false;
+            };
+            let url_ok = (url.starts_with("https://")
+                || url.starts_with("http://")
+                || (url.starts_with('/') && !url.starts_with("//")))
+                && url.bytes().all(|b| b.is_ascii_graphic());
+            let width_ok = width
+                .strip_suffix('w')
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+            url_ok && width_ok
+        })
+}
+
+/// `sizes` がメディア条件と長さだけか（`(max-width: 640px) 100vw, 640px` の形）。
+fn valid_sizes(value: &str) -> bool {
+    value
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b" ():,.-%".contains(&b))
 }
 
 /// HTMLを無害化する。
@@ -127,6 +161,32 @@ mod tests {
                 "{input} -> {out}"
             );
         }
+    }
+
+    #[test]
+    fn only_plain_srcset_and_sizes_are_kept() {
+        let ok = "<img src=\"/m/a.png\" srcset=\"/m/a.png?w=320&amp;format=webp 320w, https://e.test/a.png?w=640&amp;format=webp 640w\" sizes=\"(max-width: 800px) 100vw, 800px\">";
+        let out = sanitize(ok);
+        assert!(
+            out.contains("srcset=\"/m/a.png?w=320&amp;format=webp 320w"),
+            "{out}"
+        );
+        assert!(
+            out.contains("sizes=\"(max-width: 800px) 100vw, 800px\""),
+            "{out}"
+        );
+        for bad in [
+            "<img src=\"/a.png\" srcset=\"javascript:alert(1) 1w\">",
+            "<img src=\"/a.png\" srcset=\"data:image/png;base64,AAAA 1w\">",
+            "<img src=\"/a.png\" srcset=\"//evil.test/a.png 1w\">",
+            "<img src=\"/a.png\" srcset=\"/a.png 2x\">",
+            "<img src=\"/a.png\" srcset=\"\">",
+        ] {
+            assert!(!sanitize(bad).contains("srcset"), "{bad}");
+        }
+        assert!(!sanitize("<img src=\"/a.png\" sizes=\"x;y\">").contains("sizes"));
+        // img のほかの要素には付けない
+        assert!(!sanitize("<p srcset=\"/a.png 1w\">x</p>").contains("srcset"));
     }
 
     #[test]

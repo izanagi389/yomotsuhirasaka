@@ -50,9 +50,13 @@ fn from_sdl(sdl: &str) -> Shapes {
             continue;
         }
         let Some(name) = &current else { continue };
-        let (field, ty) = match t.split_once(':') {
-            Some((f, ty)) => (f.split('(').next().unwrap_or(f), ty.trim()),
-            None => (t, ""),
+        // 引数のあるフィールド（`url(width: Int): String!`）は、閉じ括弧の後ろを型にする。引数は表で確かめない
+        let (field, ty) = match t.split_once('(') {
+            Some((f, rest)) => (f, rest.split_once("):").map_or("", |(_, ty)| ty.trim())),
+            None => match t.split_once(':') {
+                Some((f, ty)) => (f, ty.trim()),
+                None => (t, ""),
+            },
         };
         if field.is_empty() {
             continue;

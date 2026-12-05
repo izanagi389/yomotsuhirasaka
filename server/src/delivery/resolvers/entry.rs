@@ -212,9 +212,14 @@ fn rendered(field: &str, kind: Rendering) -> FieldResolver {
             let Some(tx) = guard.as_mut() else {
                 return Ok(None);
             };
-            let text = data::resolve_media_refs(tx, &req.media_base, req.workspace_id, &text)
-                .await
-                .map_err(internal)?;
+            let srcset = match kind {
+                Rendering::Html => Some(req.transform_widths.as_slice()),
+                Rendering::Markdown => None,
+            };
+            let text =
+                data::resolve_media_refs(tx, &req.media_base, req.workspace_id, &text, srcset)
+                    .await
+                    .map_err(internal)?;
             let text = match kind {
                 Rendering::Html => crate::content::html::sanitize(&text),
                 Rendering::Markdown => text,

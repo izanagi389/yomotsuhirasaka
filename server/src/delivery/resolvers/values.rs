@@ -1,7 +1,9 @@
 //! CMSが決める値の型（画像・訂正・検索・関連記事・リダイレクト・目録）のリゾルバー。親の値から取り出すだけで、DB を読まない。
 
 use async_graphql::Value as GqlValue;
+use async_graphql::dynamic::FieldFuture;
 use uuid::Uuid;
+use yomi_schema::delivery::enums::ImageFormat;
 use yomi_schema::delivery::resolve::{
     AiCatalogItemField as Ai, AlternateField as Alt, CorrectionFeedItemField as Feed,
     CorrectionField as Cor, DeletedAnchorField as Del, FieldResolver, ImageField as Img,
@@ -9,11 +11,14 @@ use yomi_schema::delivery::resolve::{
     SearchMatchField as MatchField, SearchResultField as Res,
 };
 
+use yomi_schema::names::{FORMAT_ARG, WIDTH_ARG};
+
 use super::super::ai::CatalogItem;
 use super::super::data::{DeliveredImage, Entry};
-use super::{count, enum_value, id, items, optional_text, strings, text, value};
+use super::{count, enum_value, id, items, optional_text, request, resolver, strings, text, value};
 use crate::content::corrections::{Correction, DeletedAnchor, FeedItem};
 use crate::content::redirects::Rule;
+use crate::media::store;
 use crate::search::query::{Availability, Hit, Match, Outcome as SearchOutcome};
 
 pub(super) fn alternate(f: Alt) -> FieldResolver {
@@ -27,12 +32,61 @@ pub(super) fn alternate(f: Alt) -> FieldResolver {
 pub(super) fn image(f: Img) -> FieldResolver {
     type I = DeliveredImage;
     match f {
-        Img::Url => value::<I, _>(|i| Some(text(&i.url))),
+        Img::Url => image_url(),
+        Img::Widths => resolver(|ctx| {
+            let widths = request(&ctx)
+                .ok()
+                .zip(ctx.parent_value.try_downcast_ref::<I>().ok());
+            let v = widths.map(|(req, i)| {
+                GqlValue::List(
+                    store::widths_within(&req.transform_widths, i.width)
+                        .into_iter()
+                        .map(GqlValue::from)
+                        .collect(),
+                )
+            });
+            FieldFuture::new(async move { Ok(v) })
+        }),
         Img::Width => value::<I, _>(|i| Some(GqlValue::from(i.width))),
         Img::Height => value::<I, _>(|i| Some(GqlValue::from(i.height))),
         Img::Alt => value::<I, _>(|i| Some(i.alt.clone().map_or(GqlValue::Null, GqlValue::from))),
         Img::Decorative => value::<I, _>(|i| Some(GqlValue::from(i.decorative))),
     }
+}
+
+/// 画像の URL。幅を指定すれば変換した画像の URL（幅は設定の一覧にあるものだけ。13-security.md「画像の変換」）。
+fn image_url() -> FieldResolver {
+    resolver(|ctx| {
+        let url = (|| -> async_graphql::Result<Option<GqlValue>> {
+            let image = ctx.parent_value.try_downcast_ref::<DeliveredImage>()?;
+            let width = match ctx.args.get(WIDTH_ARG).filter(|v| !v.is_null()) {
+                Some(v) => Some(v.i64()?),
+                None => None,
+            };
+            let format = match ctx.args.get(FORMAT_ARG).filter(|v| !v.is_null()) {
+                Some(v) => Some(
+                    ImageFormat::from_name(v.enum_name()?)
+                        .ok_or_else(|| async_graphql::Error::new("unknown image format"))?,
+                ),
+                None => None,
+            };
+            let Some(width) = width else {
+                if format.is_some() {
+                    return Err(async_graphql::Error::new("`format` needs `width`"));
+                }
+                return Ok(Some(text(&image.url)));
+            };
+            let width = u32::try_from(width)
+                .ok()
+                .filter(|w| request(&ctx).is_ok_and(|r| r.transform_widths.contains(w)))
+                .ok_or_else(|| {
+                    async_graphql::Error::new("`width` is not one of the transform widths")
+                })?;
+            let webp = format == Some(ImageFormat::Webp);
+            Ok(Some(text(&store::variant_url(&image.url, width, webp))))
+        })();
+        FieldFuture::new(async move { url })
+    })
 }
 
 pub(super) fn correction(f: Cor) -> FieldResolver {

@@ -5,6 +5,7 @@
 //! （保存先の外を指さない。INV-MED-04）。
 //!
 //! ローカルの並び: `<保存先>/<ワークスペースIDの32桁>/<ランダムな32桁>.<拡張子>`。
+//! 変換した画像は `<保存先>/<ワークスペースIDの32桁>/variants/<元のファイルの32桁>/<幅>.<拡張子>`（元を消すときにまとめて消す）。
 //! 書き込みは、同じディレクトリの一時ファイルに書いてから名前を変える（途中までのファイルを配信しない）。
 
 use std::path::{Path, PathBuf};
@@ -14,6 +15,7 @@ use anyhow::{Context, Result};
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 use uuid::Uuid;
 
+use super::process::Format;
 use super::store::valid_file_name;
 use crate::config::MediaConfig;
 
@@ -22,6 +24,19 @@ use crate::config::MediaConfig;
 pub enum Storage {
     /// ローカルのファイルシステム。
     Local(Local),
+}
+
+/// 変換した画像の種類（幅と形式）。幅は設定の一覧で確かめたもの。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Variant {
+    pub width: u32,
+    pub format: Format,
+}
+
+impl Variant {
+    fn file_name(self) -> String {
+        format!("{}.{}", self.width, self.format.extension())
+    }
 }
 
 /// 読み始めたファイル。
@@ -85,11 +100,64 @@ impl Storage {
         Ok((bytes.len() as u64 <= max_bytes).then_some(bytes))
     }
 
-    /// ファイルを消す（もうなければ何もしない）。
+    /// ファイルがあるか。
+    pub async fn exists(&self, workspace_id: Uuid, name: &str) -> Result<bool> {
+        ensure_valid(name)?;
+        match self {
+            Self::Local(l) => l.exists(workspace_id, name).await,
+        }
+    }
+
+    /// ファイルと、それを変換した画像をすべて消す（もうなければ何もしない）。先に元を消すので、変換した画像は
+    /// その時点で配信されなくなる（配信のたびに元があるかを確かめる。INV-MED-09）。
     pub async fn remove(&self, workspace_id: Uuid, name: &str) -> Result<()> {
         ensure_valid(name)?;
         match self {
-            Self::Local(l) => l.remove(workspace_id, name).await,
+            Self::Local(l) => {
+                l.remove(workspace_id, name).await?;
+                l.remove_variants(workspace_id, name).await
+            }
+        }
+    }
+
+    /// 変換した画像を書く。
+    pub async fn put_variant(
+        &self,
+        workspace_id: Uuid,
+        original: &str,
+        variant: Variant,
+        bytes: &[u8],
+    ) -> Result<()> {
+        ensure_valid(original)?;
+        match self {
+            Self::Local(l) => l.put_variant(workspace_id, original, variant, bytes).await,
+        }
+    }
+
+    /// 変換した画像を読み始める。なければ None。元があるかは確かめない（呼ぶ側が確かめる）。
+    pub async fn open_variant(
+        &self,
+        workspace_id: Uuid,
+        original: &str,
+        variant: Variant,
+    ) -> Result<Option<Opened>> {
+        ensure_valid(original)?;
+        match self {
+            Self::Local(l) => {
+                open_file(
+                    &l.variants_dir(workspace_id, original)
+                        .join(variant.file_name()),
+                )
+                .await
+            }
+        }
+    }
+
+    /// 変換した画像をすべて消す。
+    pub async fn remove_variants(&self, workspace_id: Uuid, original: &str) -> Result<()> {
+        ensure_valid(original)?;
+        match self {
+            Self::Local(l) => l.remove_variants(workspace_id, original).await,
         }
     }
 
@@ -133,49 +201,47 @@ impl Local {
         Ok(())
     }
 
+    /// 変換した画像の置き場所（元のファイルごと）。
+    fn variants_dir(&self, workspace_id: Uuid, original: &str) -> PathBuf {
+        let stem = original.split_once('.').map_or(original, |(stem, _)| stem);
+        self.workspace_dir(workspace_id)
+            .join(VARIANTS_DIR)
+            .join(stem)
+    }
+
     async fn put(&self, workspace_id: Uuid, name: &str, bytes: &[u8]) -> Result<()> {
-        let dir = self.workspace_dir(workspace_id);
-        tokio::fs::create_dir_all(&dir)
-            .await
-            .with_context(|| format!("cannot create media directory {}", dir.display()))?;
-        let tmp = dir.join(format!(".{}.tmp", Uuid::new_v4().simple()));
-        let result = async {
-            let mut f = tokio::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&tmp)
-                .await?;
-            tokio::io::AsyncWriteExt::write_all(&mut f, bytes).await?;
-            f.sync_all().await?;
-            drop(f);
-            tokio::fs::rename(&tmp, dir.join(name)).await
+        write_atomically(&self.workspace_dir(workspace_id), name, bytes).await
+    }
+
+    async fn put_variant(
+        &self,
+        workspace_id: Uuid,
+        original: &str,
+        variant: Variant,
+        bytes: &[u8],
+    ) -> Result<()> {
+        let dir = self.variants_dir(workspace_id, original);
+        write_atomically(&dir, &variant.file_name(), bytes).await
+    }
+
+    async fn exists(&self, workspace_id: Uuid, name: &str) -> Result<bool> {
+        match tokio::fs::metadata(self.workspace_dir(workspace_id).join(name)).await {
+            Ok(meta) => Ok(meta.is_file()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e).context("cannot read media file metadata"),
         }
-        .await;
-        if let Err(e) = result {
-            let _ = tokio::fs::remove_file(&tmp).await;
-            return Err(e).context("cannot write media file");
+    }
+
+    async fn remove_variants(&self, workspace_id: Uuid, original: &str) -> Result<()> {
+        match tokio::fs::remove_dir_all(self.variants_dir(workspace_id, original)).await {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e).context("cannot remove transformed images"),
         }
-        Ok(())
     }
 
     async fn open(&self, workspace_id: Uuid, name: &str) -> Result<Option<Opened>> {
-        let path = self.workspace_dir(workspace_id).join(name);
-        let file = match tokio::fs::File::open(&path).await {
-            Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(e).context("cannot open media file"),
-        };
-        let meta = file
-            .metadata()
-            .await
-            .context("cannot read media file metadata")?;
-        if !meta.is_file() {
-            return Ok(None);
-        }
-        Ok(Some(Opened {
-            len: meta.len(),
-            reader: Box::pin(file),
-        }))
+        open_file(&self.workspace_dir(workspace_id).join(name)).await
     }
 
     async fn remove(&self, workspace_id: Uuid, name: &str) -> Result<()> {
@@ -204,6 +270,53 @@ impl Local {
             .await
             .with_context(|| format!("cannot remove media of workspace {workspace_id}"))
     }
+}
+
+/// ワークスペースのディレクトリの中の、変換した画像を置くディレクトリの名前（保存したファイルの名前の形にはならない）。
+const VARIANTS_DIR: &str = "variants";
+
+/// 同じディレクトリの一時ファイルに書いてから名前を変える（途中までのファイルを配信しない）。
+async fn write_atomically(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
+    tokio::fs::create_dir_all(dir)
+        .await
+        .with_context(|| format!("cannot create media directory {}", dir.display()))?;
+    let tmp = dir.join(format!(".{}.tmp", Uuid::new_v4().simple()));
+    let result = async {
+        let mut f = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .await?;
+        tokio::io::AsyncWriteExt::write_all(&mut f, bytes).await?;
+        f.sync_all().await?;
+        drop(f);
+        tokio::fs::rename(&tmp, dir.join(name)).await
+    }
+    .await;
+    if let Err(e) = result {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(e).context("cannot write media file");
+    }
+    Ok(())
+}
+
+async fn open_file(path: &Path) -> Result<Option<Opened>> {
+    let file = match tokio::fs::File::open(path).await {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).context("cannot open media file"),
+    };
+    let meta = file
+        .metadata()
+        .await
+        .context("cannot read media file metadata")?;
+    if !meta.is_file() {
+        return Ok(None);
+    }
+    Ok(Some(Opened {
+        len: meta.len(),
+        reader: Box::pin(file),
+    }))
 }
 
 #[cfg(test)]
@@ -247,6 +360,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn variants_are_removed_with_the_original() {
+        let (storage, root) = temp_storage();
+        let ws = Uuid::new_v4();
+        let file = name();
+        let other = name();
+        let v = Variant {
+            width: 200,
+            format: Format::Webp,
+        };
+        storage.put(ws, &file, b"abc").await.unwrap();
+        storage.put(ws, &other, b"def").await.unwrap();
+        storage.put_variant(ws, &file, v, b"v").await.unwrap();
+        storage.put_variant(ws, &other, v, b"w").await.unwrap();
+        assert!(storage.exists(ws, &file).await.unwrap());
+        assert_eq!(
+            storage
+                .open_variant(ws, &file, v)
+                .await
+                .unwrap()
+                .unwrap()
+                .len,
+            1
+        );
+        storage.remove(ws, &file).await.unwrap();
+        assert!(!storage.exists(ws, &file).await.unwrap());
+        assert!(storage.open_variant(ws, &file, v).await.unwrap().is_none());
+        // ほかの画像の変換は残る
+        assert!(storage.open_variant(ws, &other, v).await.unwrap().is_some());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
     async fn names_that_could_leave_the_root_are_refused() {
         let (storage, root) = temp_storage();
         let ws = Uuid::new_v4();
@@ -254,6 +399,15 @@ mod tests {
             assert!(storage.put(ws, bad, b"x").await.is_err(), "{bad}");
             assert!(storage.open(ws, bad).await.is_err(), "{bad}");
             assert!(storage.remove(ws, bad).await.is_err(), "{bad}");
+            let v = Variant {
+                width: 200,
+                format: Format::Png,
+            };
+            assert!(
+                storage.put_variant(ws, bad, v, b"x").await.is_err(),
+                "{bad}"
+            );
+            assert!(storage.open_variant(ws, bad, v).await.is_err(), "{bad}");
         }
         std::fs::remove_dir_all(root).unwrap();
     }
