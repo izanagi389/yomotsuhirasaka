@@ -17,16 +17,16 @@
     "typecheck": "tsc --noEmit"
   },
   "peerDependencies": {
-    "@tiptap/core": "3.35.0",
-    "@tiptap/pm": "3.35.0",
-    "@tiptap/starter-kit": "3.35.0"
+    "@tiptap/core": "3.35.1",
+    "@tiptap/pm": "3.35.1",
+    "@tiptap/starter-kit": "3.35.1"
   },
   "devDependencies": {
-    "@tiptap/core": "3.35.0",
-    "@tiptap/pm": "3.35.0",
-    "@tiptap/starter-kit": "3.35.0",
+    "@tiptap/core": "3.35.1",
+    "@tiptap/pm": "3.35.1",
+    "@tiptap/starter-kit": "3.35.1",
     "typescript": "7.0.2",
-    "vitest": "5.1.1"
+    "vitest": "5.1.2"
   },
   "files": [
     "dist"
