@@ -13,6 +13,8 @@
 //! - 相手の応答の本文は、呼び出し側が上限を付けて求めたときだけ読む。管理APIの応答には出さない（Q112）。
 //! - LLMのストリーミングの応答のように、本文を少しずつ受け取る送り方（`send_streaming`）もある。
 //!   最初の応答まで・次のデータまで・全体の時間と、本文の大きさに、必ず上限を付ける。
+//!   この送り方は、相手の応答のヘッダーも返す（S3互換のメディアの保存先が `ETag` などを読む。01-architecture.md「メディア」）。
+//!   ヘッダーも相手が決めた値なので、本文と同じく管理APIの応答やログに出さない。
 
 pub mod address;
 
@@ -117,6 +119,7 @@ pub struct StreamLimits {
 /// 本文を少しずつ受け取る応答。落とすと接続を閉じる。
 pub struct EgressStream {
     status: u16,
+    headers: hyper::HeaderMap,
     body: hyper::body::Incoming,
     conn: tokio::task::JoinHandle<()>,
     deadline: Instant,
@@ -128,6 +131,11 @@ pub struct EgressStream {
 impl EgressStream {
     pub fn status(&self) -> u16 {
         self.status
+    }
+
+    /// 応答のヘッダー（相手が決めた値。管理APIの応答やログに出さない）。
+    pub fn headers(&self) -> &hyper::HeaderMap {
+        &self.headers
     }
 
     /// 本文の次のデータ。本文が終われば None。上限を超えたら、それ以降は読まない。
@@ -547,9 +555,11 @@ impl Egress {
             tokio::time::timeout(limits.first_byte.min(limits.total), self.request(request))
                 .await
                 .map_err(|_| EgressError::Timeout)??;
+        let (parts, body) = res.into_parts();
         Ok(EgressStream {
-            status: res.status().as_u16(),
-            body: res.into_body(),
+            status: parts.status.as_u16(),
+            headers: parts.headers,
+            body,
             conn,
             deadline,
             idle: limits.idle,
