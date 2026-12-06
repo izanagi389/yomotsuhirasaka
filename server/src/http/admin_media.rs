@@ -37,6 +37,7 @@ use crate::audit::{self, action};
 use crate::auth::session::Current;
 use crate::content::applied_schema;
 use crate::media::process::{self, Rejected};
+use crate::media::removal;
 use crate::media::store::{self, MediaInfo, Usage};
 use crate::workspace_db;
 
@@ -235,12 +236,13 @@ pub async fn upload(
     .await;
     let info = match saved {
         Ok(Some(info)) => info,
+        // 記録しなかったファイルは配信されない（配信は DB で照合する）。消せなければ後から消す
         Ok(None) => {
-            storage.remove(ws, &file).await?;
+            removal::remove_or_retry(&state.pool, &state.keys, storage, ws, Some(&file)).await;
             return Err(quota_exceeded());
         }
         Err(e) => {
-            let _ = storage.remove(ws, &file).await;
+            removal::remove_or_retry(&state.pool, &state.keys, storage, ws, Some(&file)).await;
             return Err(e.into());
         }
     };
@@ -363,7 +365,14 @@ pub async fn delete(
         .await?;
     }
     tx.commit().await.map_err(anyhow::Error::from)?;
-    state.media_storage.remove(ws, &file).await?;
+    removal::remove_or_retry(
+        &state.pool,
+        &state.keys,
+        &state.media_storage,
+        ws,
+        Some(&file),
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 

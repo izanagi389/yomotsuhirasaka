@@ -1,4 +1,4 @@
-// 画像の変換の約束: INV-MED-07〜09（13-security.md「画像の変換」、2026-11-25）
+// 画像の変換の約束: INV-MED-07〜10（13-security.md「画像の変換」、2026-11-25。INV-MED-10 は 2026-12-05）
 //
 // 変換の設定（幅の一覧、同時に行う変換の数）を決めて、テストの舞台と同じDBにつないだ別のサーバーを起動して確かめる。
 // 幅の一覧をテストの側で決めるので、サーバーの既定の一覧には頼らない。
@@ -157,6 +157,44 @@ inv(
         }
       }
     } finally {
+      await t.server.stop();
+    }
+  },
+  180_000,
+);
+
+inv(
+  "inv_med_10",
+  "削除したメディアは、保存先からファイルを消せなかったときも、元の画像も変換した画像も返らない",
+  async () => {
+    const widths = [200, 400];
+    const t = await startTransformServer({ widths });
+    // 保存先に届かないサーバー（DB は同じ）。ここから削除すると、DB では削除されるが、ファイルは保存先に残る
+    const unavailable = await driver.startServer({ ...(await driver.validServerConfig()), imageTransforms: { widths }, mediaStorageUnavailable: true });
+    try {
+      if (unavailable.outcome !== "ready" || !unavailable.client) throw new Error(`保存先に届かないサーバーが起動しない:\n${unavailable.output}`);
+      const { a } = await world();
+      const media = await t.upload(png(600, 300));
+      // 対照: 削除の前は、元の画像も変換した画像も返る（変換した画像は保存される）
+      expectSuccess(await t.yomi.fetchMediaRaw(media.url), "削除の前の元の画像の取得");
+      for (const width of widths) {
+        for (const format of ["webp", undefined]) {
+          expectSuccess(await t.yomi.fetchMediaVariantRaw(media.url, { width, format }), `削除の前の幅 ${width}（形式 ${format ?? "指定なし"}）の取得`);
+        }
+      }
+
+      const session = await unavailable.client.login(a.editor);
+      expectSuccess(await unavailable.client.deleteMediaRaw(session, a.id, media.id, { force: true }), "保存先に届かないサーバーからのメディアの削除");
+
+      // ファイルが残っている保存先を使うサーバーからも返らない
+      expectRefused(await t.yomi.fetchMediaRaw(media.url), "削除したメディアの元の画像の取得");
+      for (const width of [...widths, 800]) {
+        for (const format of ["webp", undefined, "png"]) {
+          expectRefused(await t.yomi.fetchMediaVariantRaw(media.url, { width, format }), `削除したメディアの幅 ${width}（形式 ${format ?? "指定なし"}）の取得`);
+        }
+      }
+    } finally {
+      await unavailable.stop();
       await t.server.stop();
     }
   },

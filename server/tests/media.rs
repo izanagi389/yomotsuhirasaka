@@ -11,6 +11,7 @@ use common::server::*;
 use common::with_scratch;
 use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
 use serde_json::{Value, json};
+use yomi_server::worker;
 
 fn parse(res: &Resp) -> Value {
     serde_json::from_str(&res.body).unwrap_or_else(|_| panic!("{}", res.body))
@@ -240,6 +241,101 @@ async fn serving_is_limited_per_client() {
                 404
             );
         }
+    })
+    .await;
+}
+
+/// 配信は、そのたびに DB で削除されていないかを照合する（原則3）。保存先からファイルを消せなかったときも、
+/// 削除したメディアは元の画像も変換した画像も返さず、消すことはジョブで後からやり直す。
+#[tokio::test]
+async fn deleted_media_is_not_served_even_if_the_file_remains() {
+    with_scratch(|app, migration| async move {
+        let server = start(config(&app, &migration)).await;
+        let (root, token) = root_with_deploy_token(&server).await;
+        assert_eq!(
+            deploy(&server, &token, "blog", &blog_manifest(), "")
+                .await
+                .status,
+            200
+        );
+        let ws = workspace_with_template(&server, &root, "A", "blog").await;
+        create_user(&server.pool, "editor@example.test", false).await;
+        add_member(&server, ws, "editor@example.test", "editor").await;
+        let editor = login(&server, "editor@example.test", PASSWORD).await;
+        let media = format!("/api/admin/workspaces/{ws}/media");
+        let ws_dir = server.state.config.media.root.join(ws.simple().to_string());
+        let mut uploaded = Vec::new();
+        for seed in [1, 2] {
+            let res = upload(&server, &media, &editor, "image/png", &png(400, 200, seed)).await;
+            assert_eq!(res.status, 201, "{}", res.body);
+            let info = parse(&res);
+            let path = path_of(info["url"].as_str().unwrap()).to_owned();
+            let file = path.rsplit('/').next().unwrap().to_owned();
+            uploaded.push((info["id"].as_str().unwrap().to_owned(), path, file));
+        }
+
+        // 削除の印だけが付き、ファイルが残っている（消す前に止まった）: どちらも返さない
+        let (_, path, file) = &uploaded[0];
+        let variant = format!("{path}?w=320&format=webp");
+        assert_eq!(
+            request_bytes(&server, "GET", &variant, &[], None)
+                .await
+                .status,
+            200
+        );
+        let db = yomi_server::workspace_db::lookup(&server.pool, ws)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut tx = yomi_server::workspace_db::begin(&server.pool, &db)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE media SET deleted_at = now() WHERE file = $1")
+            .bind(file)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        assert!(ws_dir.join(file).exists());
+        assert_eq!(
+            request_bytes(&server, "GET", path, &[], None).await.status,
+            404
+        );
+        assert_eq!(
+            request_bytes(&server, "GET", &variant, &[], None)
+                .await
+                .status,
+            404
+        );
+
+        // 保存先から消せない（変換した画像の置き場所をファイルでふさぐ）: 削除は終わり、返さず、ジョブで後から消す
+        let (id, path, file) = &uploaded[1];
+        let stem = file.split_once('.').unwrap().0;
+        std::fs::create_dir_all(ws_dir.join("variants")).unwrap();
+        std::fs::write(ws_dir.join("variants").join(stem), b"blocks removal").unwrap();
+        let res = send(&server, "DELETE", &format!("{media}/{id}"), &editor, None).await;
+        assert_eq!(res.status, 204, "{}", res.body);
+        assert_eq!(
+            request_bytes(&server, "GET", path, &[], None).await.status,
+            404
+        );
+        let queued = || async {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM yomi.jobs WHERE kind = 'media_removal'",
+            )
+            .fetch_one(&server.pool)
+            .await
+            .unwrap()
+        };
+        assert_eq!(queued().await, 1);
+        std::fs::remove_file(ws_dir.join("variants").join(stem)).unwrap();
+        // やり直しは間隔を空けてから行うので、待つ代わりに実行の時刻を今にする
+        sqlx::query("UPDATE yomi.jobs SET run_at = now() WHERE kind = 'media_removal'")
+            .execute(&server.pool)
+            .await
+            .unwrap();
+        assert!(worker::run_once(&server.state).await.unwrap());
+        assert_eq!(queued().await, 0);
     })
     .await;
 }
