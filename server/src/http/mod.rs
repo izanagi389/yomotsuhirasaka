@@ -217,6 +217,8 @@ impl AppState {
         app_role: Ident,
         config: Config,
         keys: KeyRing,
+        media_storage: crate::media::storage::Storage,
+        egress: Option<crate::egress::Egress>,
     ) -> Self {
         let public_origin = origin_of(&config.public_url);
         let issuer = public_origin
@@ -248,9 +250,6 @@ impl AppState {
         let passkeys = crate::auth::passkeys::relying_party(&config.public_url, &issuer)
             .inspect_err(|e| tracing::error!("passkeys are not available: {e:#}"))
             .ok();
-        let egress = crate::egress::Egress::from_config(&config.egress)
-            .inspect_err(|e| tracing::error!("outbound HTTP is not available: {e:#}"))
-            .ok();
         let admin_ui = config.admin.dist_dir.as_deref().and_then(|dir| {
             admin_ui::AdminUi::load(dir, config.media.public_base_url.as_deref())
                 .inspect_err(|e| tracing::error!("admin UI is not available: {e:#}"))
@@ -269,7 +268,7 @@ impl AppState {
             media_transforms: Arc::new(tokio::sync::Semaphore::new(
                 config.media.max_concurrent_transforms as usize,
             )),
-            media_storage: crate::media::storage::Storage::from_config(&config.media),
+            media_storage,
             scripts,
             oidc,
             admin_ui,

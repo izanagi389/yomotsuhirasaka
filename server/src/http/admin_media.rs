@@ -205,7 +205,15 @@ pub async fn upload(
 
     let storage = &state.media_storage;
     let file = store::new_file_name(processed.format);
-    storage.put(ws, &file, &processed.bytes).await?;
+    // 保存先に届かない（S3互換の保存先が止まっているなど）ときは 503。ローカルに代わりに置くことはしない
+    if let Err(e) = storage.put(ws, &file, &processed.bytes).await {
+        tracing::error!("cannot save media file: {e:#}");
+        return Err(ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "media_storage_unavailable",
+            "The media storage is not available. Try again later.",
+        ));
+    }
     let base = media_base(&state);
     let id = Uuid::new_v4();
     let saved = async {

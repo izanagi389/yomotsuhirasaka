@@ -85,7 +85,18 @@ pub async fn start(config: Config) -> Server {
         Some(path) => keys::KeyRing::load(path).unwrap(),
         None => keys::KeyRing::parse(&keys::generate_key_file()).unwrap(),
     };
-    let state = http::AppState::new(pool.clone(), migration, app_role, config, ring);
+    let egress = yomi_server::egress::Egress::from_config(&config.egress).ok();
+    let media_storage =
+        yomi_server::media::storage::Storage::from_config(&config.media, egress.as_ref()).unwrap();
+    let state = http::AppState::new(
+        pool.clone(),
+        migration,
+        app_role,
+        config,
+        ring,
+        media_storage,
+        egress,
+    );
     let app = http::router(state.clone());
     tokio::spawn(async move {
         http::serve::run(

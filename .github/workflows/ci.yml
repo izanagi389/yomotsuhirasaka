@@ -30,6 +30,11 @@ jobs:
             YOMI_TEST_PG_SUPERUSER_URL: postgres://postgres:ci-only-superuser-pw-16@127.0.0.1:5432/postgres
             # キーワード検索の結合テスト（server/tests/keyword_search.rs）が使う。下の手順で、公式の拡張入りのイメージを起動する
             YOMI_TEST_PG_BIGM_URL: postgres://postgres:ci-only-superuser-pw-bigm@127.0.0.1:5434/postgres
+            # S3互換のメディアの保存先の結合テスト（server/tests/media_s3.rs）が使う。下の手順で SeaweedFS を起動する
+            YOMI_TEST_S3_ENDPOINT: http://127.0.0.1:8333
+            YOMI_TEST_S3_BUCKET: media
+            YOMI_TEST_S3_ACCESS_KEY_ID: ci-only-s3-key
+            YOMI_TEST_S3_SECRET_ACCESS_KEY: ci-only-s3-secret
             # 結合テストはファイルごとに実行ファイルができ、デバッグ情報を丸ごと入れるとランナーのディスクが足りなくなる。
             # 失敗したときの行番号だけを残す（手元の Cargo.toml の設定は変えない）
             CARGO_INCREMENTAL: "0"
@@ -54,6 +59,11 @@ jobs:
                   docker run -d --name pg-bigm -e POSTGRES_PASSWORD=ci-only-superuser-pw-bigm -p 5434:5432 yomi-postgres-bigm
                   for i in $(seq 1 60); do docker exec pg-bigm pg_isready -h 127.0.0.1 -U postgres && break; sleep 1; done
                   docker exec pg-bigm pg_isready -h 127.0.0.1 -U postgres
+            # S3互換の保存先（SeaweedFS）。起動の引数を渡すため、services でなくスクリプトの docker run で起動する
+            - run: scripts/test-env/start-s3.sh
+              env:
+                  S3_ACCESS_KEY_ID: ci-only-s3-key
+                  S3_SECRET_ACCESS_KEY: ci-only-s3-secret
             - run: cargo test --locked
 
     invariants:
@@ -167,6 +177,19 @@ jobs:
                   . "$RUNNER_TEMP/yomi-test/test.env"
                   export YOMI_TEST_SERVER_LOG_DIR="$RUNNER_TEMP/yomi-server-logs"
                   npm test
+            # メディアと画像の変換の約束を、保存先を S3互換（SeaweedFS）にしたサーバーでも確かめる（ドライバーが YOMI_TEST_MEDIA_S3_* を設定に書く）
+            - name: Media invariant tests on S3-compatible storage
+              working-directory: tests/invariants
+              env:
+                  YOMI_TEST_MEDIA_S3_ENDPOINT: http://127.0.0.1:8333
+                  YOMI_TEST_MEDIA_S3_BUCKET: media
+                  YOMI_TEST_MEDIA_S3_ACCESS_KEY_ID: ci-only-s3-key
+                  YOMI_TEST_MEDIA_S3_SECRET_ACCESS_KEY: ci-only-s3-secret
+              run: |
+                  S3_ACCESS_KEY_ID="$YOMI_TEST_MEDIA_S3_ACCESS_KEY_ID" S3_SECRET_ACCESS_KEY="$YOMI_TEST_MEDIA_S3_SECRET_ACCESS_KEY" ../../scripts/test-env/start-s3.sh
+                  . "$RUNNER_TEMP/yomi-test/test.env"
+                  export YOMI_TEST_SERVER_LOG_DIR="$RUNNER_TEMP/yomi-server-logs"
+                  npx vitest run media.test.ts media-transform.test.ts
             # 失敗したときは、テストが起動したサーバーの出力（ログ）の最後を、サーバーごとにまとめて出す。
             # ログには秘密や本文を書かない決まり（CLAUDE.md）で、テストの値も使い捨て
             - name: Server logs
