@@ -335,7 +335,10 @@ where
             .and_then(|r| r)
     });
     match result {
-        Err(_) if timed_out.load(Ordering::Relaxed) => Err(Failure::TimeLimit),
+        // ホスト関数が待っている間に上限を過ぎたときは、割り込みを待たずに受けられない例外で止まる（host.rs）
+        Err(_) if timed_out.load(Ordering::Relaxed) || Instant::now() >= deadline => {
+            Err(Failure::TimeLimit)
+        }
         other => other,
     }
 }
@@ -524,6 +527,51 @@ mod tests {
         .await;
         assert_eq!(out, Err(Failure::TimeLimit));
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    /// ホスト関数の失敗は、関数が `try/catch` で受けられる（rquickjs 0.15 で `InternalError` が受けられなくなったため）。
+    #[tokio::test]
+    async fn host_function_failures_can_be_caught() {
+        // 届かない DB（すぐ断られる）と、既定の設定の外部への送信（内部向けのアドレスには送らない）
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(Duration::from_secs(1))
+            .connect_lazy("postgres://nobody@127.0.0.1:1/none")
+            .unwrap();
+        let egress =
+            crate::egress::Egress::from_config(&crate::config::EgressConfig::default()).unwrap();
+        let host = Host::new(
+            pool,
+            crate::workspace_db::WorkspaceDb::names_for(uuid::Uuid::new_v4()),
+        )
+        .with_fetch(egress, &["127.0.0.2".to_owned()]);
+        let source = r#"
+            function caught(f) {
+                try { f(); return "not thrown"; } catch (e) { return String(e.message); }
+            }
+            export default function () {
+                return [
+                    caught(() => yomi.http.fetch("http://127.0.0.2/x")),
+                    caught(() => yomi.content.get("00000000-0000-0000-0000-000000000001")),
+                ];
+            }
+        "#;
+        let script = Script {
+            permissions: vec![Permission::HttpFetch, Permission::ContentRead],
+            ..script(source)
+        };
+        let out = engine(16, 10_000)
+            .call(Mode::Async, &script, Some(host), &serde_json::json!({}))
+            .await
+            .unwrap();
+        let caught: Vec<&str> = out
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(caught.len(), 2, "{out}");
+        assert!(caught[0].starts_with("fetch failed: "), "{out}");
+        assert_eq!(caught[1], "cannot read the entry", "{out}");
     }
 
     #[tokio::test]
