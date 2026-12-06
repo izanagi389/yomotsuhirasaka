@@ -9,7 +9,7 @@
 | もの | 取り方 | 注意 |
 |---|---|---|
 | DB | `pg_dumpall` | **`pg_dump` だけでは足りません。** ワークスペースごとの DB のロールは DB の外にあるので、ロールも一緒に取ります |
-| メディア | `./data/yomi/media` | ファイルの実体は DB に入っていません |
+| メディア | `./data/yomi/media` | ファイルの実体は DB に入っていません。[S3互換の保存先](config.md#s3互換の保存先medias3) を使うときは、保存先の仕組み（バージョニングや別のバケットへの複製など）で取ります |
 | 設定 | `./data/yomi/config.toml`、`./data/postgres-password`、`.env` | 秘密の値が入っています |
 | **暗号化の鍵** | `./data/yomi/encryption.key` | **DB のバックアップとは別の場所に保管します** |
 

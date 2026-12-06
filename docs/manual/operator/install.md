@@ -100,7 +100,7 @@ docker compose exec yomi yomi-server create-server-admin --config /data/config.t
 
 ## 5. 続けて行うこと
 
-- [設定ファイル](config.md) で、メディアのドメイン、SMTP、漏えいしたパスワードの照会を設定する
+- [設定ファイル](config.md) で、メディアのドメイン（必要なら S3互換の保存先）、SMTP、漏えいしたパスワードの照会を設定する
 - テンプレートをデプロイして、ワークスペースを作る（[ワークスペースと利用者](workspaces.md)）
 - [バックアップ](backup.md) を組み、復旧を一度試す
 - [監視](monitoring.md) を組む
