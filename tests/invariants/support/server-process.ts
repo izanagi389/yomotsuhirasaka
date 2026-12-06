@@ -2,7 +2,7 @@
 // 設定ファイルの書式は server/src/config.rs に合わせる。
 
 import { spawn } from "node:child_process";
-import { chmodSync, copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -224,6 +224,17 @@ async function freePort(): Promise<number> {
   });
 }
 
+/**
+ * サーバーの出力を書き写すファイル。`YOMI_TEST_SERVER_LOG_DIR` があれば、起動したサーバーごとに1つ作る
+ * （CI で、テストが失敗したときにサーバー側で何が起きたかを読むため）。なければ書き写さない。
+ */
+function serverLogFile(port: number): string | undefined {
+  const dir = process.env["YOMI_TEST_SERVER_LOG_DIR"];
+  if (!dir) return undefined;
+  mkdirSync(dir, { recursive: true });
+  return join(dir, `server-${Date.now()}-${port}.log`);
+}
+
 export async function startServerProcess(config: ServerConfig, connect: (baseUrl: string) => YomiClient, timeoutMs = 60_000): Promise<StartedServer> {
   const bin = requiredEnv("YOMI_TEST_SERVER_BIN");
   const dir = mkdtempSync(join(tmpdir(), "yomi-server-"));
@@ -237,8 +248,13 @@ export async function startServerProcess(config: ServerConfig, connect: (baseUrl
 
   const child = spawn(bin, ["serve", "--config", configPath], { stdio: ["ignore", "pipe", "pipe"] });
   let output = "";
-  child.stdout.on("data", (c: Buffer) => (output += c.toString("utf8")));
-  child.stderr.on("data", (c: Buffer) => (output += c.toString("utf8")));
+  const logFile = serverLogFile(port);
+  const collect = (c: Buffer): void => {
+    output += c.toString("utf8");
+    if (logFile !== undefined) appendFileSync(logFile, c);
+  };
+  child.stdout.on("data", collect);
+  child.stderr.on("data", collect);
   let exitCode: number | null = null;
   let exited = false;
   const exitPromise = new Promise<void>((resolve) => {

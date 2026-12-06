@@ -146,6 +146,7 @@ inv("inv_ten_06", "サーバー管理者以外は、ワークスペースを作�
 - PostgreSQL 16 には pgvector が入っていること（CI は `pgvector/pgvector:pg16`）。`scripts/test-env/setup.sh` と `driver.createIsolatedInstance` が、スーパーユーザーで拡張 `vector` を作る。日本語のキーワード検索の拡張（pg_bigm）は入れない（INV-SRC-05）。
 - 擬似LLMは、ハーネスがビルド済みの `tools/mock-llm/dist/main.js`（`npm run build -w @yomotsuhirasaka/mock-llm`）を別のプロセスとして起動し、`YOMI_TEST_MOCK_LLM_URL`（OpenAI互換の `…/v1`）に入れる。別の場所なら `YOMI_TEST_MOCK_LLM_BIN` で指定する。外で用意したCMS（`YOMI_TEST_URL`）を使うときは、`YOMI_TEST_MOCK_LLM_URL` も渡す。
 - 取り込みのテストは、ビルド済みの取り込みのCLI（`cli/dist/index.js`。`cd cli && npm ci && npm run build`）を実行する。別の場所なら `YOMI_TEST_CLI_BIN` で指定する。
+- `YOMI_TEST_SERVER_LOG_DIR` を渡すと、テストが起動したサーバーの出力を、サーバーごとにそのディレクトリのファイルへ書き写す。CI はテストが失敗したとき、その最後をジョブのログに出す。
 - `inv.test` の名前解決は、`scripts/test-env/harness-dns.sh`（root）で、`127.0.0.1:53` の dnsmasq からテストのDNSサーバーへ回す。CMSはOSの名前解決をそのまま使う。
 
 ## 実行

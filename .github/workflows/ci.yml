@@ -165,7 +165,19 @@ jobs:
               working-directory: tests/invariants
               run: |
                   . "$RUNNER_TEMP/yomi-test/test.env"
+                  export YOMI_TEST_SERVER_LOG_DIR="$RUNNER_TEMP/yomi-server-logs"
                   npm test
+            # 失敗したときは、テストが起動したサーバーの出力（ログ）の最後を、サーバーごとにまとめて出す。
+            # ログには秘密や本文を書かない決まり（CLAUDE.md）で、テストの値も使い捨て
+            - name: Server logs
+              if: failure()
+              run: |
+                  for f in "$RUNNER_TEMP"/yomi-server-logs/*.log; do
+                    [ -e "$f" ] || continue
+                    echo "::group::$(basename "$f") ($(wc -l < "$f") lines)"
+                    tail -n 2000 "$f"
+                    echo "::endgroup::"
+                  done
 
     # 公式の Docker Compose（deploy/）で、初期化・起動ができ、DBのポートが外に開いていないことを確かめる
     compose:
