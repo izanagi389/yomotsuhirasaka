@@ -619,7 +619,14 @@ pub async fn erase(
     tx.commit().await.map_err(anyhow::Error::from)?;
     notify_webhooks(&state, ws, &[EntryEvent::VersionErased], entry).await;
     for file in &erased.deleted_files {
-        state.media_storage.remove(ws, file).await?;
+        crate::media::removal::remove_or_retry(
+            &state.pool,
+            &state.keys,
+            &state.media_storage,
+            ws,
+            Some(file),
+        )
+        .await;
     }
     Ok(Json(erased))
 }

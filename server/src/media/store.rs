@@ -294,6 +294,16 @@ pub async fn exists(conn: &mut PgConnection, id: Uuid) -> Result<bool> {
     .await?)
 }
 
+/// 配信してよいファイルか（削除されていないメディアのファイル）。配信のたびに照合する（原則3）。
+pub async fn is_live_file(conn: &mut PgConnection, file: &str) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM media WHERE file = $1 AND deleted_at IS NULL)",
+    )
+    .bind(file)
+    .fetch_one(conn)
+    .await?)
+}
+
 /// 削除の印を付け、ファイルの名前を返す（なければ None）。ファイルはトランザクションの確定の後に消す。
 pub async fn mark_deleted(conn: &mut PgConnection, id: Uuid) -> Result<Option<String>> {
     Ok(sqlx::query_scalar(

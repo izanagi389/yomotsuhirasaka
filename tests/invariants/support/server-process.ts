@@ -69,7 +69,8 @@ function unsupported(_config: ServerConfig): string[] {
   return [];
 }
 
-export function renderConfig(config: ServerConfig, listen: string): string {
+/** mediaRoot はメディアの保存先（省けばテストが調べるファイルシステムの範囲の中）。 */
+export function renderConfig(config: ServerConfig, listen: string, mediaRoot?: string): string {
   const missing = unsupported(config);
   if (missing.length > 0) throw new Error(`ドライバーが未実装です: サーバーの設定 ${missing.join(", ")}（tests/invariants/support/server-process.ts）`);
   const db = splitPassword(config.databaseUrl, config.secrets["database.password"] ?? "");
@@ -91,7 +92,7 @@ export function renderConfig(config: ServerConfig, listen: string): string {
   const smtpPort = process.env["YOMI_TEST_SMTP_PORT"];
   if (smtpPort) lines.push("", "[smtp]", `host = "127.0.0.1"`, `port = ${Number(smtpPort)}`, `security = "none"`, `from = "CMS <yomi@inv.test>"`);
   // メディアの保存先: テストが調べるファイルシステムの範囲（YOMI_TEST_FS_ROOT）の中に置く
-  lines.push("", "[media]", `root = ${tomlString(join(process.env["YOMI_TEST_FS_ROOT"] ?? tmpdir(), "media"))}`);
+  lines.push("", "[media]", `root = ${tomlString(mediaRoot ?? join(process.env["YOMI_TEST_FS_ROOT"] ?? tmpdir(), "media"))}`);
   const transforms = config.imageTransforms;
   if (transforms?.widths !== undefined) lines.push(`transform_widths = [${transforms.widths.join(", ")}]`);
   if (transforms?.maxConcurrent !== undefined) lines.push(`max_concurrent_transforms = ${transforms.maxConcurrent}`);
@@ -229,7 +230,10 @@ export async function startServerProcess(config: ServerConfig, connect: (baseUrl
   const port = await freePort();
   const listen = `127.0.0.1:${port}`;
   const configPath = join(dir, "config.toml");
-  writeFileSync(configPath, renderConfig(config, listen), { mode: 0o600 });
+  // 保存先に届かないサーバー: 自分だけの保存先で起動し、起動した後でその場所をただのファイルに置き換える
+  // （起動時には保存先を用意するため）。ほかのサーバーの保存先には触れない
+  const unavailableMediaRoot = config.mediaStorageUnavailable ? join(dir, "media") : undefined;
+  writeFileSync(configPath, renderConfig(config, listen, unavailableMediaRoot), { mode: 0o600 });
 
   const child = spawn(bin, ["serve", "--config", configPath], { stdio: ["ignore", "pipe", "pipe"] });
   let output = "";
@@ -268,6 +272,10 @@ export async function startServerProcess(config: ServerConfig, connect: (baseUrl
     throw new Error(`サーバーが ${timeoutMs}ms 以内に受け付けを始めず、終了もしなかった:\n${output}`);
   }
   if (outcome === "exited") await exitPromise;
+  if (outcome === "ready" && unavailableMediaRoot !== undefined) {
+    rmSync(unavailableMediaRoot, { recursive: true, force: true });
+    writeFileSync(unavailableMediaRoot, "");
+  }
 
   let client: YomiClient | null = null;
   return {

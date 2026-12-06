@@ -1116,6 +1116,11 @@ export interface ServerConfig {
    * widths は選べる幅の一覧、maxConcurrent は同時に行う変換の数の上限。
    */
   imageTransforms?: { widths?: number[]; maxConcurrent?: number };
+  /**
+   * true なら、メディアの保存先に届かない（ファイルを読むことも、書くことも、消すこともできない）サーバーにする。
+   * DB はほかのサーバーと同じものを使う。
+   */
+  mediaStorageUnavailable?: boolean;
 }
 
 export interface StartedServer {

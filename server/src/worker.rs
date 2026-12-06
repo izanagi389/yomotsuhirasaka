@@ -112,6 +112,9 @@ pub async fn run_once(state: &AppState) -> Result<bool> {
             tracing::error!(job_id = %job.id, "hook: {e:#}");
             Outcome::Retry("internal_error")
         }),
+        (Some(payload), crate::media::removal::JOB_KIND) => {
+            crate::media::removal::run(&state.media_storage, payload).await
+        }
         (Some(_), _) => Outcome::Fail("unknown_job_kind"),
     };
     if !matches!(outcome, Outcome::Done) {

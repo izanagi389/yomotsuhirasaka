@@ -30,6 +30,7 @@ use crate::media::serve;
 use crate::media::storage::{Opened, Variant};
 use crate::media::store;
 use crate::media::transform::{self, Output};
+use crate::workspace_db;
 
 /// メディアの応答のヘッダー（INV-MED-03）。セキュリティヘッダーの共通の値より先に付ける。
 const MEDIA_HEADERS: &[(&str, &str)] = &[
@@ -51,6 +52,8 @@ enum Refused {
     NotFound,
     /// 変換が混んでいる（やり直してもらう）。
     Busy,
+    /// 削除されていないかを照合できない（DB に届かないなど）。
+    Unavailable,
     Failed,
 }
 
@@ -62,6 +65,7 @@ impl IntoResponse for Refused {
                 StatusCode::SERVICE_UNAVAILABLE,
                 TRANSFORM_RETRY_AFTER_SECONDS,
             ),
+            Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE.into_response(),
             Self::Failed => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
         }
     }
@@ -96,6 +100,10 @@ pub async fn serve(
     let Ok(permit) = state.media_serves.clone().try_acquire_owned() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
+    // 削除したメディアは、保存先にファイルが残っていても返さない（原則3）
+    if let Err(refused) = ensure_live(&state, ws, &file).await {
+        return refused.into_response();
+    }
     let opened = match variant {
         None => opened_or_404(state.media_storage.open(ws, &file).await),
         Some(v) => transformed(&state, ws, &file, format, v).await,
@@ -155,15 +163,7 @@ async fn transformed(
     (variant, output): (Variant, Output),
 ) -> Result<Opened, Refused> {
     let storage = &state.media_storage;
-    // 保存したものがあっても、元が削除されていれば返さない（INV-MED-09）
-    match storage.exists(ws, file).await {
-        Ok(true) => {}
-        Ok(false) => return Err(Refused::NotFound),
-        Err(e) => {
-            tracing::error!("cannot check media file: {e:#}");
-            return Err(Refused::NotFound);
-        }
-    }
+    // 元が削除されていないことは、呼ぶ前に DB で照合している（INV-MED-09）
     match storage.open_variant(ws, file, variant).await {
         Ok(Some(opened)) => return Ok(opened),
         Ok(None) => {}
@@ -205,16 +205,39 @@ async fn transformed(
         tracing::error!("cannot save transformed image: {e:#}");
     }
     // 変換の間に元が削除されていたら、作ったものを消して返さない
-    if !storage.exists(ws, file).await.unwrap_or(false) {
-        if let Err(e) = storage.remove_variants(ws, file).await {
+    if let Err(refused) = ensure_live(state, ws, file).await {
+        if refused == Refused::NotFound
+            && let Err(e) = storage.remove_variants(ws, file).await
+        {
             tracing::error!("cannot remove transformed images: {e:#}");
         }
-        return Err(Refused::NotFound);
+        return Err(refused);
     }
     Ok(Opened {
         len: bytes.len() as u64,
         reader: Box::pin(std::io::Cursor::new(bytes)),
     })
+}
+
+/// 削除されていないメディアのファイルかを、DB で照合する（原則3。保存先にファイルがあるかは信用しない）。
+/// ワークスペースが削除されていれば見つからない。
+async fn ensure_live(state: &AppState, ws: Uuid, file: &str) -> Result<(), Refused> {
+    let live = async {
+        let Some(db) = workspace_db::lookup(&state.pool, ws).await? else {
+            return anyhow::Ok(false);
+        };
+        let mut tx = workspace_db::begin(&state.pool, &db).await?;
+        store::is_live_file(&mut tx, file).await
+    }
+    .await;
+    match live {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(Refused::NotFound),
+        Err(e) => {
+            tracing::error!("cannot check media record: {e:#}");
+            Err(Refused::Unavailable)
+        }
+    }
 }
 
 fn opened_or_404(opened: anyhow::Result<Option<Opened>>) -> Result<Opened, Refused> {
