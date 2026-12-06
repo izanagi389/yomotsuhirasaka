@@ -4,12 +4,10 @@
 
 mod common;
 
-use std::io::Cursor;
-
 use common::content::*;
 use common::server::*;
 use common::with_scratch;
-use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
+use image::ImageFormat;
 use serde_json::{Value, json};
 use yomi_server::worker;
 
@@ -19,22 +17,6 @@ fn parse(res: &Resp) -> Value {
 
 fn error(res: &Resp) -> (u16, Option<String>) {
     (res.status, res.json_str("error"))
-}
-
-fn png(w: u32, h: u32, seed: u8) -> Vec<u8> {
-    // 座標の下位1バイトから色を作る（256 で一周するのは意図どおり）
-    let img = RgbImage::from_fn(w, h, |x, y| {
-        Rgb([
-            x.to_le_bytes()[0].wrapping_mul(31) ^ seed,
-            y.to_le_bytes()[0].wrapping_mul(17),
-            seed,
-        ])
-    });
-    let mut out = Cursor::new(Vec::new());
-    DynamicImage::ImageRgb8(img)
-        .write_to(&mut out, ImageFormat::Png)
-        .unwrap();
-    out.into_inner()
 }
 
 fn path_of(url: &str) -> &str {

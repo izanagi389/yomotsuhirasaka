@@ -369,6 +369,36 @@ pub struct MediaConfig {
     /// 同時に行う画像の変換の数の上限（既定は CPU の数の半分、最低1）。超えた分は 503 を返す（INV-MED-08）。
     #[serde(default = "default_max_concurrent_transforms")]
     pub max_concurrent_transforms: u32,
+    /// S3互換の保存先（01-architecture.md「メディア」）。指定したときは `root` を使わず、ここに保存する。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub s3: Option<S3Config>,
+}
+
+/// S3互換の保存先（MinIO・Cloudflare R2・AWS S3 など）。通信は外部への送信の共通の仕組みを通す
+/// （13-security.md「外部への送信」）。同じネットワークの保存先は、`egress.internal_destination_exceptions` に入れる。
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct S3Config {
+    /// 接続先（例: `https://s3.ap-northeast-1.amazonaws.com`、`https://<account>.r2.cloudflarestorage.com`）。
+    pub endpoint: String,
+    pub bucket: String,
+    /// リージョン（既定は `us-east-1`。R2 は `auto`）。
+    #[serde(default = "default_s3_region")]
+    pub region: String,
+    /// バケットをパスに入れる形（`<endpoint>/<bucket>/…`。既定）。false ならホスト名に入れる形（`<bucket>.<endpoint>`）。
+    #[serde(default = "default_true")]
+    pub path_style: bool,
+    pub access_key_id: String,
+    /// 秘密のアクセスキーを書いたファイル（設定ファイルのあるディレクトリからの相対パスも可）。
+    pub secret_access_key_file: PathBuf,
+}
+
+fn default_s3_region() -> String {
+    "us-east-1".to_owned()
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// 変換の幅の一覧に書ける数の上限と、幅の上限。保存する変換の画像の数を抑える（元の画像の数 × 幅の数 × 形式の数）。
@@ -418,6 +448,7 @@ impl MediaConfig {
             requests_per_ip_per_minute: default_requests_per_ip_per_minute(),
             transform_widths: default_transform_widths(),
             max_concurrent_transforms: default_max_concurrent_transforms(),
+            s3: None,
         }
     }
 }
@@ -886,6 +917,11 @@ impl Config {
             && ui.is_relative()
         {
             *ui = dir.join(&*ui);
+        }
+        if let (Some(dir), Some(s3)) = (path.parent(), config.media.s3.as_mut())
+            && s3.secret_access_key_file.is_relative()
+        {
+            s3.secret_access_key_file = dir.join(&s3.secret_access_key_file);
         }
         if let Some(dir) = path.parent() {
             for ca in &mut config.egress.extra_ca_files {

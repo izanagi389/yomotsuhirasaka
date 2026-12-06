@@ -276,6 +276,12 @@ pub fn check_config(config: &Config) -> Report {
             &config.egress.internal_destination_exceptions,
         ));
     }
+    if let Some(s3) = &config.media.s3 {
+        report.problems.extend(check_media_s3(
+            s3,
+            &config.egress.internal_destination_exceptions,
+        ));
+    }
     if config.search.related_batch_hour_utc > 23 {
         report.problems.push(Problem::fatal(
             "`search.related_batch_hour_utc` must be between 0 and 23",
@@ -302,8 +308,6 @@ pub fn check_config(config: &Config) -> Report {
     report
 }
 
-/// 監査ログの外部への書き出しの検査。Webhook は https だけ（本番）。ただし、外部への送信の例外として許した内部の宛先には
-/// http も許す（Q139）。秘密のファイルは読めて、十分に強いこと。
 /// 画像の変換の幅の一覧（13-security.md「画像の変換」）。数と大きさに上限を設け、同じ幅を重ねない。
 fn check_transform_widths(widths: &[u32]) -> Vec<Problem> {
     use crate::config::{MAX_TRANSFORM_WIDTH, MAX_TRANSFORM_WIDTHS};
@@ -332,6 +336,60 @@ fn check_transform_widths(widths: &[u32]) -> Vec<Problem> {
     problems
 }
 
+/// S3互換の保存先の検査（01-architecture.md「メディア」）。接続先は https だけ（本番）。ただし、外部への送信の例外として
+/// 許した内部の宛先（同じネットワークの MinIO など）には http も許す。秘密のキーは読めて、空でないこと（値は問題の文に含めない）。
+fn check_media_s3(s3: &crate::config::S3Config, exceptions: &[String]) -> Vec<Problem> {
+    let mut problems = Vec::new();
+    let bare_origin = url::Url::parse(&s3.endpoint).is_ok_and(|u| {
+        u.username().is_empty()
+            && u.password().is_none()
+            && u.path() == "/"
+            && u.query().is_none()
+            && u.fragment().is_none()
+    });
+    if bare_origin {
+        problems.extend(check_http_url(
+            "media.s3.endpoint",
+            &s3.endpoint,
+            exceptions,
+            "media and the access key signature",
+        ));
+    } else {
+        problems.push(Problem::fatal(
+            "`media.s3.endpoint` must be an http(s) URL with a scheme and host only (no path, query or credentials)",
+        ));
+    }
+    if !valid_bucket_name(&s3.bucket) {
+        problems.push(Problem::fatal(
+            "`media.s3.bucket` must be 3-63 lowercase letters, digits, dots or hyphens",
+        ));
+    }
+    if s3.region.trim().is_empty() {
+        problems.push(Problem::fatal("`media.s3.region` is empty"));
+    }
+    if s3.access_key_id.trim().is_empty() {
+        problems.push(Problem::fatal("`media.s3.access_key_id` is empty"));
+    }
+    problems.extend(check_secret_file(
+        "media.s3.secret_access_key_file",
+        &s3.secret_access_key_file,
+    ));
+    problems
+}
+
+/// S3 のバケットの名前の規則（3〜63文字、英小文字・数字・`.`・`-`、先頭と末尾は英小文字か数字）。
+fn valid_bucket_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    (3..=63).contains(&bytes.len())
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'.' || *b == b'-')
+        && bytes.first().is_some_and(u8::is_ascii_alphanumeric)
+        && bytes.last().is_some_and(u8::is_ascii_alphanumeric)
+}
+
+/// 監査ログの外部への書き出しの検査。Webhook は https だけ（本番）。ただし、外部への送信の例外として許した内部の宛先には
+/// http も許す（Q139）。秘密のファイルは読めて、十分に強いこと。
 fn check_audit_export(
     export: &crate::config::AuditExportConfig,
     exceptions: &[String],
@@ -351,14 +409,10 @@ fn check_audit_export(
                 "`{name}.url` is not an http(s) URL"
             ))),
         }
-        match std::fs::read_to_string(&hook.secret_file) {
-            Ok(secret) => {
-                problems.extend(check_secret(&format!("{name}.secret_file"), secret.trim()));
-            }
-            Err(_) => problems.push(Problem::fatal(format!(
-                "`{name}.secret_file` cannot be read"
-            ))),
-        }
+        problems.extend(check_secret_file(
+            &format!("{name}.secret_file"),
+            &hook.secret_file,
+        ));
     }
     problems
 }
@@ -482,7 +536,6 @@ fn check_endpoint(
     problems
 }
 
-/// LLMの接続先の URL の検査（本番では https。http は外部への送信の例外に入れたホストだけ）。
 /// ホストが例外の一覧にあるか（ポートまで指定した項目も、ホストで比べる）。
 fn is_excepted_host(exceptions: &[String], host: &str) -> bool {
     let host = host.trim_start_matches('[').trim_end_matches(']');
@@ -491,11 +544,23 @@ fn is_excepted_host(exceptions: &[String], host: &str) -> bool {
         .any(|e| crate::egress::exception_host(e).eq_ignore_ascii_case(host))
 }
 
+/// LLMの接続先の URL の検査（本番では https。http は外部への送信の例外に入れたホストだけ）。
 fn check_base_url(prefix: &str, base_url: &str, exceptions: &[String]) -> Vec<Problem> {
+    check_http_url(
+        &format!("{prefix}.base_url"),
+        base_url,
+        exceptions,
+        "article text",
+    )
+}
+
+/// サーバー管理者の決める接続先の URL の検査。https だけ。ただし、外部への送信の例外として許した内部の宛先には
+/// http も許す（Q139）。`sent` は、http のときに暗号化されずに送られるもの（問題の文に使う）。
+fn check_http_url(field: &str, url: &str, exceptions: &[String], sent: &str) -> Vec<Problem> {
     let mut problems = Vec::new();
-    match url::Url::parse(base_url) {
+    match url::Url::parse(url) {
         Ok(u) if u.host_str().is_none() => {
-            problems.push(Problem::fatal(format!("`{prefix}.base_url` has no host")));
+            problems.push(Problem::fatal(format!("`{field}` has no host")));
         }
         Ok(u) if u.scheme() == "https" => {}
         Ok(u)
@@ -503,14 +568,20 @@ fn check_base_url(prefix: &str, base_url: &str, exceptions: &[String]) -> Vec<Pr
                 && u.host_str()
                     .is_some_and(|h| is_excepted_host(exceptions, h)) => {}
         Ok(u) if u.scheme() == "http" => problems.push(Problem::config(format!(
-            "`{prefix}.base_url` is not https; article text would be sent unencrypted \
+            "`{field}` is not https; {sent} would be sent unencrypted \
              (http is allowed only for hosts in `egress.internal_destination_exceptions`)"
         ))),
-        _ => problems.push(Problem::fatal(format!(
-            "`{prefix}.base_url` is not an http(s) URL"
-        ))),
+        _ => problems.push(Problem::fatal(format!("`{field}` is not an http(s) URL"))),
     }
     problems
+}
+
+/// 秘密の値を書いたファイルの検査（読めるか、弱い値でないか。値そのものは問題の文に含めない）。
+fn check_secret_file(field: &str, path: &std::path::Path) -> Option<Problem> {
+    match std::fs::read_to_string(path) {
+        Ok(secret) => check_secret(field, secret.trim()),
+        Err(_) => Some(Problem::fatal(format!("`{field}` cannot be read"))),
+    }
 }
 
 /// 埋め込みのモデル・次元数・単価の検査（`names` は設定の中のモデルと次元数の名前）。
@@ -1038,5 +1109,73 @@ mod tests {
         assert!(!url_has_password("postgres://u@h/db"));
         assert!(!url_has_password("postgres://h:5432/db"));
         assert!(!url_has_password("postgres://u@h/db?x=a:b@c"));
+    }
+
+    #[test]
+    fn media_s3_endpoint_bucket_and_secret() {
+        let dir = std::env::temp_dir().join(format!("yomi-s3-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let secret = dir.join("s3.secret");
+        std::fs::write(&secret, "kq3-Vd8_mZ2pL9xR4tY7wE1u\n").unwrap();
+        let base = crate::config::S3Config {
+            endpoint: "https://s3.example.com".to_owned(),
+            bucket: "media.example-1".to_owned(),
+            region: "us-east-1".to_owned(),
+            path_style: true,
+            access_key_id: "AKIDEXAMPLE".to_owned(),
+            secret_access_key_file: secret.clone(),
+        };
+        let none: &[String] = &[];
+        assert!(check_media_s3(&base, none).is_empty());
+
+        // 接続先: 道筋・問い合わせ・認証情報を含めない。http は例外に入れたホストだけ
+        for endpoint in [
+            "https://s3.example.com/bucket",
+            "https://u:p@s3.example.com",
+            "https://s3.example.com?x=1",
+            "ftp://s3.example.com",
+            "s3.example.com",
+        ] {
+            let c = crate::config::S3Config {
+                endpoint: endpoint.to_owned(),
+                ..base.clone()
+            };
+            assert_eq!(check_media_s3(&c, none).len(), 1, "{endpoint}");
+        }
+        let http = crate::config::S3Config {
+            endpoint: "http://seaweedfs:8333".to_owned(),
+            ..base.clone()
+        };
+        assert_eq!(
+            check_media_s3(&http, none).len(),
+            1,
+            "http needs an exception"
+        );
+        assert!(check_media_s3(&http, &["seaweedfs:8333".to_owned()]).is_empty());
+
+        for bucket in ["ab", "Media", "-media", "media-", "me_dia", &"a".repeat(64)] {
+            let c = crate::config::S3Config {
+                bucket: bucket.to_owned(),
+                ..base.clone()
+            };
+            assert_eq!(check_media_s3(&c, none).len(), 1, "{bucket}");
+        }
+        let no_key = crate::config::S3Config {
+            access_key_id: " ".to_owned(),
+            ..base.clone()
+        };
+        assert_eq!(check_media_s3(&no_key, none).len(), 1);
+
+        // 秘密のキー: 読めること、空でないこと。値は問題の文に含めない
+        let missing = crate::config::S3Config {
+            secret_access_key_file: dir.join("missing"),
+            ..base.clone()
+        };
+        assert_eq!(check_media_s3(&missing, none).len(), 1);
+        std::fs::write(&secret, "abc123").unwrap();
+        let weak = check_media_s3(&base, none);
+        assert_eq!(weak.len(), 1);
+        assert!(!weak[0].message.contains("abc123"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

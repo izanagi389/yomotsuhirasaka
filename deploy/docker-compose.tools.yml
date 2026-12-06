@@ -11,6 +11,7 @@
 #   CI（.github/workflows/ci.yml）と同じイメージ。データは tmpfs に置き、ホストにポートを公開しない。CMS の DB とは別物で、記事のデータは入っていない。
 #   rust のコンテナとネットワークを共有し、CI と同じ 127.0.0.1:5432 / 5434 で待ち受ける（起動時の検査は、ループバック以外の
 #   接続先に sslmode を求めるが、テストは接続先の URL を組み立て直すときに sslmode を落とすため）。
+# - メディアの S3互換の保存先の結合テスト用に、SeaweedFS も同じく起動する（127.0.0.1:8333。バケット media）。
 
 name: yomi-tools
 
@@ -63,6 +64,24 @@ services:
       - /var/lib/postgresql
     healthcheck:
       test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-p", "5434", "-U", "postgres"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+
+  # S3互換の保存先（CI と同じイメージ。MinIO は配布が止まったため SeaweedFS）。YOMI_TEST_S3_ENDPOINT の接続先
+  seaweedfs:
+    profiles: ["db"]
+    image: chrislusf/seaweedfs:4.56@sha256:01e431db4f26c46be5c9a038e52931e7a067066b4d1fa3cbf08f720481f8466d
+    network_mode: "service:rust"
+    command: ["mini", "-dir=/data", "-bucket=media"]
+    environment:
+      # 署名のない要求を断らせるため、鍵を決める（テスト専用の値）
+      AWS_ACCESS_KEY_ID: local-test-only-key
+      AWS_SECRET_ACCESS_KEY: local-test-only-secret
+    tmpfs:
+      - /data
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "8333"]
       interval: 2s
       timeout: 5s
       retries: 60

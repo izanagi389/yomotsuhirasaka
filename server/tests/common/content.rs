@@ -104,3 +104,20 @@ pub async fn add_member(server: &Server, ws: Uuid, email: &str, role: &str) {
     .await
     .unwrap();
 }
+
+/// テスト用の PNG（`seed` で色を変える）。
+pub fn png(w: u32, h: u32, seed: u8) -> Vec<u8> {
+    // 座標の下位1バイトから色を作る（256 で一周するのは意図どおり）
+    let img = image::RgbImage::from_fn(w, h, |x, y| {
+        image::Rgb([
+            x.to_le_bytes()[0].wrapping_mul(31) ^ seed,
+            y.to_le_bytes()[0].wrapping_mul(17),
+            seed,
+        ])
+    });
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgb8(img)
+        .write_to(&mut out, image::ImageFormat::Png)
+        .unwrap();
+    out.into_inner()
+}

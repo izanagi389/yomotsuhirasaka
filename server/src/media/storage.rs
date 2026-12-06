@@ -1,12 +1,13 @@
 //! メディアのファイルの保存先（01-architecture.md「メディア」）。
 //!
-//! いまはローカルのファイルシステムだけ。S3互換の保存先は、ここに変種を足す（M5 手順 4）。
+//! ローカルのファイルシステムか、S3互換の保存先（[`s3`](super::s3)。設定の `media.s3`）。
 //! ファイルの名前はどれも [`store`](super::store) が決めたもので、ここでも形を確かめてから使う
 //! （保存先の外を指さない。INV-MED-04）。
 //!
 //! ローカルの並び: `<保存先>/<ワークスペースIDの32桁>/<ランダムな32桁>.<拡張子>`。
 //! 変換した画像は `<保存先>/<ワークスペースIDの32桁>/variants/<元のファイルの32桁>/<幅>.<拡張子>`（元を消すときにまとめて消す）。
 //! 書き込みは、同じディレクトリの一時ファイルに書いてから名前を変える（途中までのファイルを配信しない）。
+//! S3互換の保存先も、同じ並びの鍵に置く（S3 は書き終えたものだけが見える）。
 
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -16,14 +17,18 @@ use tokio::io::{AsyncRead, AsyncReadExt as _};
 use uuid::Uuid;
 
 use super::process::Format;
+use super::s3::S3;
 use super::store::valid_file_name;
 use crate::config::MediaConfig;
+use crate::egress::Egress;
 
 /// メディアのファイルの保存先。
 #[derive(Debug, Clone)]
 pub enum Storage {
     /// ローカルのファイルシステム。
     Local(Local),
+    /// S3互換の保存先。
+    S3(S3),
 }
 
 /// 変換した画像の種類（幅と形式）。幅は設定の一覧で確かめたもの。
@@ -47,16 +52,28 @@ pub struct Opened {
 }
 
 impl Storage {
-    pub fn from_config(config: &MediaConfig) -> Self {
-        Self::Local(Local {
-            root: config.root.clone(),
-        })
+    /// 設定から作る（通信はしない）。S3互換の保存先は、外部への送信の共通の仕組み（`egress`）を通す。
+    /// それが使えない（`None`）ときに S3互換の保存先を設定していれば、起動できない。
+    pub fn from_config(media: &MediaConfig, egress: Option<&Egress>) -> Result<Self> {
+        match &media.s3 {
+            None => Ok(Self::Local(Local {
+                root: media.root.clone(),
+            })),
+            Some(s3) => {
+                let egress = egress
+                    .context("media.s3 needs outbound HTTP, which is not available")?
+                    .clone();
+                Ok(Self::S3(S3::new(s3, egress)?))
+            }
+        }
     }
 
     /// 使えるように用意する。サーバーの起動時に呼ぶ。
     pub fn prepare(&self) -> Result<()> {
         match self {
             Self::Local(l) => l.prepare(),
+            // 届くかは起動時に確かめない（止まっていても起動し、配信は 503 を返す）
+            Self::S3(_) => Ok(()),
         }
     }
 
@@ -65,6 +82,7 @@ impl Storage {
         ensure_valid(name)?;
         match self {
             Self::Local(l) => l.put(workspace_id, name, bytes).await,
+            Self::S3(s) => s.put(&object_key(workspace_id, name), bytes).await,
         }
     }
 
@@ -73,6 +91,7 @@ impl Storage {
         ensure_valid(name)?;
         match self {
             Self::Local(l) => l.open(workspace_id, name).await,
+            Self::S3(s) => s.open(&object_key(workspace_id, name)).await,
         }
     }
 
@@ -105,6 +124,7 @@ impl Storage {
         ensure_valid(name)?;
         match self {
             Self::Local(l) => l.exists(workspace_id, name).await,
+            Self::S3(s) => s.exists(&object_key(workspace_id, name)).await,
         }
     }
 
@@ -116,6 +136,10 @@ impl Storage {
             Self::Local(l) => {
                 l.remove(workspace_id, name).await?;
                 l.remove_variants(workspace_id, name).await
+            }
+            Self::S3(s) => {
+                s.remove(&object_key(workspace_id, name)).await?;
+                s.remove_all(&variants_prefix(workspace_id, name)).await
             }
         }
     }
@@ -131,6 +155,10 @@ impl Storage {
         ensure_valid(original)?;
         match self {
             Self::Local(l) => l.put_variant(workspace_id, original, variant, bytes).await,
+            Self::S3(s) => {
+                s.put(&variant_key(workspace_id, original, variant), bytes)
+                    .await
+            }
         }
     }
 
@@ -150,6 +178,7 @@ impl Storage {
                 )
                 .await
             }
+            Self::S3(s) => s.open(&variant_key(workspace_id, original, variant)).await,
         }
     }
 
@@ -158,6 +187,7 @@ impl Storage {
         ensure_valid(original)?;
         match self {
             Self::Local(l) => l.remove_variants(workspace_id, original).await,
+            Self::S3(s) => s.remove_all(&variants_prefix(workspace_id, original)).await,
         }
     }
 
@@ -165,8 +195,40 @@ impl Storage {
     pub async fn remove_workspace(&self, workspace_id: Uuid) -> Result<()> {
         match self {
             Self::Local(l) => l.remove_workspace(workspace_id).await,
+            Self::S3(s) => s.remove_all(&workspace_prefix(workspace_id)).await,
         }
     }
+}
+
+/// 保存先の中の置き場所（S3互換の保存先の鍵。ローカルでは保存先のディレクトリからの相対パス）。名前は呼ぶ側で形を確かめたもの。
+/// 下をまとめて消すための接頭辞は `/` で終わる（`ws1` の下に `ws10` を含めない）。
+fn workspace_prefix(workspace_id: Uuid) -> String {
+    format!("{}/", workspace_id.simple())
+}
+
+fn object_key(workspace_id: Uuid, name: &str) -> String {
+    format!("{}{name}", workspace_prefix(workspace_id))
+}
+
+fn variants_prefix(workspace_id: Uuid, original: &str) -> String {
+    format!(
+        "{}{VARIANTS_DIR}/{}/",
+        workspace_prefix(workspace_id),
+        variant_stem(original)
+    )
+}
+
+fn variant_key(workspace_id: Uuid, original: &str, variant: Variant) -> String {
+    format!(
+        "{}{}",
+        variants_prefix(workspace_id, original),
+        variant.file_name()
+    )
+}
+
+/// 変換した画像の置き場所の名前（元のファイルの拡張子を除いた部分）。
+fn variant_stem(original: &str) -> &str {
+    original.split_once('.').map_or(original, |(stem, _)| stem)
 }
 
 fn ensure_valid(name: &str) -> Result<()> {
@@ -183,8 +245,9 @@ pub struct Local {
 }
 
 impl Local {
+    // 置き場所は S3互換の保存先の鍵と同じ関数から作る（並びを1か所で決める。rclone などでそのまま移せる）
     fn workspace_dir(&self, workspace_id: Uuid) -> PathBuf {
-        self.root.join(workspace_id.simple().to_string())
+        self.root.join(workspace_prefix(workspace_id))
     }
 
     /// 保存先のディレクトリを用意する（なければ作る。他の利用者には読ませない）。
@@ -203,10 +266,7 @@ impl Local {
 
     /// 変換した画像の置き場所（元のファイルごと）。
     fn variants_dir(&self, workspace_id: Uuid, original: &str) -> PathBuf {
-        let stem = original.split_once('.').map_or(original, |(stem, _)| stem);
-        self.workspace_dir(workspace_id)
-            .join(VARIANTS_DIR)
-            .join(stem)
+        self.root.join(variants_prefix(workspace_id, original))
     }
 
     async fn put(&self, workspace_id: Uuid, name: &str, bytes: &[u8]) -> Result<()> {

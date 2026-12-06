@@ -69,6 +69,35 @@ function unsupported(_config: ServerConfig): string[] {
   return [];
 }
 
+/**
+ * メディアの保存先を S3互換のサーバーにする設定（環境変数 YOMI_TEST_MEDIA_S3_* があるときだけ。CI は、メディアの約束のテストをこれでも流す）。
+ * 秘密のキーは、設定のとおりファイルに書いて渡す。
+ */
+let mediaS3SecretFile: string | undefined;
+/** 接続を断られる宛先（ポート1は、ふつう待ち受けがない）。 */
+const UNREACHABLE_S3_ENDPOINT = "http://127.0.0.1:1";
+function mediaS3FromEnv(unavailable: boolean): { lines: string[]; hostPort: string } | null {
+  const configured = process.env["YOMI_TEST_MEDIA_S3_ENDPOINT"];
+  if (!configured) return null;
+  // 保存先に届かないサーバー（ServerConfig.mediaStorageUnavailable）: 待ち受けのないポートを接続先にする
+  const endpoint = unavailable ? UNREACHABLE_S3_ENDPOINT : configured;
+  // どのサーバーも同じキーなので、ファイルはプロセスごとに1つだけ作る
+  if (mediaS3SecretFile === undefined) {
+    mediaS3SecretFile = join(mkdtempSync(join(tmpdir(), "yomi-s3-")), "secret");
+    writeFileSync(mediaS3SecretFile, requiredEnv("YOMI_TEST_MEDIA_S3_SECRET_ACCESS_KEY"), { mode: 0o600 });
+  }
+  const secretFile = mediaS3SecretFile;
+  return {
+    lines: [
+      `endpoint = ${tomlString(endpoint)}`,
+      `bucket = ${tomlString(requiredEnv("YOMI_TEST_MEDIA_S3_BUCKET"))}`,
+      `access_key_id = ${tomlString(requiredEnv("YOMI_TEST_MEDIA_S3_ACCESS_KEY_ID"))}`,
+      `secret_access_key_file = ${tomlString(secretFile)}`,
+    ],
+    hostPort: new URL(endpoint).host,
+  };
+}
+
 /** mediaRoot はメディアの保存先（省けばテストが調べるファイルシステムの範囲の中）。 */
 export function renderConfig(config: ServerConfig, listen: string, mediaRoot?: string): string {
   const missing = unsupported(config);
@@ -96,6 +125,8 @@ export function renderConfig(config: ServerConfig, listen: string, mediaRoot?: s
   const transforms = config.imageTransforms;
   if (transforms?.widths !== undefined) lines.push(`transform_widths = [${transforms.widths.join(", ")}]`);
   if (transforms?.maxConcurrent !== undefined) lines.push(`max_concurrent_transforms = ${transforms.maxConcurrent}`);
+  const s3 = mediaS3FromEnv(config.mediaStorageUnavailable === true);
+  if (s3) lines.push("", "[media.s3]", ...s3.lines);
   const session: string[] = [];
   if (config.sessionLifetimeSeconds !== undefined) session.push(`absolute_lifetime_seconds = ${config.sessionLifetimeSeconds}`);
   if (config.reauthWindowSeconds !== undefined) session.push(`reauth_window_seconds = ${config.reauthWindowSeconds}`);
@@ -140,8 +171,10 @@ export function renderConfig(config: ServerConfig, listen: string, mediaRoot?: s
   }
   // 外部への送信（server/src/config.rs の EgressConfig）。テストの実行環境のTLSの証明書のCAを信頼する
   const egress: string[] = [];
+  // S3互換の保存先は、サーバー管理者の決める宛先の例外にだけ入れる（ワークスペースの宛先からは届かないまま）
+  const serverExceptions = [...config.internalDestinationExceptions, ...(s3 ? [s3.hostPort] : [])];
+  if (serverExceptions.length > 0) egress.push(`internal_destination_exceptions = [${serverExceptions.map(tomlString).join(", ")}]`);
   if (config.internalDestinationExceptions.length > 0) {
-    egress.push(`internal_destination_exceptions = [${config.internalDestinationExceptions.map(tomlString).join(", ")}]`);
     egress.push(`workspace_internal_destination_exceptions = [${config.internalDestinationExceptions.map(tomlString).join(", ")}]`);
   }
   const harnessCa = process.env["YOMI_TEST_HARNESS_TLS_CA"];

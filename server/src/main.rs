@@ -979,11 +979,25 @@ async fn serve(config: Config) -> Result<()> {
         ring.active_version()
     );
 
-    yomi_server::media::storage::Storage::from_config(&config.media).prepare()?;
+    // 外部への送信の仕組みは1つだけ作り、メディアの保存先（S3互換）とほかの送信で共有する
+    let egress = yomi_server::egress::Egress::from_config(&config.egress)
+        .inspect_err(|e| tracing::error!("outbound HTTP is not available: {e:#}"))
+        .ok();
+    let media_storage =
+        yomi_server::media::storage::Storage::from_config(&config.media, egress.as_ref())?;
+    media_storage.prepare()?;
     let (app_pool, migration_pool, app_role) = prepare_database(&config).await?;
     auth::password::warm_up();
     let listen = config.listen.clone();
-    let state = http::AppState::new(app_pool, migration_pool, app_role, config, ring);
+    let state = http::AppState::new(
+        app_pool,
+        migration_pool,
+        app_role,
+        config,
+        ring,
+        media_storage,
+        egress,
+    );
     // 変換結果のない・古い公開中の版を作り直す（Q58）
     if let Err(e) = yomi_server::content::rerender::schedule_all(&state.pool, &state.keys).await {
         tracing::error!("cannot queue re-rendering: {e:#}");

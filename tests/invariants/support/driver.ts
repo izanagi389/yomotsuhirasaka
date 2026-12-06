@@ -1118,7 +1118,7 @@ export interface ServerConfig {
   imageTransforms?: { widths?: number[]; maxConcurrent?: number };
   /**
    * true なら、メディアの保存先に届かない（ファイルを読むことも、書くことも、消すこともできない）サーバーにする。
-   * DB はほかのサーバーと同じものを使う。
+   * 保存先が S3互換のとき（YOMI_TEST_MEDIA_S3_*）は、接続先を届かない宛先にする。DB はほかのサーバーと同じものを使う。
    */
   mediaStorageUnavailable?: boolean;
 }

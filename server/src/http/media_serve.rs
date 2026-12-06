@@ -13,6 +13,7 @@
 //! - 変換した画像は、返すたびに元のファイルがあるかを確かめる。元を削除したら、保存したものが残っていても返さない
 //!   （原則3、INV-MED-09）。
 //! - 下書きや非公開の記事で使っているメディアも、URLを知っていれば取得できる（13-security.md「メディア」）。
+//! - 保存先に届かない（S3互換の保存先が止まっているなど）ときは 503。ローカルに代わりに置くことはしない（01-architecture.md「メディア」）。
 
 use std::time::Duration;
 
@@ -52,7 +53,7 @@ enum Refused {
     NotFound,
     /// 変換が混んでいる（やり直してもらう）。
     Busy,
-    /// 削除されていないかを照合できない（DB に届かないなど）。
+    /// 削除されていないかを照合できない（DB に届かない）か、保存先に届かない（S3互換の保存先が止まっているなど）。
     Unavailable,
     Failed,
 }
@@ -105,7 +106,7 @@ pub async fn serve(
         return refused.into_response();
     }
     let opened = match variant {
-        None => opened_or_404(state.media_storage.open(ws, &file).await),
+        None => opened_or_refused(state.media_storage.open(ws, &file).await),
         Some(v) => transformed(&state, ws, &file, format, v).await,
     };
     let opened = match opened {
@@ -178,10 +179,7 @@ async fn transformed(
     let source = match storage.read(ws, file, media.max_file_bytes).await {
         Ok(Some(bytes)) => bytes,
         Ok(None) => return Err(Refused::NotFound),
-        Err(e) => {
-            tracing::error!("cannot read media file: {e:#}");
-            return Err(Refused::NotFound);
-        }
+        Err(e) => return Err(unavailable("cannot read media file", &e)),
     };
     let max_pixels = media.max_pixels;
     let deadline = tokio::time::Instant::now()
@@ -233,22 +231,22 @@ async fn ensure_live(state: &AppState, ws: Uuid, file: &str) -> Result<(), Refus
     match live {
         Ok(true) => Ok(()),
         Ok(false) => Err(Refused::NotFound),
-        Err(e) => {
-            tracing::error!("cannot check media record: {e:#}");
-            Err(Refused::Unavailable)
-        }
+        Err(e) => Err(unavailable("cannot check media record", &e)),
     }
 }
 
-fn opened_or_404(opened: anyhow::Result<Option<Opened>>) -> Result<Opened, Refused> {
+fn opened_or_refused(opened: anyhow::Result<Option<Opened>>) -> Result<Opened, Refused> {
     match opened {
         Ok(Some(opened)) => Ok(opened),
         Ok(None) => Err(Refused::NotFound),
-        Err(e) => {
-            tracing::error!("cannot open media file: {e:#}");
-            Err(Refused::NotFound)
-        }
+        Err(e) => Err(unavailable("cannot open media file", &e)),
     }
+}
+
+/// DB か保存先に届かなかったことを記録して、503 にする（13-security.md「メディア」。S3互換の保存先が止まっているなど）。
+fn unavailable(what: &str, e: &anyhow::Error) -> Refused {
+    tracing::error!("{what}: {e:#}");
+    Refused::Unavailable
 }
 
 fn with_retry_after(status: StatusCode, seconds: u64) -> Response {
