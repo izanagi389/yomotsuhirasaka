@@ -14,6 +14,10 @@
 //! | `content.read` | `yomi.content.get(id)` | 同じワークスペースの公開中の記事（`{id, contentType, locale, fields}`）。なければ null |
 //! | `secrets.read` | `yomi.secrets.get(name)` | 宣言した名前の秘密の値（文字列）。登録がなければ `null`。非同期のフックだけ |
 //! | `http.fetch` | `yomi.http.fetch(url, {method, headers, body})` | `{status, body}`（本文は1MBまで。3xxもそのまま返す）。失敗は例外 |
+//!
+//! - 失敗（送れなかった、記事を読めなかった）は、関数が `try/catch` で受けられる例外（`Error`）にする。
+//!   時間の上限を過ぎたときだけは、受けられない例外（`InternalError`）にして、
+//!   関数がそのまま続けられないようにする。
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
@@ -176,7 +180,7 @@ pub(super) fn install<'js>(
                         ctx.json_parse(json!({ "status": res.status, "body": body }).to_string())
                     }
                     // 宛先や応答は出さず、種類だけを伝える
-                    Ok(Err(e)) => Err(Exception::throw_internal(
+                    Ok(Err(e)) => Err(Exception::throw_message(
                         &ctx,
                         &format!("fetch failed: {}", e.code()),
                     )),
@@ -207,7 +211,7 @@ pub(super) fn install<'js>(
                     Ok(Ok(None)) => Ok(JsValue::new_null(ctx)),
                     Ok(Err(e)) => {
                         tracing::warn!(workspace_id = %host.db.workspace_id, "yomi.content.get failed: {e:#}");
-                        Err(Exception::throw_internal(&ctx, "cannot read the entry"))
+                        Err(Exception::throw_message(&ctx, "cannot read the entry"))
                     }
                     Err(_) => Err(Exception::throw_internal(&ctx, "time limit")),
                 }
