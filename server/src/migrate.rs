@@ -210,6 +210,11 @@ pub const MIGRATIONS: &[(i32, &str, &str)] = &[
         "drop_template_versions",
         include_str!("../migrations/0043_drop_template_versions.sql"),
     ),
+    (
+        44,
+        "rate_limits",
+        include_str!("../migrations/0044_rate_limits.sql"),
+    ),
 ];
 
 /// 共通のスキーマの名前。
@@ -231,6 +236,8 @@ pub const TABLE_PRIVILEGES: &[(&str, &str)] = &[
     ("memberships", "SELECT, INSERT, UPDATE, DELETE"),
     // 終わったジョブを消す
     ("jobs", "SELECT, INSERT, UPDATE, DELETE"),
+    // 期限の切れた数えを消す
+    ("rate_limits", "SELECT, INSERT, UPDATE, DELETE"),
     ("invitations", "SELECT, INSERT, UPDATE"),
     ("reset_tokens", "SELECT, INSERT, UPDATE"),
     ("personal_tokens", "SELECT, INSERT, UPDATE"),

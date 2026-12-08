@@ -3,7 +3,6 @@
 pub mod ai;
 mod ai_groups;
 pub mod data;
-pub mod limiter;
 mod list_filter;
 pub use yomi_schema::names;
 pub mod queries;

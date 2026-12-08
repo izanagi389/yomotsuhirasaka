@@ -233,10 +233,7 @@ pub async fn accept_as_new(
     JsonBody(req): JsonBody<AcceptAsNew>,
 ) -> Result<(StatusCode, Json<Accepted>), ApiError> {
     check_origin(&headers, &state.public_origin)?;
-    state
-        .login_limiter
-        .check(ip)
-        .map_err(ApiError::rate_limited)?;
+    state.limit_login_attempts(ip).await?;
     // パスワードのハッシュ（重い計算）の前に、トークンを確かめる
     let Some(preview) = invitations::find_valid(&state.pool, &req.token, false).await? else {
         return Err(invalid_token());

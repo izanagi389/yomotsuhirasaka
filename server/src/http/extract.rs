@@ -13,7 +13,7 @@ use super::AppState;
 use super::error::ApiError;
 use crate::access;
 use crate::auth::{personal_tokens, session};
-use crate::delivery::limiter::Subject;
+use crate::rate_limit::Subject;
 
 /// セッションのCookieの名前。`__Host-` の接頭辞により、Secure・Path=/・Domainなしでしか設定できない（Q91）。
 pub const SESSION_COOKIE: &str = "__Host-yomi_session";
@@ -80,11 +80,11 @@ async fn check_admin_rate(
 ) -> Result<(), ApiError> {
     let limits = &state.config.limits;
     state
-        .delivery_limiter
-        .check(
+        .count_request(
             Subject::AdminUser(current.user_id),
             limits.admin_requests_per_user_per_minute,
         )
+        .await?
         .map_err(rate_limited)?;
     if let Some(ws) = workspace_in_path(parts.uri.path())
         && access::role_in(&state.pool, ws, current.user_id)
@@ -92,11 +92,11 @@ async fn check_admin_rate(
             .is_some()
     {
         state
-            .delivery_limiter
-            .check(
+            .count_request(
                 Subject::AdminWorkspace(ws),
                 limits.admin_requests_per_workspace_per_minute,
             )
+            .await?
             .map_err(rate_limited)?;
     }
     Ok(())

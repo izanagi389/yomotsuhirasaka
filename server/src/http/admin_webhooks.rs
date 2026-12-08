@@ -23,7 +23,7 @@ use super::error::ApiError;
 use super::extract::{AuthSession, JsonBody};
 use crate::access;
 use crate::audit::{self, action};
-use crate::delivery::limiter::Subject;
+use crate::rate_limit::Subject;
 use crate::webhooks;
 
 /// Webhookごとの、1分あたりのテスト送信の上限。
@@ -239,14 +239,14 @@ pub async fn test(
     }
     // 送信は取り出し手を使うので、回数を制限する（Webhookごとに1分あたり）
     state
-        .delivery_limiter
-        .check(
+        .count_request(
             Subject::WebhookTest {
                 workspace: ws,
                 webhook: id,
             },
             TESTS_PER_MINUTE,
         )
+        .await?
         .map_err(|retry| {
             ApiError::too_many(
                 "webhook_test_rate_limited",

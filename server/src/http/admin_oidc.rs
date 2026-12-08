@@ -212,10 +212,7 @@ pub async fn start_login(
     JsonBody(req): JsonBody<StartLogin>,
 ) -> Result<Response, ApiError> {
     check_origin(&headers, &state.public_origin)?;
-    state
-        .login_limiter
-        .check(ip)
-        .map_err(ApiError::rate_limited)?;
+    state.limit_login_attempts(ip).await?;
     oidc(&state)?;
     let (purpose, invitation_id) = match req.invitation_token {
         Some(t) => {

@@ -44,9 +44,7 @@ async function setupYomi(): Promise<void> {
   smtp = await startSmtpSink(mailDir);
   process.env["YOMI_TEST_MAIL_DIR"] = mailDir;
   process.env["YOMI_TEST_SMTP_PORT"] = String(smtp.port);
-  // 舞台の準備のログインは同じ接続元に集まるので、接続元ごとのログインの上限を大きくする
-  // （回数制限を確かめるテストは、接続元を名乗るか、自分でサーバーを起動する）
-  const config = { ...validServerConfigFromEnv(), loginAttemptsPerIpPerMinute: 100_000 };
+  const config = validServerConfigFromEnv();
   server = await driver.startServer(config);
   if (server.outcome !== "ready" || !server.client) throw new Error(`テストの舞台のCMSが起動しない:\n${server.output}`);
   const yomi = server.client;

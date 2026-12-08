@@ -249,10 +249,8 @@ export async function createAnswerWorld(
   const { template = SEARCHABLE_TEMPLATE, ...serverOptions } = options;
   const llmKey = `inv-answer-${randomUUID().slice(0, 8)}`;
   const instance = await driver.createIsolatedInstance();
-  // 舞台の準備のログインと招待の承諾は同じアドレスから続くので、テストの舞台のCMSと同じく回数制限を大きくする（global-setup.ts）
   const config: ServerConfig = {
     ...instance.config,
-    loginAttemptsPerIpPerMinute: 100_000,
     ...serverOptions,
     llm: { ...mockLlm.connection(llmKey), chatModel: mockLlm.chatModel, ...serverOptions.llm },
   };

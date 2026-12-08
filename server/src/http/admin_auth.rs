@@ -403,10 +403,7 @@ pub async fn login(
     JsonBody(req): JsonBody<LoginRequest>,
 ) -> Result<Response, ApiError> {
     check_origin(&headers, &state.public_origin)?;
-    state
-        .login_limiter
-        .check(ip)
-        .map_err(ApiError::rate_limited)?;
+    state.limit_login_attempts(ip).await?;
 
     let record = match users::normalize_email(&req.email) {
         Some(email) => users::find_for_login(&state.pool, &email).await?,
@@ -459,10 +456,7 @@ pub async fn login_mfa(
     JsonBody(factor): JsonBody<SecondFactor>,
 ) -> Result<Response, ApiError> {
     check_origin(&headers, &state.public_origin)?;
-    state
-        .login_limiter
-        .check(ip)
-        .map_err(ApiError::rate_limited)?;
+    state.limit_login_attempts(ip).await?;
     let presented = cookie(&headers, SESSION_COOKIE).ok_or_else(ApiError::unauthenticated)?;
     let (pending_id, user_id) = session::resolve_mfa_pending(&state.pool, &presented)
         .await?
@@ -828,10 +822,7 @@ pub async fn begin_login_passkey(
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     check_origin(&headers, &state.public_origin)?;
-    state
-        .login_limiter
-        .check(ip)
-        .map_err(ApiError::rate_limited)?;
+    state.limit_login_attempts(ip).await?;
     let rp = state.passkeys.as_ref().ok_or_else(passkeys_unavailable)?;
     let presented = cookie(&headers, SESSION_COOKIE).ok_or_else(ApiError::unauthenticated)?;
     let (pending_id, user_id) = session::resolve_mfa_pending(&state.pool, &presented)

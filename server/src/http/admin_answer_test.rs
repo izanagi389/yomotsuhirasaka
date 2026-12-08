@@ -24,7 +24,7 @@ use super::extract::{AuthSession, JsonBody};
 use crate::access::Permission;
 use crate::answer::settings::{Length, MAX_FREE_PROMPT_CHARS, Politeness, Tone};
 use crate::answer::{self, Event, Status};
-use crate::delivery::limiter::Subject;
+use crate::rate_limit::Subject;
 
 /// 人ごとの1分あたりの回数。
 pub const PER_MINUTE: u32 = 10;
@@ -157,13 +157,16 @@ pub async fn post(
     let ws = parse(&ws)?;
     holder(&state, &current, ws, Permission::ManageLlm).await?;
     let tone = req.tone.map(tone_of).transpose()?;
-    if let Err(retry) = state.delivery_limiter.check(
-        Subject::AnswerTest {
-            workspace: ws,
-            user: current.user_id,
-        },
-        PER_MINUTE,
-    ) {
+    if let Err(retry) = state
+        .count_request(
+            Subject::AnswerTest {
+                workspace: ws,
+                user: current.user_id,
+            },
+            PER_MINUTE,
+        )
+        .await?
+    {
         return Err(ApiError::too_many(
             "answer_test_rate_limited",
             "Too many answer tests. Try again later.",

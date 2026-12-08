@@ -31,6 +31,7 @@ use crate::media::serve;
 use crate::media::storage::{Opened, Variant};
 use crate::media::store;
 use crate::media::transform::{self, Output};
+use crate::rate_limit::Subject;
 use crate::workspace_db;
 
 /// メディアの応答のヘッダー（INV-MED-03）。セキュリティヘッダーの共通の値より先に付ける。
@@ -86,10 +87,15 @@ pub async fn serve(
     Query(query): Query<VariantQuery>,
 ) -> Response {
     // 接続元ごとの回数（第三者の確認の R17）。帯域は別にリバースプロキシや CDN で守る
-    if let Some(limiter) = &state.media_limiter
-        && let Err(retry_after) = limiter.check(ip)
-    {
-        return with_retry_after(StatusCode::TOO_MANY_REQUESTS, retry_after);
+    let per_minute = state.config.media.requests_per_ip_per_minute;
+    if per_minute > 0 {
+        match state.count_request(Subject::MediaIp(ip), per_minute).await {
+            Ok(Ok(())) => {}
+            Ok(Err(retry_after)) => {
+                return with_retry_after(StatusCode::TOO_MANY_REQUESTS, retry_after);
+            }
+            Err(e) => return e.into_response(),
+        }
     }
     let Some((ws, format)) = store::served_file(&ws, &file) else {
         return StatusCode::NOT_FOUND.into_response();

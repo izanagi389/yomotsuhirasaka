@@ -34,6 +34,9 @@ export function validServerConfigFromEnv(): ServerConfig {
     internalDestinationExceptions: process.env["YOMI_TEST_HARNESS_ALLOWED_IP"] ? [process.env["YOMI_TEST_HARNESS_ALLOWED_IP"]] : [],
     // 舞台に多要素認証のない所属者（編集者など）を作るため、全員への必須を無効にする（Q197）
     mfaRequiredForEveryone: false,
+    // 舞台の準備のログインは同じ接続元（127.0.0.1）に集まる。接続元ごとのログインの回数はDBで全プロセスの合計を数えるので
+    // （INV-HA-01）、同じDBを使うどのサーバーでも上限を大きくする（回数制限を確かめるテストは、接続元を名乗るか、上限を指定する）
+    loginAttemptsPerIpPerMinute: 100_000,
     // 擬似LLM（global-setup.ts が起動する。テストの実行環境のアドレスなので、上の例外で http も届く）
     ...(process.env["YOMI_TEST_MOCK_LLM_URL"] ? { llm: stageLlm(process.env["YOMI_TEST_MOCK_LLM_URL"]) } : {}),
   };

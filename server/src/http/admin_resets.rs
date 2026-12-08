@@ -86,10 +86,7 @@ async fn handle_password_reset_request(
     req: RequestReset,
 ) -> Result<(StatusCode, Json<Accepted>), ApiError> {
     check_origin(headers, &state.public_origin)?;
-    state
-        .login_limiter
-        .check(ip)
-        .map_err(ApiError::rate_limited)?;
+    state.limit_login_attempts(ip).await?;
     let accepted = (StatusCode::ACCEPTED, Json(Accepted { status: "accepted" }));
     if state.config.smtp.is_none() {
         return Ok(accepted);
@@ -163,10 +160,7 @@ pub async fn complete_password_reset(
     JsonBody(req): JsonBody<CompletePasswordReset>,
 ) -> Result<StatusCode, ApiError> {
     check_origin(&headers, &state.public_origin)?;
-    state
-        .login_limiter
-        .check(ip)
-        .map_err(ApiError::rate_limited)?;
+    state.limit_login_attempts(ip).await?;
     let Some(preview) = resets::find_valid(&state.pool, &req.token, Kind::Password, false).await?
     else {
         return Err(invalid_token());
@@ -223,10 +217,7 @@ pub async fn complete_mfa_reset(
     JsonBody(req): JsonBody<CompleteMfaReset>,
 ) -> Result<StatusCode, ApiError> {
     check_origin(&headers, &state.public_origin)?;
-    state
-        .login_limiter
-        .check(ip)
-        .map_err(ApiError::rate_limited)?;
+    state.limit_login_attempts(ip).await?;
     let mut tx = state.pool.begin().await.map_err(anyhow::Error::from)?;
     let Some(valid) = resets::find_valid(&mut *tx, &req.token, Kind::Mfa, true).await? else {
         return Err(invalid_token());
