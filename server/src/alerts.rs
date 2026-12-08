@@ -22,6 +22,7 @@ use uuid::Uuid;
 
 use crate::audit::{self, action};
 use crate::config::AlertsConfig;
+use crate::periodic::{self, Task};
 
 /// 数える種類。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -178,6 +179,22 @@ async fn check(pool: &PgPool, config: &AlertsConfig, kind: Kind) -> Result<()> {
     Ok(())
 }
 
+/// すべての種類の急増を調べ、古い件数を消す。
+async fn check_all(pool: &PgPool, config: &AlertsConfig) {
+    for kind in KINDS {
+        if let Err(e) = check(pool, config, kind).await {
+            tracing::error!("admin alerts: {e:#}");
+        }
+    }
+    if let Err(e) =
+        sqlx::query("DELETE FROM yomi.alert_events WHERE bucket_at < now() - interval '1 day'")
+            .execute(pool)
+            .await
+    {
+        tracing::error!("admin alerts: cannot remove old counts: {e:#}");
+    }
+}
+
 /// 急増の検知の常駐の処理を始める。
 pub fn spawn(pool: PgPool, config: AlertsConfig) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
@@ -185,22 +202,16 @@ pub fn spawn(pool: PgPool, config: AlertsConfig) -> tokio::task::JoinHandle<()> 
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             ticker.tick().await;
+            // 数えた件数は、どのプロセスも自分の分をDBに書く
             if let Err(e) = flush(&pool).await {
                 tracing::error!("admin alerts: cannot record counts: {e:#}");
                 continue;
             }
-            for kind in KINDS {
-                if let Err(e) = check(&pool, &config, kind).await {
-                    tracing::error!("admin alerts: {e:#}");
-                }
-            }
-            if let Err(e) = sqlx::query(
-                "DELETE FROM yomi.alert_events WHERE bucket_at < now() - interval '1 day'",
-            )
-            .execute(&pool)
-            .await
+            // 合計での検知と古い件数の削除は、1つのプロセスだけが行う（同じ急増を二重に知らせない。Q3）
+            if let Err(e) =
+                periodic::exclusively(&pool, Task::Alerts, check_all(&pool, &config)).await
             {
-                tracing::error!("admin alerts: cannot remove old counts: {e:#}");
+                tracing::error!("admin alerts: {e:#}");
             }
         }
     })

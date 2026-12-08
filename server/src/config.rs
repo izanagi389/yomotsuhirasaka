@@ -85,6 +85,24 @@ pub struct Config {
     /// 管理者への通知の急増のしきい値（13-security.md「管理者への通知」、計画の15番）。
     #[serde(default)]
     pub alerts: AlertsConfig,
+    /// ジョブのキュー（01-architecture.md「実行構成」）。
+    #[serde(default)]
+    pub jobs: JobsConfig,
+}
+
+/// ジョブのキュー。
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct JobsConfig {
+    /// 取り出したジョブを、他の取り出し手から隠しておく時間（秒）。取り出したプロセスが止まったら、この時間の後に
+    /// 残りのプロセスがやり直す（INV-HA-03）。ジョブ1つの実行にかかる時間より長くする。
+    pub lock_seconds: u32,
+}
+
+impl Default for JobsConfig {
+    fn default() -> Self {
+        Self { lock_seconds: 300 }
+    }
 }
 
 /// 急増のしきい値。`window_seconds` の間の件数が、しきい値以上になったら知らせる。同じ種類は `cooldown_seconds` に1回まで。

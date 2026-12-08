@@ -10,6 +10,7 @@ use crate::content::hooks;
 use crate::http::AppState;
 use crate::jobs::{self, Outcome};
 use crate::mail;
+use crate::periodic::{self, Task};
 use crate::webhooks;
 
 /// キューが空のときに、次に見るまで待つ時間。
@@ -19,7 +20,8 @@ const WORKERS: usize = 4;
 
 /// ジョブを1つ取り出して実行する。実行したら true。
 pub async fn run_once(state: &AppState) -> Result<bool> {
-    let Some(job) = jobs::claim(&state.pool, &state.keys).await? else {
+    let Some(job) = jobs::claim(&state.pool, &state.keys, state.config.jobs.lock_seconds).await?
+    else {
         return Ok(false);
     };
     let outcome = match (&job.payload, job.kind.as_str()) {
@@ -158,48 +160,53 @@ pub fn spawn_sweeper(state: AppState) -> tokio::task::JoinHandle<()> {
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             ticker.tick().await;
-            if let Err(e) = crate::auth::devices::sweep(
-                &state.pool,
-                state.config.login_history.retention_seconds,
-            )
-            .await
-            {
-                tracing::error!("login history sweeper: {e:#}");
-            }
-            if let Err(e) = crate::auth::passkeys::sweep_challenges(&state.pool).await {
-                tracing::error!("passkey challenge sweeper: {e:#}");
-            }
-            if let Err(e) = crate::notifications::sweep(&state.pool).await {
-                tracing::error!("notification reads sweeper: {e:#}");
-            }
-            // 保存期間を過ぎた質問ログ（INV-LOG-02）
-            if let Err(e) = crate::answer::log::sweep(&state.pool).await {
-                tracing::error!("question log sweeper: {e:#}");
-            }
-            // 区切りの終わった回数の制限の数え
-            if let Err(e) = crate::rate_limit::sweep(&state.pool).await {
-                tracing::error!("rate limit sweeper: {e:#}");
-            }
-            // 寿命の過ぎた回答キャッシュ
-            if let Err(e) = crate::answer::cache::sweep(&state.pool).await {
-                tracing::error!("answer cache sweeper: {e:#}");
-            }
-            // 残す時間を過ぎた支援の結果（候補がなくなった構成案も）
-            if let Err(e) = crate::assist::conflicts::sweep(&state.pool).await {
-                tracing::error!("conflict detection sweeper: {e:#}");
-            }
-            // 保存期間を過ぎた監査ログ（専用のロールの関数だけが消せる。送り終えていない記録は残す）
-            match sqlx::query_scalar::<_, i64>("SELECT yomi.purge_audit_log()")
-                .fetch_one(&state.pool)
-                .await
-            {
-                Ok(n) if n > 0 => tracing::info!(
-                    deleted = n,
-                    "audit log: removed records past the retention period"
-                ),
-                Ok(_) => {}
-                Err(e) => tracing::error!("audit log purge: {e:#}"),
+            // 複数のプロセスで動かしても、1つのプロセスだけが行う（Q3）
+            if let Err(e) = periodic::exclusively(&state.pool, Task::Sweeper, sweep(&state)).await {
+                tracing::error!("sweeper: {e:#}");
             }
         }
     })
+}
+
+/// 保存期間や寿命を過ぎた記録を、1回分削除する。
+async fn sweep(state: &AppState) {
+    if let Err(e) =
+        crate::auth::devices::sweep(&state.pool, state.config.login_history.retention_seconds).await
+    {
+        tracing::error!("login history sweeper: {e:#}");
+    }
+    if let Err(e) = crate::auth::passkeys::sweep_challenges(&state.pool).await {
+        tracing::error!("passkey challenge sweeper: {e:#}");
+    }
+    if let Err(e) = crate::notifications::sweep(&state.pool).await {
+        tracing::error!("notification reads sweeper: {e:#}");
+    }
+    // 保存期間を過ぎた質問ログ（INV-LOG-02）
+    if let Err(e) = crate::answer::log::sweep(&state.pool).await {
+        tracing::error!("question log sweeper: {e:#}");
+    }
+    // 区切りの終わった回数の制限の数え
+    if let Err(e) = crate::rate_limit::sweep(&state.pool).await {
+        tracing::error!("rate limit sweeper: {e:#}");
+    }
+    // 寿命の過ぎた回答キャッシュ
+    if let Err(e) = crate::answer::cache::sweep(&state.pool).await {
+        tracing::error!("answer cache sweeper: {e:#}");
+    }
+    // 残す時間を過ぎた支援の結果（候補がなくなった構成案も）
+    if let Err(e) = crate::assist::conflicts::sweep(&state.pool).await {
+        tracing::error!("conflict detection sweeper: {e:#}");
+    }
+    // 保存期間を過ぎた監査ログ（専用のロールの関数だけが消せる。送り終えていない記録は残す）
+    match sqlx::query_scalar::<_, i64>("SELECT yomi.purge_audit_log()")
+        .fetch_one(&state.pool)
+        .await
+    {
+        Ok(n) if n > 0 => tracing::info!(
+            deleted = n,
+            "audit log: removed records past the retention period"
+        ),
+        Ok(_) => {}
+        Err(e) => tracing::error!("audit log purge: {e:#}"),
+    }
 }

@@ -26,6 +26,7 @@ use crate::config::AuditExportConfig;
 use crate::egress::{Egress, EgressRequest};
 use crate::http::AppState;
 use crate::keys::KeyRing;
+use crate::periodic::{self, Task};
 use crate::webhooks;
 
 /// 1回に送る件数の上限。
@@ -488,8 +489,10 @@ pub fn spawn(state: AppState) -> tokio::task::JoinHandle<()> {
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             ticker.tick().await;
-            if let Err(e) = tick(&state).await {
-                tracing::error!("audit export: {e:#}");
+            // 複数のプロセスで動かしても、1つのプロセスだけが書き出す（同じ記録を二重に送らない。Q3）
+            match periodic::exclusively(&state.pool, Task::AuditExport, tick(&state)).await {
+                Ok(Some(Ok(())) | None) => {}
+                Ok(Some(Err(e))) | Err(e) => tracing::error!("audit export: {e:#}"),
             }
         }
     })

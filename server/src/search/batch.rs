@@ -20,6 +20,7 @@ use super::{related, switch};
 use crate::config::Config;
 use crate::jobs::{self, Outcome};
 use crate::keys::KeyRing;
+use crate::periodic::{self, Task};
 use crate::{webhooks, workspace_db};
 
 pub const JOB_KIND: &str = "related_batch";
@@ -83,8 +84,18 @@ pub fn spawn_scheduler(state: crate::http::AppState) -> tokio::task::JoinHandle<
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             ticker.tick().await;
-            if let Err(e) = schedule_due(&state.pool, &state.keys, hour_utc).await {
-                tracing::error!("related entries batch scheduler: {e:#}");
+            // 複数のプロセスで動かしても、1つのプロセスだけが積む（Q3）
+            let scheduled = periodic::exclusively(
+                &state.pool,
+                Task::RelatedBatchScheduler,
+                schedule_due(&state.pool, &state.keys, hour_utc),
+            )
+            .await;
+            match scheduled {
+                Ok(Some(Ok(_)) | None) => {}
+                Ok(Some(Err(e))) | Err(e) => {
+                    tracing::error!("related entries batch scheduler: {e:#}");
+                }
             }
         }
     })

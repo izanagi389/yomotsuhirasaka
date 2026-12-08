@@ -9,6 +9,9 @@ use common::server::*;
 use common::with_scratch;
 use yomi_server::jobs;
 
+/// ジョブを隠しておく時間（`jobs.lock_seconds` の既定）。
+const LOCK_SECONDS: u32 = 300;
+
 async fn pending(server: &Server) -> Vec<(i32, f64)> {
     sqlx::query_as(
         "SELECT attempts, EXTRACT(EPOCH FROM run_at - now())::float8 FROM yomi.jobs WHERE dedupe_key = 'k' ORDER BY created_at",
@@ -35,7 +38,7 @@ async fn debounced_jobs_are_merged_until_claimed() {
 
         // 取り出された後に積むと、次の1回として別に積まれる
         enqueue(0.0).await.unwrap();
-        let claimed = jobs::claim(&server.pool, keys)
+        let claimed = jobs::claim(&server.pool, keys, LOCK_SECONDS)
             .await
             .unwrap()
             .expect("a job");
@@ -79,7 +82,7 @@ async fn one_workspace_cannot_take_every_worker() {
             .await
             .unwrap();
         let mut claimed = Vec::new();
-        while let Some(job) = jobs::claim(&server.pool, keys).await.unwrap() {
+        while let Some(job) = jobs::claim(&server.pool, keys, LOCK_SECONDS).await.unwrap() {
             claimed.push(job);
         }
         let of = |ws: Option<uuid::Uuid>| claimed.iter().filter(|j| j.workspace_id == ws).count();
@@ -92,12 +95,17 @@ async fn one_workspace_cannot_take_every_worker() {
         jobs::finish(&server.pool, done, jobs::Outcome::Done)
             .await
             .unwrap();
-        let next = jobs::claim(&server.pool, keys)
+        let next = jobs::claim(&server.pool, keys, LOCK_SECONDS)
             .await
             .unwrap()
             .expect("a job");
         assert_eq!(next.workspace_id, Some(busy));
-        assert!(jobs::claim(&server.pool, keys).await.unwrap().is_none());
+        assert!(
+            jobs::claim(&server.pool, keys, LOCK_SECONDS)
+                .await
+                .unwrap()
+                .is_none()
+        );
     })
     .await;
 }
@@ -125,7 +133,10 @@ async fn concurrent_claims_keep_the_limit() {
         for _ in 0..8 {
             let (pool, state) = (server.pool.clone(), server.state.clone());
             tasks.push(tokio::spawn(async move {
-                jobs::claim(&pool, &state.keys).await.unwrap().is_some()
+                jobs::claim(&pool, &state.keys, LOCK_SECONDS)
+                    .await
+                    .unwrap()
+                    .is_some()
             }));
         }
         let mut got = 0;

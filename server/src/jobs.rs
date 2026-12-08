@@ -12,8 +12,6 @@ use uuid::Uuid;
 
 use crate::keys::KeyRing;
 
-/// 取り出したジョブを、他の取り出し手から隠しておく時間（秒）。この間に終わらなければ、やり直しの対象になる。
-const LOCK_SECONDS: f64 = 300.0;
 const BASE_BACKOFF_SECONDS: f64 = 30.0;
 const MAX_BACKOFF_SECONDS: f64 = 3600.0;
 /// ワークスペースごとに1つずつ実行するジョブの種類（フック。時間がかかりうるため）。
@@ -131,7 +129,9 @@ type ClaimRow = (Uuid, Option<Uuid>, String, Option<Vec<u8>>, i32, i32);
 /// 同時に実行している数が [`MAX_RUNNING_PER_WORKSPACE`] に達したワークスペースのジョブは後に回す。
 /// フックのジョブ（[`ONE_AT_A_TIME_PER_WORKSPACE`]）は、同じワークスペースで実行中のものがあれば後に回す（Q120）。
 /// 実行中の数を数えてから取り出すまでを、取り出し手の間で1つずつ行う（同時に数えると上限を超える）。
-pub async fn claim(pool: &PgPool, keys: &KeyRing) -> Result<Option<Claimed>> {
+/// 取り出したジョブは `lock_seconds` の間、他の取り出し手から隠す（`jobs.lock_seconds`）。この間に終わらなければ、
+/// 取り出したプロセスが止まったものとして、やり直しの対象になる（INV-HA-03）。
+pub async fn claim(pool: &PgPool, keys: &KeyRing, lock_seconds: u32) -> Result<Option<Claimed>> {
     let mut tx = pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('yomi:jobs:claim', 0))")
         .execute(&mut *tx)
@@ -158,7 +158,7 @@ pub async fn claim(pool: &PgPool, keys: &KeyRing) -> Result<Option<Claimed>> {
          )
          RETURNING id, workspace_id, kind, payload_enc, attempts, max_attempts",
     )
-    .bind(LOCK_SECONDS)
+    .bind(f64::from(lock_seconds))
     .bind(ONE_AT_A_TIME_PER_WORKSPACE)
     .bind(MAX_RUNNING_PER_WORKSPACE)
     .fetch_optional(&mut *tx)

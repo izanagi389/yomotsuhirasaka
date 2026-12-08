@@ -50,6 +50,7 @@ pub fn config(app: &DatabaseConfig, migration: &DatabaseConfig) -> Config {
         audit_export: config::AuditExportConfig::default(),
         audit: config::AuditConfig::default(),
         alerts: config::AlertsConfig::default(),
+        jobs: config::JobsConfig::default(),
         search: config::SearchConfig::default(),
     }
 }
