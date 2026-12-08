@@ -117,7 +117,12 @@ pub async fn serve(
     };
     let opened = match opened {
         Ok(o) => o,
-        Err(refused) => return refused.into_response(),
+        Err(refused) => {
+            if refused == Refused::Busy {
+                crate::metrics::transform_refused();
+            }
+            return refused.into_response();
+        }
     };
     let served_format = variant.map_or(format, |(v, _)| v.format);
     let mut res = serve::file_body(

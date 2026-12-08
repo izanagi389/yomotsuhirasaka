@@ -9,6 +9,33 @@
 | ディスクの空き | メディアの保存先と PostgreSQL のボリューム |
 | バックアップが成功しているか | [バックアップと復旧](backup.md) |
 | 管理者への通知 | 「サーバーの管理」→「通知」と、下の書き出し |
+| リクエスト・ジョブ・予算などの数 | メトリクス（下の「メトリクス」） |
+
+## メトリクス
+
+設定ファイルの `[metrics]` の `listen` に管理用のポートを書くと、そこから Prometheus の形式で `GET /metrics` を返します。配信 API と管理 API のポート（`listen`）からは返しません。
+
+```toml
+[metrics]
+listen = "127.0.0.1:9464"
+```
+
+- 認証はありません。外に開けず、Prometheus からだけ届くようにしてください。公式の Docker Compose はこのポートを開けません。
+- 記事の本文、質問文、秘密の値、メールアドレス、URL のパスは含めません。
+
+| 名前 | 内容 |
+|---|---|
+| `yomi_http_requests_total` | リクエストの数（`api`: `delivery`・`answer`・`admin`・`media`・`other`、`status`: `2xx` など） |
+| `yomi_http_request_duration_seconds` | 応答のヘッダーを返すまでの時間（`api`） |
+| `yomi_rate_limited_requests_total` | 回数制限で断った数（`api`） |
+| `yomi_egress_failures_total` | 外部への送信の失敗（`reason`: `timeout`・`connect_failed` など） |
+| `yomi_image_transform_refusals_total` | 混んでいて断った画像の変換の数 |
+| `yomi_jobs_pending` | 終わっていないジョブの数（`kind`、`workspace_id`） |
+| `yomi_jobs_failed` | やり直しをあきらめたジョブの数（`kind`） |
+| `yomi_budget_used_tokens` | 今月（UTC）使ったトークンの数（`workspace_id`、`kind`、`direction`） |
+| `yomi_db_pool_connections` | このプロセスの DB の接続の数（`state`: `idle`・`in_use`） |
+
+複数のプロセスで動かすときは、プロセスごとに集めます。`_total` で終わるものと `yomi_db_pool_connections` はプロセスごとの値なので合計し、`yomi_jobs_*` と `yomi_budget_used_tokens` はインスタンス全体の値なので、どれか1つを使います。
 
 ## 管理者への通知
 

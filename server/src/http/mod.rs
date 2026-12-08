@@ -883,6 +883,8 @@ pub fn router(state: AppState) -> Router {
         ))
         .layer(axum::middleware::from_fn(reject_credentials_in_url))
         .layer(axum::middleware::map_response(security_headers))
+        // 断ったリクエストも数えるよう、いちばん外側で数える
+        .layer(axum::middleware::from_fn(crate::metrics::track_requests))
 }
 
 #[cfg(test)]

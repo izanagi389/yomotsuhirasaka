@@ -51,6 +51,7 @@ pub fn config(app: &DatabaseConfig, migration: &DatabaseConfig) -> Config {
         audit: config::AuditConfig::default(),
         alerts: config::AlertsConfig::default(),
         jobs: config::JobsConfig::default(),
+        metrics: config::MetricsConfig::default(),
         search: config::SearchConfig::default(),
     }
 }
