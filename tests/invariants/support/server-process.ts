@@ -65,9 +65,16 @@ function splitPassword(url: string, fallback: string): { url: string; password: 
 const tomlString = (s: string): string => JSON.stringify(s); // TOMLの基本文字列は、JSONの文字列と同じエスケープで書ける
 
 /** まだサーバーが対応していない設定。指定されたら、黙って無視せずに失敗させる。 */
-function unsupported(_config: ServerConfig): string[] {
-  return [];
+function unsupported(config: ServerConfig): string[] {
+  const missing: string[] = [];
+  // 複数のプロセスでの実行とメトリクス（M5 手順5）。サーバーが対応したら、ここから外す
+  if (config.jobLockSeconds !== undefined) missing.push("jobLockSeconds");
+  if (config.metrics) missing.push("metrics");
+  return missing;
 }
+
+/** メトリクスを返すパス（管理用のポート）。 */
+export const METRICS_PATH = "/metrics";
 
 /**
  * メディアの保存先を S3互換のサーバーにする設定（環境変数 YOMI_TEST_MEDIA_S3_* があるときだけ。CI は、メディアの約束のテストをこれでも流す）。
@@ -99,7 +106,7 @@ function mediaS3FromEnv(unavailable: boolean): { lines: string[]; hostPort: stri
 }
 
 /** mediaRoot はメディアの保存先（省けばテストが調べるファイルシステムの範囲の中）。 */
-export function renderConfig(config: ServerConfig, listen: string, mediaRoot?: string): string {
+export function renderConfig(config: ServerConfig, listen: string, mediaRoot?: string, metricsListen?: string): string {
   const missing = unsupported(config);
   if (missing.length > 0) throw new Error(`ドライバーが未実装です: サーバーの設定 ${missing.join(", ")}（tests/invariants/support/server-process.ts）`);
   const db = splitPassword(config.databaseUrl, config.secrets["database.password"] ?? "");
@@ -239,6 +246,10 @@ export function renderConfig(config: ServerConfig, listen: string, mediaRoot?: s
     writeFileSync(secretFile, hook.secret, { mode: 0o600 });
     lines.push("", "[[audit_export.webhooks]]", `url = ${tomlString(hook.url)}`, `secret_file = ${tomlString(secretFile)}`);
   }
+  // ジョブの取り出し（server/src/config.rs の JobsConfig）
+  if (config.jobLockSeconds !== undefined) lines.push("", "[jobs]", `lock_seconds = ${config.jobLockSeconds}`);
+  // メトリクス（server/src/config.rs の MetricsConfig）。管理用のポートは、公開するポートとは別に選ぶ
+  if (metricsListen !== undefined) lines.push("", "[metrics]", `listen = ${tomlString(metricsListen)}`);
   // 管理画面: ビルドした SPA（admin/.output/public。scripts/test-env/setup.sh が YOMI_TEST_ADMIN_DIST に書く）
   const adminDist = process.env["YOMI_TEST_ADMIN_DIST"];
   if (adminDist) lines.push("", "[admin]", `dist_dir = ${tomlString(adminDist)}`);
@@ -277,7 +288,8 @@ export async function startServerProcess(config: ServerConfig, connect: (baseUrl
   // 保存先に届かないサーバー: 自分だけの保存先で起動し、起動した後でその場所をただのファイルに置き換える
   // （起動時には保存先を用意するため）。ほかのサーバーの保存先には触れない
   const unavailableMediaRoot = config.mediaStorageUnavailable ? join(dir, "media") : undefined;
-  writeFileSync(configPath, renderConfig(config, listen, unavailableMediaRoot), { mode: 0o600 });
+  const metricsListen = config.metrics ? `127.0.0.1:${await freePort()}` : undefined;
+  writeFileSync(configPath, renderConfig(config, listen, unavailableMediaRoot, metricsListen), { mode: 0o600 });
 
   const child = spawn(bin, ["serve", "--config", configPath], { stdio: ["ignore", "pipe", "pipe"] });
   let output = "";
@@ -340,12 +352,20 @@ export async function startServerProcess(config: ServerConfig, connect: (baseUrl
       client ??= connect(baseUrl);
       return client;
     },
+    metricsUrl: outcome === "ready" && metricsListen !== undefined ? `http://${metricsListen}${METRICS_PATH}` : null,
     async stop() {
       if (!exited) {
         child.kill("SIGTERM");
         const timer = setTimeout(() => child.kill("SIGKILL"), 10_000);
         await exitPromise;
         clearTimeout(timer);
+      }
+      rmSync(dir, { recursive: true, force: true });
+    },
+    async kill() {
+      if (!exited) {
+        child.kill("SIGKILL");
+        await exitPromise;
       }
       rmSync(dir, { recursive: true, force: true });
     },

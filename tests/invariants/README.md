@@ -43,6 +43,8 @@
 | `field-filters.test.ts` | 配信APIの一覧の絞り込みと並べ替え（FLD-03, 04） |
 | `acyclic.test.ts` | 循環しない参照（SCH-11） |
 | `sdl.test.ts` | 配信APIの SDL の書き出し（SCH-10。開発モードの新しいインスタンスで、`fixtures/sdl-all-fields` と同梱の見本を使う） |
+| `ha.test.ts` | 複数のプロセスでの実行（HA-01〜03。同じDBにつないだプロセスを2つ起動する。02・03 は新しいインスタンスで） |
+| `metrics.test.ts` | メトリクス（MET-01。擬似LLMにつないだ専用のインスタンス） |
 | `meta.test.ts` | 約束の一覧・テスト・`pending.txt` の整合。CMSなしで動く |
 
 | 部品（`support/`） | 役割 |

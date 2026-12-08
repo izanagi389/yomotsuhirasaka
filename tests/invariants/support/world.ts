@@ -2,7 +2,7 @@
 // テストのファイルごとに新しく作るので、他のファイルの結果に左右されない。
 
 import { randomUUID } from "node:crypto";
-import { asBearer, driver, type YomiClient, type Credentials, type IssuedSecret, type Member, type OperationTarget, type RegisteredQuery, type ServerConfig, type Session } from "./driver.js";
+import { asBearer, driver, type YomiClient, type Credentials, type IssuedSecret, type Member, type OperationTarget, type RegisteredQuery, type ServerConfig, type Session, type StartedServer } from "./driver.js";
 import { SEARCHABLE_TEMPLATE, type TemplateSpec } from "./template.js";
 import { simpleBody } from "./body.js";
 import { env } from "./env.js";
@@ -52,7 +52,8 @@ export interface World {
   b: WorkspaceFixture;
 }
 
-async function makeWorkspace(yomi: YomiClient, serverAdmin: Credentials, serverAdminSession: Session, label: string): Promise<WorkspaceFixture> {
+/** 舞台の A・B と同じ作りのワークスペースを、指定したCMSに作る（別に起動したサーバーやインスタンスで使う）。 */
+export async function makeWorkspace(yomi: YomiClient, serverAdmin: Credentials, serverAdminSession: Session, label: string): Promise<WorkspaceFixture> {
   await yomi.reauthenticate(serverAdminSession, serverAdmin);
   const name = `inv-${label}-${randomUUID().slice(0, 8)}`;
   const { id } = await yomi.createWorkspace(serverAdminSession, name);
@@ -225,6 +226,8 @@ export interface AnswerWorld {
   config: ServerConfig;
   /** このインスタンスのサーバー管理者（ワークスペースの上限を変えるときに使う）。 */
   serverAdmin: Member;
+  /** このインスタンスのサーバーのプロセス。 */
+  server: StartedServer;
   stop(): Promise<void>;
 }
 
@@ -237,7 +240,7 @@ const LARGE_BUDGET = 10_000_000;
  * 各テストは、使い終わったら擬似LLMの障害と回答の組み立て方を元に戻す。
  */
 export async function createAnswerWorld(
-  options: Pick<ServerConfig, "answerRateLimits" | "loginHistoryRetention"> & {
+  options: Pick<ServerConfig, "answerRateLimits" | "loginHistoryRetention" | "metrics"> & {
     llm?: Partial<NonNullable<ServerConfig["llm"]>>;
     /** デプロイするテンプレート（既定は SEARCHABLE_TEMPLATE。検索の対象のフィールドを持つこと）。 */
     template?: TemplateSpec;
@@ -266,6 +269,7 @@ export async function createAnswerWorld(
     llmKey,
     config,
     serverAdmin: instance.serverAdmin,
+    server: started,
     async workspace(label, options = {}) {
       await yomi.reauthenticate(sa, instance.serverAdmin);
       const { id } = await yomi.createWorkspace(sa, `inv-${label}-${randomUUID().slice(0, 8)}`, { template: template.name });

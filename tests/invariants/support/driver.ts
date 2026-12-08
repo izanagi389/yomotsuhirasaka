@@ -11,10 +11,10 @@
 // - 生の応答を返す関数（名前が Raw で終わるもの、adminOperations）は、応答をそのまま返し、加工しない。
 // - 読み取り用の関数（parse...、read...）は、応答の書式を読むだけにし、値を補ったり捨てたりしない。
 
-import type { HttpResponse } from "./http.js";
+import { toHttpResponse, type HttpResponse } from "./http.js";
 import type { TiptapDoc, TiptapNode } from "./body.js";
 import type { TemplateSpec } from "./template.js";
-import { SECRET_SETTING_NAMES, rotateEncryptionKeyWithCli, runServerCli, startServerProcess, validServerConfigFromEnv } from "./server-process.js";
+import { METRICS_PATH, SECRET_SETTING_NAMES, rotateEncryptionKeyWithCli, runServerCli, startServerProcess, validServerConfigFromEnv } from "./server-process.js";
 import { connectAdmin } from "./admin-client.js";
 import { listMail } from "./smtp-sink.js";
 import { ident, withClient } from "./db.js";
@@ -1121,6 +1121,13 @@ export interface ServerConfig {
    * 保存先が S3互換のとき（YOMI_TEST_MEDIA_S3_*）は、接続先を届かない宛先にする。DB はほかのサーバーと同じものを使う。
    */
   mediaStorageUnavailable?: boolean;
+  /**
+   * 取り出したジョブを、ほかのプロセスから隠しておく時間（秒。01-architecture.md「実行構成」）。undefined ならサーバーの既定。
+   * 止まったプロセスが実行していたジョブは、この時間の後に、ほかのプロセスが実行する。
+   */
+  jobLockSeconds?: number;
+  /** true なら、メトリクスを管理用のポートから出す（ポートはドライバーが選ぶ。StartedServer.metricsUrl）。 */
+  metrics?: boolean;
 }
 
 export interface StartedServer {
@@ -1131,7 +1138,11 @@ export interface StartedServer {
   readonly output: string;
   /** outcome が "ready" のときの接続先。 */
   client: YomiClient | null;
+  /** 設定で metrics を有効にして受け付けを始めたとき、メトリクスを読むURL（管理用のポート）。それ以外は null。 */
+  metricsUrl: string | null;
   stop(): Promise<void>;
+  /** 後始末の機会を与えずに、プロセスを強制的に終わらせる（障害で止まったプロセスの代わり）。 */
+  kill(): Promise<void>;
 }
 
 export interface CliResult {
@@ -1261,6 +1272,31 @@ export const driver = {
   /** 設定を書き出してサーバーを起動し、受け付けを始めるか終了するまで待つ。 */
   startServer(config: ServerConfig): Promise<StartedServer> {
     return startServerProcess(config, (baseUrl) => driver.connect(baseUrl));
+  },
+
+  /** メトリクス（Prometheus のテキストの形式）。 */
+  metrics: {
+    /** 管理用のポートからメトリクスを読む。 */
+    async scrape(server: StartedServer): Promise<HttpResponse> {
+      if (server.metricsUrl === null) throw new Error("メトリクスを有効にして起動したサーバーではない（ServerConfig.metrics）");
+      return toHttpResponse(await fetch(server.metricsUrl));
+    },
+    /**
+     * 公開するポート（配信APIと管理API）で、メトリクスを返しうるURLの一覧。管理用のポートと同じパスと、
+     * Prometheus でよく使われるパス。
+     */
+    publicCandidates(baseUrl: string): string[] {
+      const paths = [METRICS_PATH, "/metrics", "/api/metrics", "/api/admin/metrics", "/admin/metrics", "/-/metrics", "/stats/prometheus"];
+      return [...new Set(paths)].map((p) => new URL(p, baseUrl).toString());
+    },
+    /** テキストの形式の中の、サンプルの行のメトリクスの名前（重複なし）。コメントの行は除く。 */
+    sampleNames(text: string): string[] {
+      const names = text
+        .split("\n")
+        .map((line) => /^([a-zA-Z_:][a-zA-Z0-9_:]*)(\{[^}]*\})?\s+\S+/.exec(line)?.[1])
+        .filter((n): n is string => n !== undefined);
+      return [...new Set(names)];
+    },
   },
 
   /** 新しいDBで初期化（`yomi-server init`）し、サーバー管理者を作る。 */
