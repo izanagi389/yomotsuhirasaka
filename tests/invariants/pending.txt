@@ -19,7 +19,6 @@
 # 3. 本文のHTML、SDL
 # 4. 画像の変換
 # 5. 複数のプロセス、メトリクス
-inv_ha_01
 inv_ha_02
 inv_ha_03
 inv_met_01

@@ -51,7 +51,6 @@ use axum::response::Response;
 use axum::routing::{delete, get, patch, post, put};
 use sqlx::PgPool;
 
-use crate::auth::throttle::IpLimiter;
 use crate::config::Config;
 use crate::db::Ident;
 use crate::keys::KeyRing;
@@ -145,11 +144,8 @@ pub struct Inner {
     pub public_origin: String,
     /// 認証アプリに表示する発行者の名前（公開URLのホスト名）。
     pub issuer: String,
-    pub login_limiter: IpLimiter,
-    /// 無効な配信APIのキーを送る接続元の制限。
-    pub invalid_key_limiter: IpLimiter,
-    /// メディアの配信の、接続元ごとの回数（0 なら数えない）。
-    pub media_limiter: Option<Arc<IpLimiter>>,
+    /// 回数の制限（配信API・回答・管理API・接続元ごと。正本はDB）。
+    pub rate_limiter: crate::rate_limit::RateLimiter,
     /// 配信のクエリの実行枠。
     pub query_slots: QuerySlots,
     /// 暗号化の鍵（TOTPの秘密などの保存に使う）。
@@ -160,8 +156,6 @@ pub struct Inner {
     pub graphql: crate::delivery::schema::Cache,
     /// サイト内検索の検索語の埋め込みのキャッシュ（10分。`search::query`）。
     pub search_cache: crate::search::query::Cache,
-    /// 配信APIの回数制限。
-    pub delivery_limiter: crate::delivery::limiter::Limiter,
     /// パスキーの照合の設定（公開URLから作る。作れなければ起動時の検査で止める）。
     pub passkeys: Option<webauthn_rs::prelude::Webauthn>,
     /// 外部へのHTTPの送信の共通の仕組み（作れなければ起動時の検査で止める。作れないまま動いた場合は送らない）。
@@ -198,6 +192,29 @@ const HOOK_SLOTS: usize = 4;
 const HOOK_SLOT_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 impl AppState {
+    /// 1回を数える。上限を超えていれば、次に試せるまでの秒数を返す（呼ぶ側が、何の上限かに合わせて 429 にする）。
+    /// 数えられないときは 503（`ApiError::rate_limit_unavailable`）。
+    pub async fn count_request(
+        &self,
+        subject: crate::rate_limit::Subject,
+        limit: u32,
+    ) -> Result<Result<(), u64>, error::ApiError> {
+        self.rate_limiter
+            .check(subject, limit)
+            .await
+            .map_err(|e| error::ApiError::rate_limit_unavailable(&e))
+    }
+
+    /// 接続元ごとの、ログインなど本人確認の試行の回数を数える（Q105）。
+    pub async fn limit_login_attempts(&self, ip: std::net::IpAddr) -> Result<(), error::ApiError> {
+        self.count_request(
+            crate::rate_limit::Subject::LoginIp(ip),
+            self.config.limits.login_attempts_per_ip_per_minute,
+        )
+        .await?
+        .map_err(error::ApiError::rate_limited)
+    }
+
     /// フックを動かす処理の枠を取る（トランザクションを始める前に呼ぶ）。空かなければ `server_busy` にする。
     pub async fn hook_slot(&self) -> Result<tokio::sync::SemaphorePermit<'_>, error::ApiError> {
         match tokio::time::timeout(HOOK_SLOT_WAIT, self.hook_slots.acquire()).await {
@@ -225,17 +242,10 @@ impl AppState {
             .split_once("://")
             .map_or(public_origin.as_str(), |(_, host)| host)
             .to_owned();
-        let login_limiter = IpLimiter::per_minute(config.limits.login_attempts_per_ip_per_minute);
         let media_serves = Arc::new(tokio::sync::Semaphore::new(
             config.media.max_concurrent_serves as usize,
         ));
-        let invalid_key_limiter =
-            IpLimiter::per_minute(config.limits.invalid_api_keys_per_ip_per_minute);
-        let media_limiter = (config.media.requests_per_ip_per_minute > 0).then(|| {
-            Arc::new(IpLimiter::per_minute(
-                config.media.requests_per_ip_per_minute,
-            ))
-        });
+        let rate_limiter = crate::rate_limit::RateLimiter::new(pool.clone());
         let query_slots = QuerySlots::new(config.delivery.max_concurrent_queries);
         // 起動時の設定の検査で、読み込めることは確かめてある。ここで失敗したら国を調べずに続ける
         let geoip = config
@@ -279,16 +289,13 @@ impl AppState {
             config,
             public_origin,
             issuer,
-            login_limiter,
-            invalid_key_limiter,
-            media_limiter,
+            rate_limiter,
             query_slots,
             keys,
             geoip,
             passkeys,
             graphql: crate::delivery::schema::Cache::default(),
             search_cache: crate::search::query::Cache::default(),
-            delivery_limiter: crate::delivery::limiter::Limiter::default(),
         }))
     }
 }

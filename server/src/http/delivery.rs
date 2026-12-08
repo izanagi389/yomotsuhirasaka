@@ -51,10 +51,10 @@ use crate::content::applied_schema;
 use crate::content::previews;
 use crate::content::publishing::Scripts;
 use crate::delivery::data;
-use crate::delivery::limiter::{AnswerLimited, Subject};
 use crate::delivery::names::{ANSWER_FIELD, ANSWER_STREAM_FIELD, SEARCH_FIELD};
 use crate::delivery::queries;
 use crate::delivery::schema::{QueryLimits, RequestData};
+use crate::rate_limit::{AnswerLimited, Subject};
 use crate::script::Host;
 use crate::workspace_db::{self, WorkspaceDb};
 
@@ -133,14 +133,25 @@ async fn authenticate(
 ) -> Result<(Uuid, Grant), ApiError> {
     let ws = Uuid::parse_str(ws).map_err(|_| ApiError::not_found())?;
     // 無効なキーを送り続ける接続元は、DBに問い合わせる前に断る
-    if state.invalid_key_limiter.exceeded(ip) {
-        return Err(ApiError::rate_limited(60));
+    if let Some(retry_after) = state.rate_limiter.exceeded(Subject::InvalidKeyIp(ip)) {
+        return Err(ApiError::rate_limited(retry_after));
     }
     let grant = match api_keys::authenticate_any(&state.pool, bearer(headers), ws, scopes).await? {
         Ok(grant) => grant,
         Err(d) => {
             if matches!(d, Denied::Invalid) {
-                let _ = state.invalid_key_limiter.check(ip);
+                // 断る理由は無効なキーのまま（上限に達したかは、次のリクエストから効かせる）。
+                // 数えられなくても、このリクエストはどのみち断るので 401 のままにする
+                if let Err(e) = state
+                    .rate_limiter
+                    .check(
+                        Subject::InvalidKeyIp(ip),
+                        state.config.limits.invalid_api_keys_per_ip_per_minute,
+                    )
+                    .await
+                {
+                    tracing::error!("rate limit unavailable: {e:#}");
+                }
             }
             return Err(denied(d));
         }
@@ -153,8 +164,10 @@ async fn authenticate(
         c.build_key_requests_per_minute
     };
     state
-        .delivery_limiter
+        .rate_limiter
         .check_request(ws, grant.key_id, key_limit, c.workspace_requests_per_minute)
+        .await
+        .map_err(|e| ApiError::rate_limit_unavailable(&e))?
         .map_err(ApiError::rate_limited)?;
     Ok((ws, grant))
 }
@@ -259,11 +272,11 @@ pub async fn register(
     let limits = &state.config.limits;
     if !known {
         state
-            .delivery_limiter
-            .check(
+            .count_request(
                 Subject::QueryRegistration(ws),
                 limits.query_registrations_per_workspace_per_minute,
             )
+            .await?
             .map_err(|retry| {
                 ApiError::too_many(
                     "query_registration_rate_limited",
@@ -460,7 +473,7 @@ async fn execute(
     }
     // 回答の回数制限（13-security.md「チャットボットへの悪用」、INV-QA-14）。質問の検査・検索・LLMより前に数える
     if answering {
-        answer_limits(state, ws, grant.key_id, &shape, &variables)?;
+        answer_limits(state, ws, grant.key_id, &shape, &variables).await?;
     }
     let schema = schema_for(state, ws).await?;
     if shape.subscription {
@@ -558,7 +571,7 @@ async fn execute(
 const MAX_VISITOR_ID_CHARS: usize = 128;
 
 /// 回答の回数を数える（APIキーごとの回答の回数と、訪問者の識別子ごとの回数）。空の識別子は、渡されていないものとする。
-fn answer_limits(
+async fn answer_limits(
     state: &AppState,
     ws: Uuid,
     key: Uuid,
@@ -583,8 +596,10 @@ fn answer_limits(
         return Err(invalid());
     }
     state
-        .delivery_limiter
+        .rate_limiter
         .check_answer(ws, key, visitor.as_deref(), &state.config.answer)
+        .await
+        .map_err(|e| ApiError::rate_limit_unavailable(&e))?
         .map_err(|limited| match limited {
             AnswerLimited::Key(retry) => ApiError::too_many(
                 "answer_rate_limited",

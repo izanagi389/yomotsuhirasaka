@@ -176,6 +176,10 @@ pub fn spawn_sweeper(state: AppState) -> tokio::task::JoinHandle<()> {
             if let Err(e) = crate::answer::log::sweep(&state.pool).await {
                 tracing::error!("question log sweeper: {e:#}");
             }
+            // 区切りの終わった回数の制限の数え
+            if let Err(e) = crate::rate_limit::sweep(&state.pool).await {
+                tracing::error!("rate limit sweeper: {e:#}");
+            }
             // 寿命の過ぎた回答キャッシュ
             if let Err(e) = crate::answer::cache::sweep(&state.pool).await {
                 tracing::error!("answer cache sweeper: {e:#}");

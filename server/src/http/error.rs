@@ -103,6 +103,17 @@ impl ApiError {
         }
     }
 
+    /// 回数を数えられない（DBに届かないなど）ときは、数えずに通さずに断る（13-security.md「複数のプロセス」、Q11）。
+    pub fn rate_limit_unavailable(e: &anyhow::Error) -> Self {
+        // エラーの連鎖には、数えるもののハッシュや入力の値は含まれない（sqlx は束縛した値を表示しない）
+        tracing::error!("rate limit unavailable: {e:#}");
+        Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "rate_limit_unavailable",
+            "The service is temporarily unavailable. Try again later.",
+        )
+    }
+
     pub fn internal() -> Self {
         Self::new(
             StatusCode::INTERNAL_SERVER_ERROR,
