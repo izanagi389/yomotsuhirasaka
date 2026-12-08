@@ -11,11 +11,14 @@ use std::time::Duration;
 use sqlx::postgres::{PgConnectOptions, PgConnection};
 use sqlx::{ConnectOptions as _, Connection as _};
 
-use crate::config::{AlertsConfig, Config, DatabaseConfig};
+use crate::config::{AlertsConfig, Config, DatabaseConfig, JobsConfig};
 use crate::keys::KeyRing;
 
 pub const MIN_POSTGRES_VERSION_NUM: i32 = 160_000;
 pub const MIN_SECRET_LENGTH: usize = 16;
+/// ジョブを隠しておく時間の範囲（秒。Q8）。
+const MIN_JOB_LOCK_SECONDS: u32 = 10;
+const MAX_JOB_LOCK_SECONDS: u32 = 3600;
 
 /// よく知られた初期値・弱い値（小文字で比べる）。
 const KNOWN_WEAK_SECRETS: &[&str] = &[
@@ -282,6 +285,10 @@ pub fn check_config(config: &Config) -> Report {
             &config.egress.internal_destination_exceptions,
         ));
     }
+    report.problems.extend(check_jobs(
+        &config.jobs,
+        config.egress.request_timeout_seconds,
+    ));
     if config.search.related_batch_hour_utc > 23 {
         report.problems.push(Problem::fatal(
             "`search.related_batch_hour_utc` must be between 0 and 23",
@@ -808,6 +815,25 @@ fn describe_db_error(e: &sqlx::Error) -> String {
     }
 }
 
+/// ジョブを隠しておく時間の検査。短すぎると、送っている途中のジョブを他のプロセスがやり直す。
+fn check_jobs(jobs: &JobsConfig, egress_timeout_seconds: u32) -> Option<Problem> {
+    let lock = jobs.lock_seconds;
+    if !(MIN_JOB_LOCK_SECONDS..=MAX_JOB_LOCK_SECONDS).contains(&lock) {
+        return Some(Problem::fatal(format!(
+            "`jobs.lock_seconds` must be between {MIN_JOB_LOCK_SECONDS} and {MAX_JOB_LOCK_SECONDS}"
+        )));
+    }
+    if lock <= egress_timeout_seconds {
+        // 止めはしない（Q8）。外部への送信が時間いっぱいかかると、同じジョブを2つのプロセスが実行しうる
+        tracing::warn!(
+            "`jobs.lock_seconds` ({lock}) is not longer than `egress.request_timeout_seconds` ({}); \
+             a slow job may be run again by another process",
+            egress_timeout_seconds
+        );
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -822,6 +848,19 @@ mod tests {
         // 問題の文に値が含まれない
         let p = check_secret("database.password", "abc123").unwrap();
         assert!(!p.message.contains("abc123"));
+    }
+
+    #[test]
+    fn job_lock_seconds_must_be_in_range() {
+        let lock = |lock_seconds| check_jobs(&JobsConfig { lock_seconds }, 30);
+        assert!(lock(300).is_none());
+        // 範囲の端は受け付ける。外部への送信の上限より短くても、警告だけで止めない（Q8）
+        assert!(lock(10).is_none());
+        assert!(lock(3600).is_none());
+        for out in [0, 9, 3601] {
+            let p = lock(out).expect("out of range");
+            assert!(p.fatal && p.message.contains("jobs.lock_seconds"), "{p:?}");
+        }
     }
 
     #[test]

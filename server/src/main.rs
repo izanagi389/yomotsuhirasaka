@@ -427,6 +427,7 @@ fn init(config_path: &Path, key_path: &Path, options: InitOptions) -> Result<()>
         audit_export: config::AuditExportConfig::default(),
         audit: config::AuditConfig::default(),
         alerts: config::AlertsConfig::default(),
+        jobs: config::JobsConfig::default(),
         search: config::SearchConfig::default(),
     };
     let report = startup::check_config(&Config {

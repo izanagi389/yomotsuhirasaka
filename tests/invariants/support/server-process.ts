@@ -71,7 +71,6 @@ const tomlString = (s: string): string => JSON.stringify(s); // TOMLの基本文
 function unsupported(config: ServerConfig): string[] {
   const missing: string[] = [];
   // 複数のプロセスでの実行とメトリクス（M5 手順5）。サーバーが対応したら、ここから外す
-  if (config.jobLockSeconds !== undefined) missing.push("jobLockSeconds");
   if (config.metrics) missing.push("metrics");
   return missing;
 }
