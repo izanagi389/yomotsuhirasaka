@@ -13,4 +13,6 @@ docker compose up -d
 docker compose exec yomi yomi-server create-server-admin --config /data/config.toml --email you@example.com
 ```
 
+2台で動かす例は `docker-compose.two.yml` です（[複数のプロセスで動かす](../docs/manual/operator/scaling.md)）。
+
 開発用（擬似LLM）は `./init.sh --dev` で初期化し、`docker-compose.dev.yml` を重ねて起動します。本番では使いません。
