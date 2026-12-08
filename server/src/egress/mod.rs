@@ -515,6 +515,14 @@ impl Egress {
 
     /// 送る。名前解決と検査を行い、検査したアドレスに固定して接続する。リダイレクトはたどらない。
     pub async fn send(&self, request: EgressRequest) -> Result<EgressResponse, EgressError> {
+        let result = self.send_once(request).await;
+        if let Err(e) = result {
+            crate::metrics::egress_failed(e.code());
+        }
+        result
+    }
+
+    async fn send_once(&self, request: EgressRequest) -> Result<EgressResponse, EgressError> {
         tokio::time::timeout(self.inner.request_timeout, async {
             let read_body_limit = request.read_body_limit;
             let (res, conn) = self.request(request).await?;
@@ -554,7 +562,9 @@ impl Egress {
         let (res, conn) =
             tokio::time::timeout(limits.first_byte.min(limits.total), self.request(request))
                 .await
-                .map_err(|_| EgressError::Timeout)??;
+                .map_err(|_| EgressError::Timeout)
+                .and_then(|r| r)
+                .inspect_err(|e| crate::metrics::egress_failed(e.code()))?;
         let (parts, body) = res.into_parts();
         Ok(EgressStream {
             status: parts.status.as_u16(),

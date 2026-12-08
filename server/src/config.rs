@@ -88,6 +88,19 @@ pub struct Config {
     /// ジョブのキュー（01-architecture.md「実行構成」）。
     #[serde(default)]
     pub jobs: JobsConfig,
+    /// メトリクス（01-architecture.md「実行構成」、Q5）。`listen` がなければ出さない。
+    #[serde(default)]
+    pub metrics: MetricsConfig,
+}
+
+/// メトリクス。
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct MetricsConfig {
+    /// メトリクスを返す管理用のポート（例 `127.0.0.1:9464`）。配信APIと管理APIの `listen` とは別にし、外に開けない。
+    /// 認証はしない。指定しなければ出さない。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub listen: Option<String>,
 }
 
 /// ジョブのキュー。

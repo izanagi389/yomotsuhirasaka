@@ -428,6 +428,7 @@ fn init(config_path: &Path, key_path: &Path, options: InitOptions) -> Result<()>
         audit: config::AuditConfig::default(),
         alerts: config::AlertsConfig::default(),
         jobs: config::JobsConfig::default(),
+        metrics: config::MetricsConfig::default(),
         search: config::SearchConfig::default(),
     };
     let report = startup::check_config(&Config {
@@ -1020,6 +1021,25 @@ async fn serve(config: Config) -> Result<()> {
     yomi_server::search::batch::spawn_scheduler(state.clone());
     yomi_server::audit_export::spawn(state.clone());
     yomi_server::alerts::spawn(state.pool.clone(), state.config.alerts.clone());
+    // メトリクスは管理用の別のポートからだけ返す（INV-MET-01）
+    if let Some(metrics_listen) = state.config.metrics.listen.clone() {
+        let listener = tokio::net::TcpListener::bind(&metrics_listen)
+            .await
+            .with_context(|| format!("cannot listen for metrics on {metrics_listen}"))?;
+        tracing::info!("metrics: listening on {}", listener.local_addr()?);
+        let metrics = yomi_server::metrics::router(state.pool.clone());
+        tokio::spawn(async move {
+            let run = http::serve::run(
+                listener,
+                metrics,
+                std::future::pending(),
+                http::serve::HEADER_READ_TIMEOUT,
+            );
+            if let Err(e) = run.await {
+                tracing::error!("metrics: the listener stopped: {e:#}");
+            }
+        });
+    }
     let app = http::router(state);
     let listener = tokio::net::TcpListener::bind(&listen)
         .await

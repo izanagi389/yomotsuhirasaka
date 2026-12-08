@@ -54,6 +54,8 @@ webpx = { version = "0.4.1", default-features = false, features = ["encode", "st
 # S3互換のメディアの保存先（01-architecture.md「メディア」）。署名（SigV4）だけを行う部品で、通信はしない。
 # 署名した URL を、外部への送信の共通の仕組みで送る（media/s3）。署名のハッシュは RustCrypto（sha2・hmac）
 rusty-s3 = { version = "=0.12.0", default-features = false, features = ["rustcrypto", "full"] }
+# メトリクス（Prometheus の形式。管理用のポートから出す。01-architecture.md「実行構成」、Q9）
+prometheus-client = { version = "0.26.0", default-features = false }
 # 外部へのHTTPの送信の共通の仕組み（13-security.md「外部への送信」、Q112, Q128）。
 # 検査したIPアドレスに自分で接続し、その上でHTTP/1.1を送る（リダイレクトはたどらない）。
 # いずれも axum・sqlx・lettre が既に使っている版。暗号の実装は ring（lettre と同じ）

@@ -27,6 +27,7 @@ pub mod log_redact;
 pub mod mail;
 pub mod mask;
 pub mod media;
+pub mod metrics;
 pub mod migrate;
 pub mod notifications;
 pub mod periodic;

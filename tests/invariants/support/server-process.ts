@@ -67,14 +67,6 @@ function splitPassword(url: string, fallback: string): { url: string; password: 
 
 const tomlString = (s: string): string => JSON.stringify(s); // TOMLの基本文字列は、JSONの文字列と同じエスケープで書ける
 
-/** まだサーバーが対応していない設定。指定されたら、黙って無視せずに失敗させる。 */
-function unsupported(config: ServerConfig): string[] {
-  const missing: string[] = [];
-  // 複数のプロセスでの実行とメトリクス（M5 手順5）。サーバーが対応したら、ここから外す
-  if (config.metrics) missing.push("metrics");
-  return missing;
-}
-
 /** メトリクスを返すパス（管理用のポート）。 */
 export const METRICS_PATH = "/metrics";
 
@@ -109,8 +101,6 @@ function mediaS3FromEnv(unavailable: boolean): { lines: string[]; hostPort: stri
 
 /** mediaRoot はメディアの保存先（省けばテストが調べるファイルシステムの範囲の中）。 */
 export function renderConfig(config: ServerConfig, listen: string, mediaRoot?: string, metricsListen?: string): string {
-  const missing = unsupported(config);
-  if (missing.length > 0) throw new Error(`ドライバーが未実装です: サーバーの設定 ${missing.join(", ")}（tests/invariants/support/server-process.ts）`);
   const db = splitPassword(config.databaseUrl, config.secrets["database.password"] ?? "");
   const migration = splitPassword(config.migrationDatabaseUrl, config.secrets["migration_database.password"] ?? "");
   const lines = [
