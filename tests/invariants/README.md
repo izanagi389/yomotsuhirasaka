@@ -45,6 +45,8 @@
 | `sdl.test.ts` | 配信APIの SDL の書き出し（SCH-10。開発モードの新しいインスタンスで、`fixtures/sdl-all-fields` と同梱の見本を使う） |
 | `ha.test.ts` | 複数のプロセスでの実行（HA-01〜03。同じDBにつないだプロセスを2つ起動する。02・03 は新しいインスタンスで） |
 | `metrics.test.ts` | メトリクス（MET-01。擬似LLMにつないだ専用のインスタンス） |
+| `organizations.test.ts` | 組織（ORG-01〜06, 08, 09。組織 X・Y と、それぞれの組織の管理者・ワークスペース。08 は組織の擬似IdPを別のポートで立てる） |
+| `organization-budget.test.ts` | 組織の上限（ORG-07。擬似LLMにつないだ専用のインスタンス） |
 | `meta.test.ts` | 約束の一覧・テスト・`pending.txt` の整合。CMSなしで動く |
 
 | 部品（`support/`） | 役割 |
