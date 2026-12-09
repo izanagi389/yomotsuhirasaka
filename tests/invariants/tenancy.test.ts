@@ -66,7 +66,7 @@ inv("inv_ten_02", "あるワークスペースの管理画面の利用者は、�
   expectSuccess(await yomi.meRaw(asSession(b.editorSession)), "Bの編集者の本人情報の取得");
 });
 
-inv("inv_ten_06", "サーバー管理者以外は、ワークスペースを作成できない", async () => {
+inv("inv_ten_06", "サーバー管理者と、その組織の管理者以外は、ワークスペースを作成できない", async () => {
   const { yomi, serverAdmin, serverAdminSession, a } = await world();
 
   await yomi.reauthenticate(a.adminSession, a.admin);
