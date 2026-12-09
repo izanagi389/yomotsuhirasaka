@@ -9,7 +9,7 @@
 //! - `yomi-server llm-check`: LLMの接続先（`[llm]`）に埋め込みを1回頼み、届くかを確かめる
 
 use uuid::Uuid;
-use yomi_server::{audit, auth, config, db, http, keys, migrate, startup, worker};
+use yomi_server::{audit, auth, config, db, http, keys, startup, worker};
 
 use std::io::{BufRead as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -958,15 +958,10 @@ async fn prepare_database(config: &Config) -> Result<(sqlx::PgPool, sqlx::PgPool
         .await
         .context("cannot connect with database")?;
     let app_role = db::current_role(&app_pool).await?;
-    let applied = migrate::run(&migration_pool).await?;
+    let applied = yomi_server::prepare::database(&migration_pool, &app_role, config).await?;
     if !applied.is_empty() {
         tracing::info!("applied migrations: {applied:?}");
     }
-    migrate::apply_grants(&migration_pool, &app_role).await?;
-    migrate::set_audit_retention(&migration_pool, config.audit.retention_days).await?;
-    yomi_server::workspace_db::upgrade_all(&migration_pool).await?;
-    yomi_server::search::ensure_keyword_indexes(&migration_pool).await?;
-    yomi_server::search::ensure_vector_indexes(&migration_pool, config).await?;
     Ok((app_pool, migration_pool, app_role))
 }
 

@@ -282,25 +282,10 @@ pub const TABLE_PRIVILEGES: &[(&str, &str)] = &[
     ("oidc_logins", "SELECT, INSERT, DELETE"),
 ];
 
-/// 移行の排他に使う、アドバイザリーロックのキー（任意の固定値）。
-const MIGRATION_LOCK_KEY: i64 = 0x796f_6d69_5f6d_6967; // "yomi_mig"
-
-/// 未適用の移行を適用する。複数のプロセスが同時に呼んでも、1つずつ順に適用される。
+/// 未適用の移行を適用する。複数のプロセスの間の排他は、呼び出し側（[`crate::prepare::database`]）が持つ。
 pub async fn run(migration: &PgPool) -> Result<Vec<i32>> {
-    let mut conn = migration.acquire().await?;
-    sqlx::query("SELECT pg_advisory_lock($1)")
-        .bind(MIGRATION_LOCK_KEY)
-        .execute(&mut *conn)
-        .await?;
-    let result = run_locked(&mut conn).await;
-    sqlx::query("SELECT pg_advisory_unlock($1)")
-        .bind(MIGRATION_LOCK_KEY)
-        .execute(&mut *conn)
-        .await?;
-    result
-}
-
-async fn run_locked(conn: &mut sqlx::PgConnection) -> Result<Vec<i32>> {
+    let mut pooled = migration.acquire().await?;
+    let conn: &mut sqlx::PgConnection = &mut pooled;
     let schema = Ident::new(SHARED_SCHEMA)?;
     sqlx::query(crate::sql!("CREATE SCHEMA IF NOT EXISTS {schema}"))
         .execute(&mut *conn)
