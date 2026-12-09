@@ -8,7 +8,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use totp_rs::{Builder, Secret};
 use yomi_server::auth::{password, users};
 use yomi_server::config::{self, AuthConfig, Config, DatabaseConfig, LimitsConfig, SessionConfig};
-use yomi_server::{db, http, keys, migrate};
+use yomi_server::{db, http, keys};
 
 pub const PASSWORD: &str = "correct horse battery staple";
 
@@ -69,15 +69,7 @@ pub async fn start(config: Config) -> Server {
         .unwrap();
     let pool = db::app_pool(&config.database).await.unwrap();
     let app_role = db::current_role(&pool).await.unwrap();
-    migrate::run(&migration).await.unwrap();
-    migrate::apply_grants(&migration, &app_role).await.unwrap();
-    yomi_server::workspace_db::upgrade_all(&migration)
-        .await
-        .unwrap();
-    yomi_server::search::ensure_keyword_indexes(&migration)
-        .await
-        .unwrap();
-    yomi_server::search::ensure_vector_indexes(&migration, &config)
+    yomi_server::prepare::database(&migration, &app_role, &config)
         .await
         .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

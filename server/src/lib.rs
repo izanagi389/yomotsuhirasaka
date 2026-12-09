@@ -31,6 +31,7 @@ pub mod metrics;
 pub mod migrate;
 pub mod notifications;
 pub mod periodic;
+pub mod prepare;
 pub mod rate_limit;
 pub mod rekey;
 pub mod resets;
