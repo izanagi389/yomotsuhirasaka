@@ -121,6 +121,7 @@ export function connectAdmin(baseUrl: string, todo: (what: string) => never): Yo
   }
 
   async function loginWithOidcRaw(options: LoginOptions = {}): Promise<{ response: HttpResponse; session: Session }> {
+    if (options.organizationSlug !== undefined) return todo("YomiClient.loginWithOidcRaw（組織の入口）");
     const cookies = new Map(options.cookies ?? []);
     const setCookieHeaders: string[] = [];
     const result = (response: HttpResponse, csrfToken = "") => ({ response, session: { cookies, csrfToken, setCookieHeaders } });
@@ -1324,13 +1325,16 @@ export function connectAdmin(baseUrl: string, todo: (what: string) => never): Yo
       ensure("パスワードの変更", await changePasswordRaw(s, creds.password, newPassword));
     },
     changePasswordRaw,
-    createWorkspaceRaw(auth: Auth, name: string): Promise<HttpResponse> {
+    createWorkspaceRaw(auth: Auth, name: string, options: { organizationId?: string } = {}): Promise<HttpResponse> {
+      // 組織を指定した作成は、組織の層（M5）を実装するまでない（黙って既定の組織に作らない）
+      if (options.organizationId !== undefined) return todo("YomiClient.createWorkspaceRaw（組織の指定）");
       return request("POST", `${ADMIN}/workspaces`, { auth, body: { name } });
     },
     deleteWorkspaceRaw: (auth: Auth, workspaceId: string, options: { confirmName?: string }) =>
       request("DELETE", `${ADMIN}/workspaces/${workspaceId}`, { auth, body: options }),
     // テンプレートを指定しなければ、テスト環境でデプロイ済みの BASE_TEMPLATE を使う（README「テスト環境」）
-    async createWorkspace(s: Session, name: string, options: { template?: string } = {}): Promise<{ id: string }> {
+    async createWorkspace(s: Session, name: string, options: { template?: string; organizationId?: string } = {}): Promise<{ id: string }> {
+      if (options.organizationId !== undefined) return todo("YomiClient.createWorkspace（組織の指定）");
       const res = ensure(
         "ワークスペースの作成",
         await request("POST", `${ADMIN}/workspaces`, { auth: session(s), body: { name, template: options.template ?? BASE_TEMPLATE.name } }),

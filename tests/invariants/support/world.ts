@@ -2,7 +2,7 @@
 // テストのファイルごとに新しく作るので、他のファイルの結果に左右されない。
 
 import { randomUUID } from "node:crypto";
-import { asBearer, driver, type YomiClient, type Credentials, type IssuedSecret, type Member, type OperationTarget, type RegisteredQuery, type ServerConfig, type Session, type StartedServer } from "./driver.js";
+import { asBearer, driver, type YomiClient, type Credentials, type IssuedSecret, type Member, type OperationTarget, type Organization, type RegisteredQuery, type ServerConfig, type Session, type StartedServer } from "./driver.js";
 import { SEARCHABLE_TEMPLATE, type TemplateSpec } from "./template.js";
 import { simpleBody } from "./body.js";
 import { env } from "./env.js";
@@ -53,10 +53,16 @@ export interface World {
 }
 
 /** 舞台の A・B と同じ作りのワークスペースを、指定したCMSに作る（別に起動したサーバーやインスタンスで使う）。 */
-export async function makeWorkspace(yomi: YomiClient, serverAdmin: Credentials, serverAdminSession: Session, label: string): Promise<WorkspaceFixture> {
+export async function makeWorkspace(
+  yomi: YomiClient,
+  serverAdmin: Credentials,
+  serverAdminSession: Session,
+  label: string,
+  options: { organizationId?: string } = {},
+): Promise<WorkspaceFixture> {
   await yomi.reauthenticate(serverAdminSession, serverAdmin);
   const name = `inv-${label}-${randomUUID().slice(0, 8)}`;
-  const { id } = await yomi.createWorkspace(serverAdminSession, name);
+  const { id } = await yomi.createWorkspace(serverAdminSession, name, options);
 
   const admin = await yomi.createMember(serverAdminSession, id, "admin");
   const adminSession = await yomi.login(admin);
@@ -91,6 +97,25 @@ export async function makeWorkspace(yomi: YomiClient, serverAdmin: Credentials, 
     byIdQuery,
     target: { workspaceId: id, entryId: entry.id, userId: editor.userId, apiKeyId: readKey.id },
   };
+}
+
+/** 組織の舞台（M5）。組織の管理者と、組織の中のワークスペース（舞台の A・B と同じ作り）。 */
+export interface OrganizationFixture extends Organization {
+  /** 組織の管理者（多要素認証を設定済み。ワークスペースのロールは持たない）。 */
+  admin: Member;
+  adminSession: Session;
+  ws: WorkspaceFixture;
+}
+
+/** 組織を作り、組織の管理者と、組織の中のワークスペースを用意する。 */
+export async function makeOrganization(world: World, label: string): Promise<OrganizationFixture> {
+  const { yomi, serverAdmin, serverAdminSession } = world;
+  await yomi.reauthenticate(serverAdminSession, serverAdmin);
+  const org = await yomi.createOrganization(serverAdminSession, `inv-org-${label}-${randomUUID().slice(0, 8)}`);
+  const admin = await yomi.createOrganizationAdmin(serverAdminSession, org.id);
+  const adminSession = await yomi.login(admin);
+  const ws = await makeWorkspace(yomi, serverAdmin, serverAdminSession, `${label}-ws`, { organizationId: org.id });
+  return { ...org, admin, adminSession, ws };
 }
 
 /** 削除のテストのための、使い捨てのワークスペース（舞台の A・B と同じ作り）。 */
@@ -221,7 +246,10 @@ export interface AnswerWorld {
    * cached を true にすると、回答のクエリで、回答キャッシュから返したか（cached）も選ぶ。
    * assistCeiling は編集者向けの支援の予算の天井（トークン数。入力・出力、月・日のすべてに同じ値）。指定したときだけ設定する。
    */
-  workspace(label: string, options?: { answerCeiling?: number; assistCeiling?: number; visitorId?: boolean; cached?: boolean; llmOverride?: boolean }): Promise<AnswerWorkspace>;
+  workspace(
+    label: string,
+    options?: { answerCeiling?: number; assistCeiling?: number; visitorId?: boolean; cached?: boolean; llmOverride?: boolean; organizationId?: string },
+  ): Promise<AnswerWorkspace>;
   /** このインスタンスのサーバーの設定（driver.storage に渡す）。 */
   config: ServerConfig;
   /** このインスタンスのサーバー管理者（ワークスペースの上限を変えるときに使う）。 */
@@ -270,7 +298,10 @@ export async function createAnswerWorld(
     server: started,
     async workspace(label, options = {}) {
       await yomi.reauthenticate(sa, instance.serverAdmin);
-      const { id } = await yomi.createWorkspace(sa, `inv-${label}-${randomUUID().slice(0, 8)}`, { template: template.name });
+      const { id } = await yomi.createWorkspace(sa, `inv-${label}-${randomUUID().slice(0, 8)}`, {
+        template: template.name,
+        ...(options.organizationId !== undefined ? { organizationId: options.organizationId } : {}),
+      });
       const answer = options.answerCeiling ?? LARGE_BUDGET;
       await yomi.setWorkspaceLimits(sa, id, {
         embeddingTokensPerMonth: LARGE_BUDGET,

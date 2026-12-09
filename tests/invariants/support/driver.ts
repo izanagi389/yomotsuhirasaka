@@ -246,6 +246,8 @@ export interface LoginOptions {
   /** ログインの前から持っているCookie（新しい端末の判定用のCookieなど）。 */
   cookies?: Map<string, string>;
   extras?: RequestExtras;
+  /** 組織の短い名前。SSOのログインで、その組織のログイン用の入口（組織のIdP）を使う（M5、組織）。 */
+  organizationSlug?: string;
 }
 
 export type WorkspaceRole = "admin" | "editor" | "author" | "viewer";
@@ -657,6 +659,26 @@ export interface AuditFilter {
   to?: Date;
 }
 
+/** 組織（M5）。slug はログイン用の入口に使う短い名前。 */
+export interface Organization {
+  id: string;
+  slug: string;
+  /** 表示用の名前（削除の確認で入力する）。 */
+  name: string;
+}
+
+/**
+ * 組織の上限（サーバー管理者が決める。M5）。null は上限なし。書いた項目だけを変える。
+ * トークン数は、ワークスペースの3つの予算ごとの、組織のすべてのワークスペースの月ごとの合計（入力と出力の和）。
+ */
+export interface OrganizationCaps {
+  workspaces?: number | null;
+  mediaBytes?: number | null;
+  answerTokensPerMonth?: number | null;
+  assistTokensPerMonth?: number | null;
+  embeddingTokensPerMonth?: number | null;
+}
+
 export type AuditActionKind =
   | "login"
   | "roleChanged"
@@ -722,8 +744,9 @@ export interface YomiClient {
   loginHistoryRaw(session: Session): Promise<HttpResponse>;
 
   // --- ワークスペースと所属 ---
-  createWorkspace(session: Session, name: string, options?: { template?: string }): Promise<{ id: string }>;
-  createWorkspaceRaw(auth: Auth, name: string): Promise<HttpResponse>;
+  /** ワークスペースを作る。organizationId を渡せばその組織の中に、渡さなければ既定の組織に作る（M5、組織）。 */
+  createWorkspace(session: Session, name: string, options?: { template?: string; organizationId?: string }): Promise<{ id: string }>;
+  createWorkspaceRaw(auth: Auth, name: string, options?: { organizationId?: string }): Promise<HttpResponse>;
   /** ワークスペースを削除する（`confirmName` は確認のために入力するワークスペースの名前。応答をそのまま返す）。 */
   deleteWorkspaceRaw(auth: Auth, workspaceId: string, options: { confirmName?: string }): Promise<HttpResponse>;
   /**
@@ -822,6 +845,39 @@ export interface YomiClient {
    * 埋め込みモデルの切り替えを始める（止まっていれば再開する）。サーバー管理者の操作で、再認証が要る（応答をそのまま返す）。
    */
   startEmbeddingSwitchRaw(auth: Auth): Promise<HttpResponse>;
+
+  // --- 組織（M5、11-permissions-and-audit.md「組織」） ---
+  /** 組織を作る（サーバー管理者）。成功しなければ失敗する。 */
+  createOrganization(serverAdminSession: Session, name: string, options?: { caps?: OrganizationCaps }): Promise<Organization>;
+  createOrganizationRaw(auth: Auth, name: string): Promise<HttpResponse>;
+  /** 組織を削除する（`confirmName` は確認のために入力する組織の名前。応答をそのまま返す）。 */
+  deleteOrganizationRaw(auth: Auth, organizationId: string, options: { confirmName?: string }): Promise<HttpResponse>;
+  /** 組織の上限を変える（サーバー管理者。書いた項目だけを変える）。成功しなければ失敗する。 */
+  setOrganizationCaps(serverAdminSession: Session, organizationId: string, caps: OrganizationCaps): Promise<void>;
+  /**
+   * 組織の管理者を新しく作る。新しい利用者を組織に招待して本人が承諾し、多要素認証（TOTP）を設定してから、
+   * 組織の管理者にする（session はサーバー管理者か、その組織の管理者）。
+   */
+  createOrganizationAdmin(session: Session, organizationId: string): Promise<Member>;
+  /** 組織の管理者が、自分にその組織のワークスペースのロールを付ける（応答をそのまま返す）。 */
+  grantOwnWorkspaceRoleRaw(auth: Auth, organizationId: string, workspaceId: string, role: WorkspaceRole): Promise<HttpResponse>;
+  /** 組織のワークスペースの一覧・所属者の一覧・監査ログ・監査ログのダウンロード・通知（応答をそのまま返す）。 */
+  organizationWorkspacesRaw(auth: Auth, organizationId: string): Promise<HttpResponse>;
+  organizationMembersRaw(auth: Auth, organizationId: string): Promise<HttpResponse>;
+  organizationAuditLogRaw(auth: Auth, organizationId: string): Promise<HttpResponse>;
+  exportOrganizationAuditLogRaw(auth: Auth, organizationId: string): Promise<HttpResponse>;
+  organizationNotificationsRaw(auth: Auth, organizationId: string): Promise<HttpResponse>;
+  /** 組織の監査ログの書き出し先（Webhook）を作る（組織の管理者。必要な再認証は呼び出し側で済ませる）。 */
+  createOrganizationAuditSink(session: Session, organizationId: string, url: string): Promise<{ id: string; secret: string }>;
+  /** 組織の管理者が、組織の所属者のパスワード・多要素認証のリセットを発行する（応答をそのまま返す）。 */
+  issueOrganizationPasswordResetRaw(session: Session, organizationId: string, userId: string): Promise<HttpResponse>;
+  issueOrganizationMfaResetRaw(session: Session, organizationId: string, userId: string): Promise<HttpResponse>;
+  /** 組織のOIDCの接続先を設定する（組織の管理者と再認証。応答をそのまま返す）。 */
+  setOrganizationOidcRaw(auth: Auth, organizationId: string, idp: { issuer: string; clientId: string; clientSecret: string }): Promise<HttpResponse>;
+  /** 組織にJITのドメインを割り当てる（応答をそのまま返す）。 */
+  assignOrganizationDomainRaw(auth: Auth, organizationId: string, domain: string): Promise<HttpResponse>;
+  /** 利用者が所属している組織のID（サーバー管理者が読む）。成功しなければ失敗する。 */
+  userOrganizations(serverAdminSession: Session, userId: string): Promise<string[]>;
 
   // --- パスワードと多要素認証の回復 ---
   requestPasswordResetRaw(email: string, extras?: RequestExtras): Promise<HttpResponse>;
