@@ -94,6 +94,12 @@ async fn windows_restart_and_expired_counters_are_swept() {
     .await;
 }
 
+// 訪問者の識別子。DBに書かれていないことを確かめるため、ハッシュに偶然含まれない長さにする
+// （2文字では、32バイトのハッシュに偶然同じ並びが現れてテストがときどき落ちた）
+const VISITOR_1: &str = "visitor-identifier-1";
+const VISITOR_2: &str = "visitor-identifier-2";
+const VISITOR_3: &str = "visitor-identifier-3";
+
 #[tokio::test]
 async fn answers_are_counted_per_key_and_per_visitor() {
     with_scratch(|app, migration| async move {
@@ -107,25 +113,26 @@ async fn answers_are_counted_per_key_and_per_visitor() {
         let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
         let (ka, kb) = (Uuid::new_v4(), Uuid::new_v4());
         let check = |ws, key, visitor| limiter.check_answer(ws, key, visitor, &limits);
-        assert!(check(a, ka, Some("v1")).await.unwrap().is_ok());
-        assert!(check(a, ka, Some("v1")).await.unwrap().is_ok());
+        assert!(check(a, ka, Some(VISITOR_1)).await.unwrap().is_ok());
+        assert!(check(a, ka, Some(VISITOR_1)).await.unwrap().is_ok());
         assert!(matches!(
-            check(a, ka, Some("v1")).await.unwrap(),
+            check(a, ka, Some(VISITOR_1)).await.unwrap(),
             Err(AnswerLimited::Visitor(_))
         ));
         // 別の訪問者・識別子なし・別のワークスペースの同じ識別子は止まらない
-        assert!(check(a, ka, Some("v2")).await.unwrap().is_ok());
+        assert!(check(a, ka, Some(VISITOR_2)).await.unwrap().is_ok());
         assert!(check(a, ka, None).await.unwrap().is_ok());
-        assert!(check(b, kb, Some("v1")).await.unwrap().is_ok());
+        assert!(check(b, kb, Some(VISITOR_1)).await.unwrap().is_ok());
         // キーの上限（訪問者が違っても、キーで数える）。ここまでで ka は5回
         assert!(matches!(
-            check(a, ka, Some("v3")).await.unwrap(),
+            check(a, ka, Some(VISITOR_3)).await.unwrap(),
             Err(AnswerLimited::Key(_))
         ));
         // 訪問者の識別子もIPアドレスも、DBにはそのまま書かない
         let leaked: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM yomi.rate_limits WHERE position('v1'::bytea in key) > 0",
+            "SELECT count(*) FROM yomi.rate_limits WHERE position($1::bytea in key) > 0",
         )
+        .bind(VISITOR_1.as_bytes())
         .fetch_one(&server.pool)
         .await
         .unwrap();
