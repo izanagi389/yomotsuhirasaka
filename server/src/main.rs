@@ -9,7 +9,7 @@
 //! - `yomi-server llm-check`: LLMの接続先（`[llm]`）に埋め込みを1回頼み、届くかを確かめる
 
 use uuid::Uuid;
-use yomi_server::{audit, auth, config, db, http, keys, startup, worker};
+use yomi_server::{audit, auth, config, db, http, keys, organizations, startup, worker};
 
 use std::io::{BufRead as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -576,6 +576,8 @@ fn create_server_admin_main(config_path: &Path, email: &str, password_stdin: boo
             let hash = auth::password::hash(password.clone()).await?;
             let mut tx = pool.begin().await?;
             let id = auth::users::create(&mut *tx, &email, &hash, true).await?;
+            let default_organization_admin =
+                organizations::adopt_first_default_admin(&mut tx, id).await?;
             // インスタンス単位の記録（管理者への通知。計画の15番）
             audit::record(
                 &mut *tx,
@@ -587,6 +589,9 @@ fn create_server_admin_main(config_path: &Path, email: &str, password_stdin: boo
             .await?;
             tx.commit().await?;
             println!("Created server administrator {email} (id {id}).");
+            if default_organization_admin {
+                println!("Also made them an administrator of the default organization.");
+            }
             if generated {
                 println!("Password (shown only once): {password}");
             }

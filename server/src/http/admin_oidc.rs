@@ -35,6 +35,7 @@ use crate::audit::{self, action};
 use crate::auth::oidc::{Oidc, OidcError, Verified};
 use crate::auth::{session, token};
 use crate::invitations;
+use crate::organizations;
 
 /// ログインの途中で使う短命のCookie。IdPからのリダイレクト（別のサイトからの移動）で送られるよう、SameSite=Lax にする。
 const FLOW_COOKIE: &str = "__Host-yomi_oidc";
@@ -676,6 +677,9 @@ async fn login(
     let Some(identity_id) = insert_identity(&mut *tx, user_id, v).await? else {
         return Err(Fail::Code("already_linked"));
     };
+    // インスタンスのIdPのJITで作った利用者は、既定の組織にだけ所属させる（Q13）
+    let organization_id = organizations::default_id(&mut *tx).await?;
+    organizations::add_member(&mut *tx, organization_id, user_id).await?;
     audit::record(
         &mut *tx,
         None,

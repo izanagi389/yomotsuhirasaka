@@ -262,8 +262,18 @@ pub async fn create_workspace(
             "`template` must be 1 to 64 characters of a-z, 0-9 and -.",
         ));
     }
+    // 組織を選んで作る操作は、組織の管理APIとともに加える。それまでは既定の組織に作る
+    let organization_id = crate::organizations::default_id(&state.pool).await?;
     let id = Uuid::new_v4();
-    let db = workspace_db::provision(&state.migration, &state.app_role, id, name, template).await?;
+    let db = workspace_db::provision(
+        &state.migration,
+        &state.app_role,
+        organization_id,
+        id,
+        name,
+        template,
+    )
+    .await?;
     {
         let mut conn = state
             .migration
