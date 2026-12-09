@@ -58,10 +58,13 @@ async fn workspace_roles_are_isolated() {
         migrate::apply_grants(&migration, &app_role).await.unwrap();
 
         let (a_id, b_id) = (Uuid::new_v4(), Uuid::new_v4());
-        let a = workspace_db::provision(&migration, &app_role, a_id, "A", "inv-base")
+        let organization = yomi_server::organizations::default_id(&migration)
             .await
             .unwrap();
-        let b = workspace_db::provision(&migration, &app_role, b_id, "B", "inv-base")
+        let a = workspace_db::provision(&migration, &app_role, organization, a_id, "A", "inv-base")
+            .await
+            .unwrap();
+        let b = workspace_db::provision(&migration, &app_role, organization, b_id, "B", "inv-base")
             .await
             .unwrap();
         // ワークスペースのテーブル（移行の役目のロールが作る）

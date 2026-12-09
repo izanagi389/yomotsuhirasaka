@@ -34,6 +34,30 @@ fn host_port(url: &str) -> String {
         .to_owned()
 }
 
+/// テストの準備として、所属をDBで直接作る。ワークスペースの組織にも所属させる（所属の外部キーが求める）。
+pub async fn insert_membership(pool: &PgPool, ws: Uuid, user: Uuid, role: &str) {
+    sqlx::query(
+        "INSERT INTO yomi.organization_members (organization_id, user_id)
+         SELECT organization_id, $2 FROM yomi.workspaces WHERE id = $1
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(ws)
+    .bind(user)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO yomi.memberships (workspace_id, organization_id, user_id, role)
+         SELECT id, organization_id, $2, $3 FROM yomi.workspaces WHERE id = $1",
+    )
+    .bind(ws)
+    .bind(user)
+    .bind(role)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 pub fn superuser_url() -> Option<String> {
     std::env::var("YOMI_TEST_PG_SUPERUSER_URL")
         .ok()

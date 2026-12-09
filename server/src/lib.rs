@@ -30,6 +30,7 @@ pub mod media;
 pub mod metrics;
 pub mod migrate;
 pub mod notifications;
+pub mod organizations;
 pub mod periodic;
 pub mod prepare;
 pub mod rate_limit;

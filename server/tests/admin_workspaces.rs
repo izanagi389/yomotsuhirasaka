@@ -26,13 +26,7 @@ async fn user(server: &Server, email: &str, server_admin: bool, mfa: bool) -> (U
 
 /// 招待の承諾ができるまで、所属はDBで直接作る（テストの準備のため）。
 async fn add_member(pool: &PgPool, ws: Uuid, user: Uuid, role: &str) {
-    sqlx::query("INSERT INTO yomi.memberships (workspace_id, user_id, role) VALUES ($1, $2, $3)")
-        .bind(ws)
-        .bind(user)
-        .bind(role)
-        .execute(pool)
-        .await
-        .unwrap();
+    common::insert_membership(pool, ws, user, role).await;
 }
 
 async fn create_ws(server: &Server, s: &Login, name: &str) -> Uuid {

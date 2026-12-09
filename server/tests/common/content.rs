@@ -94,15 +94,12 @@ pub async fn workspace_with_template(
 }
 
 pub async fn add_member(server: &Server, ws: Uuid, email: &str, role: &str) {
-    sqlx::query(
-        "INSERT INTO yomi.memberships (workspace_id, user_id, role) SELECT $1, id, $3 FROM yomi.users WHERE email = $2",
-    )
-    .bind(ws)
-    .bind(email)
-    .bind(role)
-    .execute(&server.pool)
-    .await
-    .unwrap();
+    let user: Uuid = sqlx::query_scalar("SELECT id FROM yomi.users WHERE email = $1")
+        .bind(email)
+        .fetch_one(&server.pool)
+        .await
+        .unwrap();
+    super::insert_membership(&server.pool, ws, user, role).await;
 }
 
 /// テスト用の PNG（`seed` で色を変える）。

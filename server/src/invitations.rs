@@ -128,11 +128,19 @@ pub async fn accept(
         .bind(invitation.id)
         .execute(&mut **tx)
         .await?;
+    // ワークスペースへの招待の承諾で、その組織にも所属させる（Q7。所属の外部キーが組織の所属を求める）
+    let organization_id: Uuid =
+        sqlx::query_scalar("SELECT organization_id FROM yomi.workspaces WHERE id = $1")
+            .bind(invitation.workspace_id)
+            .fetch_one(&mut **tx)
+            .await?;
+    crate::organizations::add_member(&mut **tx, organization_id, user_id).await?;
     sqlx::query(
-        "INSERT INTO yomi.memberships (workspace_id, user_id, role) VALUES ($1, $2, $3)
+        "INSERT INTO yomi.memberships (workspace_id, organization_id, user_id, role) VALUES ($1, $2, $3, $4)
          ON CONFLICT (workspace_id, user_id) DO NOTHING",
     )
     .bind(invitation.workspace_id)
+    .bind(organization_id)
     .bind(user_id)
     .bind(invitation.role.as_str())
     .execute(&mut **tx)

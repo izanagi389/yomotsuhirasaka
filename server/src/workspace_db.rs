@@ -40,6 +40,7 @@ impl WorkspaceDb {
 pub async fn provision(
     migration: &PgPool,
     app_role: &Ident,
+    organization_id: Uuid,
     workspace_id: Uuid,
     name: &str,
     template: &str,
@@ -66,8 +67,9 @@ pub async fn provision(
             .await
             .with_context(|| format!("cannot provision workspace {workspace_id}"))?;
     }
-    sqlx::query("INSERT INTO yomi.workspaces (id, name, template, db_schema, db_role) VALUES ($1, $2, $3, $4, $5)")
+    sqlx::query("INSERT INTO yomi.workspaces (id, organization_id, name, template, db_schema, db_role) VALUES ($1, $2, $3, $4, $5, $6)")
         .bind(workspace_id)
+        .bind(organization_id)
         .bind(name)
         .bind(template)
         .bind(schema.as_str())
