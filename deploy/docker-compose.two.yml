@@ -1,0 +1,30 @@
+# 2台構成の例（01-architecture.md「実行構成」）。公式の docker-compose.yml に重ねて使う。
+#
+#   docker compose -f docker-compose.yml -f docker-compose.two.yml up -d
+#
+# - 2つ目の CMS（yomi2）は、1つ目と同じ設定・秘密の値・暗号化の鍵・メディアの保存先（./data/yomi）を使い、同じ DB につなぐ。
+#   回数の制限・ジョブ・定期処理は DB で調整するので、どちらのプロセスに届いても同じに扱われる。
+# - yomi2 はホストの 127.0.0.1:8081 だけで待ち受ける。前に置くリバースプロキシで 8080 と 8081 に振り分ける
+#   （docs/manual/operator/scaling.md）。
+# - DB の移行は起動のたびに行われるが、DB のロックで1つずつ行うので、同時に起動してよい。
+# - PostgreSQL のポートは開けない（INV-CFG-02）。メトリクスのポートも開けない。
+
+services:
+  yomi2:
+    build:
+      context: ..
+      dockerfile: deploy/server.Dockerfile
+    image: yomotsuhirasaka/server:local
+    user: "${YOMI_UID:-10001}:${YOMI_GID:-10001}"
+    command: ["serve", "--config", "/data/config.toml"]
+    ports:
+      - "127.0.0.1:8081:8080"
+    volumes:
+      - ./data/yomi:/data
+    networks:
+      - internal
+      - outside
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
