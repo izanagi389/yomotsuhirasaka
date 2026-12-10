@@ -31,7 +31,7 @@ rand = "0.10.3"
 sha2 = "0.11.0"
 subtle = "2.6.1"
 serde = { version = "1.0.229", features = ["derive"] }
-sqlx = { version = "0.9.0", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls", "uuid"] }
+sqlx = { version = "0.9.0", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-aws-lc-rs", "uuid"] }
 tokio = { version = "1.53.2", features = ["macros", "rt-multi-thread", "net", "signal", "fs"] }
 toml = "1.1.8"
 tracing = "0.1.44"
@@ -39,7 +39,7 @@ uuid = { version = "1.28.0", features = ["v4", "serde"] }
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 totp-rs = "6.0"
 chacha20poly1305 = "0.11"
-lettre = { version = "0.11.26", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls-tls"] }
+lettre = { version = "0.11.26", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls", "aws-lc-rs", "webpki-roots"] }
 maxminddb = "0.33.0"
 webauthn-rs = { version = "0.5.5", features = ["danger-allow-state-serialisation"] }
 # webauthn-rs の型（パスキー、途中の状態）をJSONでDBに保存する（axum・webauthn-rs が既に使っているもの）
@@ -58,12 +58,12 @@ rusty-s3 = { version = "=0.12.0", default-features = false, features = ["rustcry
 prometheus-client = { version = "0.26.0", default-features = false }
 # 外部へのHTTPの送信の共通の仕組み（13-security.md「外部への送信」、Q112, Q128）。
 # 検査したIPアドレスに自分で接続し、その上でHTTP/1.1を送る（リダイレクトはたどらない）。
-# いずれも axum・sqlx・lettre が既に使っている版。暗号の実装は ring（lettre と同じ）
+# いずれも axum・sqlx・lettre が既に使っている版。暗号の実装は aws-lc-rs（sqlx・lettre と同じ。耐量子の鍵交換に対応）
 hyper = { version = "1.12.0", features = ["client", "http1", "server"] }
 hyper-util = { version = "0.1.21", features = ["tokio", "service"] }
 http-body-util = "0.1.5"
-rustls = { version = "0.23.45", default-features = false, features = ["ring", "std", "tls12", "logging"] }
-tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12", "logging"] }
+rustls = { version = "0.23.45", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12", "logging"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12", "logging"] }
 webpki-roots = "1.0.9"
 # Webhookの署名（HMAC-SHA256。13-security.md「Webhookの署名」）。sqlx が既に使っている版
 hmac = "0.13.0"
