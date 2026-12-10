@@ -132,12 +132,14 @@ pub async fn remove_member(
         )
         .await?;
     }
-    audit::record(
+    audit::record_in_organization(
         &mut *tx,
-        None,
+        org,
         Some(current.user_id),
         action::ORGANIZATION_MEMBER_REMOVED,
         &[org, user],
+        false,
+        None,
     )
     .await?;
     tx.commit().await.map_err(anyhow::Error::from)?;

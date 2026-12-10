@@ -173,12 +173,14 @@ pub async fn accept(
             .await?;
         }
         None => {
-            audit::record(
+            audit::record_in_organization(
                 &mut **tx,
-                None,
+                organization_id,
                 Some(user_id),
                 action::ORGANIZATION_MEMBER_JOINED,
                 &[organization_id, user_id, invitation.id],
+                false,
+                None,
             )
             .await?;
         }

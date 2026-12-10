@@ -225,6 +225,11 @@ pub const MIGRATIONS: &[(i32, &str, &str)] = &[
         "organization_admin",
         include_str!("../migrations/0046_organization_admin.sql"),
     ),
+    (
+        47,
+        "organization_audit_log",
+        include_str!("../migrations/0047_organization_audit_log.sql"),
+    ),
 ];
 
 /// 共通のスキーマの名前。

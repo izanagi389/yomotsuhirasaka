@@ -6,6 +6,7 @@
 
 pub mod content;
 pub mod mmdb;
+pub mod organizations;
 pub mod server;
 pub mod smtp;
 

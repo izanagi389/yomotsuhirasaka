@@ -256,3 +256,114 @@ async fn only_the_first_server_admin_becomes_the_default_organization_admin() {
     })
     .await;
 }
+
+/// 組織の監査ログを入れる前の最後の移行の版。
+const BEFORE_ORGANIZATION_AUDIT_LOG: i32 = 46;
+
+async fn insert_audit(
+    pool: &PgPool,
+    workspace: Option<Uuid>,
+    action: &str,
+    targets: &[Uuid],
+) -> Uuid {
+    let id = Uuid::new_v4();
+    let targets: Vec<String> = targets.iter().map(Uuid::to_string).collect();
+    sqlx::query(
+        "INSERT INTO yomi.audit_log (id, workspace_id, action, target_ids) VALUES ($1, $2, $3, $4)",
+    )
+    .bind(id)
+    .bind(workspace)
+    .bind(action)
+    .bind(targets)
+    .execute(pool)
+    .await
+    .unwrap();
+    id
+}
+
+/// 記録の時刻を、組織を入れる移行（0045）より前にする。
+async fn before_organizations(pool: &PgPool, id: Uuid) -> Uuid {
+    sqlx::query("UPDATE yomi.audit_log SET created_at = now() - interval '1 day' WHERE id = $1")
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+    id
+}
+
+#[tokio::test]
+async fn upgrade_puts_existing_audit_records_into_their_organizations() {
+    with_scratch(|_app, migration_cfg| async move {
+        let migration = db::migration_pool(&migration_cfg).await.unwrap();
+        migrate_upto(&migration, BEFORE_ORGANIZATION_AUDIT_LOG).await;
+        let default = organizations::default_id(&migration).await.unwrap();
+        let x = Uuid::new_v4();
+        sqlx::query("INSERT INTO yomi.organizations (id, slug, name) VALUES ($1, 'x', 'X')")
+            .bind(x)
+            .execute(&migration)
+            .await
+            .unwrap();
+        let user = insert_user(&migration, "u@example.com", false).await;
+        let live = insert_workspace_row(&migration, Some(x)).await;
+        // 組織を入れた後に消したワークスペース（削除の記録は [ワークスペース, 組織]）と、入れる前に消したもの。
+        // 組織を入れた後で、削除の記録が残らなかったものは、組織が分からないので埋めない
+        let gone = Uuid::new_v4();
+        let gone_before = Uuid::new_v4();
+        let gone_unknown = Uuid::new_v4();
+
+        let expected = [
+            (
+                insert_audit(&migration, Some(live), "entry.created", &[]).await,
+                Some(x),
+            ),
+            (
+                insert_audit(&migration, Some(gone), "entry.created", &[]).await,
+                Some(x),
+            ),
+            (
+                before_organizations(
+                    &migration,
+                    insert_audit(&migration, Some(gone_before), "entry.created", &[]).await,
+                )
+                .await,
+                Some(default),
+            ),
+            (
+                insert_audit(&migration, Some(gone_unknown), "entry.created", &[]).await,
+                None,
+            ),
+            (
+                insert_audit(&migration, None, "organization.admin_granted", &[x, user]).await,
+                Some(x),
+            ),
+            (
+                insert_audit(&migration, None, "workspace.deleted", &[gone, x]).await,
+                Some(x),
+            ),
+            (
+                before_organizations(
+                    &migration,
+                    insert_audit(&migration, None, "workspace.deleted", &[gone_before]).await,
+                )
+                .await,
+                Some(default),
+            ),
+            (
+                insert_audit(&migration, None, "user.created", &[user]).await,
+                None,
+            ),
+        ];
+        migrate::run(&migration).await.unwrap();
+        for (id, org) in expected {
+            let got: Option<Uuid> =
+                sqlx::query_scalar("SELECT organization_id FROM yomi.audit_log WHERE id = $1")
+                    .bind(id)
+                    .fetch_one(&migration)
+                    .await
+                    .unwrap();
+            assert_eq!(got, org, "record {id}");
+        }
+        migration.close().await;
+    })
+    .await;
+}
