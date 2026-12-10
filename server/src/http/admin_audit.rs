@@ -6,6 +6,8 @@
 //! | GET | /api/admin/audit-log | インスタンス全体の記録（サーバー管理者だけ） |
 //! | GET | /api/admin/workspaces/{ws}/audit-log/export | ワークスペースの記録のダウンロード（1行1件の JSON。M2） |
 //! | GET | /api/admin/audit-log/export | インスタンス全体の記録のダウンロード（サーバー管理者だけ。M2） |
+//! | GET | /api/admin/organizations/{org}/audit-log | 組織の記録（組織の操作と、組織のワークスペースの記録。組織の管理者とサーバー管理者。Q10） |
+//! | GET | /api/admin/organizations/{org}/audit-log/export | 組織の記録のダウンロード |
 //!
 //! - 新しい順。`?limit=`（1〜500、既定100）と `?before=<記録のID>`（その記録より古いもの）で読み進める。
 //!   続きがあれば `nextBefore` に次に渡すIDが入る。
@@ -207,4 +209,39 @@ pub async fn instance_export(
 ) -> Result<Response, ApiError> {
     access::server_admin(&current)?;
     export(&state, Scope::Instance, &q).await
+}
+
+// axum の Query が作る HashMap をそのまま受け取る。ハッシュの種類を選ぶ必要はない
+#[allow(clippy::implicit_hasher)]
+pub async fn organization(
+    State(state): State<AppState>,
+    AuthSession(current): AuthSession,
+    Path(org): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Result<Json<Page>, ApiError> {
+    let org = organization_scope(&state, &current, &org).await?;
+    read(&state, org, &q).await
+}
+
+// axum の Query が作る HashMap をそのまま受け取る。ハッシュの種類を選ぶ必要はない
+#[allow(clippy::implicit_hasher)]
+pub async fn organization_export(
+    State(state): State<AppState>,
+    AuthSession(current): AuthSession,
+    Path(org): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Result<Response, ApiError> {
+    let org = organization_scope(&state, &current, &org).await?;
+    export(&state, org, &q).await
+}
+
+/// 組織の管理者（とサーバー管理者）だけが読める。ほかの組織は、存在しない組織と同じ 404（INV-ORG-01）。
+async fn organization_scope(
+    state: &AppState,
+    current: &crate::auth::session::Current,
+    raw: &str,
+) -> Result<Scope, ApiError> {
+    let org = Uuid::parse_str(raw).map_err(|_| ApiError::not_found())?;
+    access::organization_admin(&state.pool, current, org).await??;
+    Ok(Scope::Organization(org))
 }

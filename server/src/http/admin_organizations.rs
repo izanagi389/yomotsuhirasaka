@@ -226,12 +226,14 @@ pub async fn create_organization(
         Err(e) if is_unique_violation(&e) => return Err(slug_taken()),
         Err(e) => return Err(anyhow::Error::from(e).into()),
     }
-    audit::record(
+    audit::record_in_organization(
         &mut *tx,
-        None,
+        id,
         Some(current.user_id),
         action::ORGANIZATION_CREATED,
         &[id],
+        false,
+        None,
     )
     .await?;
     tx.commit().await.map_err(anyhow::Error::from)?;
@@ -309,9 +311,9 @@ pub async fn update_organization(
     .into_iter()
     .filter_map(|(changed, field)| changed.then_some(field))
     .collect();
-    audit::record_full(
+    audit::record_in_organization(
         &mut *tx,
-        None,
+        org,
         Some(current.user_id),
         action::ORGANIZATION_UPDATED,
         &[org],
@@ -382,12 +384,14 @@ pub async fn delete_organization(
         .execute(&mut *tx)
         .await
         .map_err(anyhow::Error::from)?;
-    audit::record(
+    audit::record_in_organization(
         &mut *tx,
-        None,
+        org,
         Some(current.user_id),
         action::ORGANIZATION_DELETED,
         &[org],
+        false,
+        None,
     )
     .await?;
     tx.commit().await.map_err(anyhow::Error::from)?;
@@ -578,12 +582,14 @@ pub async fn revoke_invitation(
     if !invitations::revoke_for_organization(&mut *tx, org, id).await? {
         return Err(ApiError::not_found());
     }
-    audit::record(
+    audit::record_in_organization(
         &mut *tx,
-        None,
+        org,
         Some(current.user_id),
         action::ORGANIZATION_INVITATION_REVOKED,
         &[org, id],
+        false,
+        None,
     )
     .await?;
     tx.commit().await.map_err(anyhow::Error::from)?;
@@ -607,13 +613,14 @@ pub async fn grant_admin(
         }
         return Err(ApiError::not_found());
     }
-    audit::record_notify(
+    audit::record_in_organization(
         &mut *tx,
-        None,
+        org,
         Some(current.user_id),
         action::ORGANIZATION_ADMIN_GRANTED,
         &[org, user],
         true,
+        None,
     )
     .await?;
     tx.commit().await.map_err(anyhow::Error::from)?;
@@ -633,12 +640,14 @@ pub async fn revoke_admin(
     if !organizations::revoke_admin(&mut *tx, org, user).await? {
         return Err(ApiError::not_found());
     }
-    audit::record(
+    audit::record_in_organization(
         &mut *tx,
-        None,
+        org,
         Some(current.user_id),
         action::ORGANIZATION_ADMIN_REVOKED,
         &[org, user],
+        false,
+        None,
     )
     .await?;
     tx.commit().await.map_err(anyhow::Error::from)?;

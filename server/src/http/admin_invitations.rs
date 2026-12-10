@@ -175,12 +175,14 @@ pub async fn send_invitation(
             .await?;
         }
         None => {
-            audit::record(
+            audit::record_in_organization(
                 &mut *tx,
-                None,
+                target.organization_id,
                 Some(current.user_id),
                 action::ORGANIZATION_MEMBER_INVITED,
                 &[target.organization_id, created.id],
+                false,
+                None,
             )
             .await?;
         }
