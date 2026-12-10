@@ -156,6 +156,17 @@ pub mod action {
     pub const AUDIT_EXPORT_RESUMED: &str = "audit_export.resumed";
     pub const WEBHOOK_DELETED: &str = "webhook.deleted";
     pub const WEBHOOK_SECRET_ROTATED: &str = "webhook.secret_rotated";
+    /// 組織の操作（11-permissions-and-audit.md「組織」）。対象のIDの先頭は、必ず組織のID
+    /// （組織の監査ログを分けるときに、この記録を組織に結び付けるため）。
+    pub const ORGANIZATION_CREATED: &str = "organization.created";
+    /// 名前・slug・上限の変更（詳細は変えた項目の名前だけ）。
+    pub const ORGANIZATION_UPDATED: &str = "organization.updated";
+    pub const ORGANIZATION_DELETED: &str = "organization.deleted";
+    pub const ORGANIZATION_MEMBER_INVITED: &str = "organization.member_invited";
+    pub const ORGANIZATION_MEMBER_JOINED: &str = "organization.member_joined";
+    pub const ORGANIZATION_INVITATION_REVOKED: &str = "organization.invitation_revoked";
+    pub const ORGANIZATION_ADMIN_GRANTED: &str = "organization.admin_granted";
+    pub const ORGANIZATION_ADMIN_REVOKED: &str = "organization.admin_revoked";
 }
 
 /// 1件を記録する。`workspace_id` が None ならインスタンス全体の記録。

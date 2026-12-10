@@ -77,10 +77,11 @@ async fn only_server_admins_with_mfa_create_workspaces() {
             (res.status, res.json_str("error").as_deref()),
             (403, Some("mfa_required"))
         );
+        // 組織の管理者でない人には、組織（既定の組織）の存在も知らせない
         let res = send(&server, "POST", "/api/admin/workspaces", &member, body).await;
         assert_eq!(
             (res.status, res.json_str("error").as_deref()),
-            (403, Some("forbidden"))
+            (404, Some("not_found"))
         );
         let res = send(
             &server,

@@ -63,9 +63,11 @@ async fn workspace_roles_are_isolated() {
             .unwrap();
         let a = workspace_db::provision(&migration, &app_role, organization, a_id, "A", "inv-base")
             .await
+            .unwrap()
             .unwrap();
         let b = workspace_db::provision(&migration, &app_role, organization, b_id, "B", "inv-base")
             .await
+            .unwrap()
             .unwrap();
         // ワークスペースのテーブル（移行の役目のロールが作る）
         for w in [&a, &b] {

@@ -3,7 +3,7 @@
 //! | メソッド | パス | 内容 | 誰が |
 //! |---|---|---|---|
 //! | GET | /api/admin/workspaces | 自分の所属するワークスペース（サーバー管理者はすべて） | ログイン中の人 |
-//! | POST | /api/admin/workspaces | ワークスペースの作成 | サーバー管理者（多要素認証・再認証） |
+//! | POST | /api/admin/workspaces | ワークスペースの作成（`organizationId` の組織に。なければ既定の組織に） | サーバー管理者・その組織の管理者（多要素認証・再認証） |
 //! | GET | /api/admin/workspaces/{ws} | ワークスペースの情報（自分のロールと重い権限を含む） | 所属者・サーバー管理者 |
 //! | GET | /api/admin/workspaces/{ws}/members | 所属者の一覧 | 管理者・サーバー管理者（多要素認証）、閲覧の権限を与えられた所属者（Q190） |
 //! | GET | /api/admin/workspaces/{ws}/members/{user} | 所属者の1人 | 同上 |
@@ -45,6 +45,8 @@ const RFC3339: &str = r#"'YYYY-MM-DD"T"HH24:MI:SS"Z"'"#;
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceInfo {
     id: Uuid,
+    /// ワークスペースが属する組織。
+    organization_id: Uuid,
     name: String,
     template: String,
     created_at: String,
@@ -70,6 +72,7 @@ pub struct WorkspaceInfo {
 
 type WorkspaceRow = (
     Uuid,
+    Uuid,
     String,
     String,
     String,
@@ -80,10 +83,11 @@ type WorkspaceRow = (
 );
 
 fn workspace_info(
-    (id, name, template, created_at, role, schema_state, motif, color): WorkspaceRow,
+    (id, organization_id, name, template, created_at, role, schema_state, motif, color): WorkspaceRow,
 ) -> WorkspaceInfo {
     WorkspaceInfo {
         id,
+        organization_id,
         name,
         template,
         created_at,
@@ -104,7 +108,7 @@ pub async fn list_workspaces(
     AuthSession(current): AuthSession,
 ) -> Result<Json<Vec<WorkspaceInfo>>, ApiError> {
     let rows: Vec<WorkspaceRow> = sqlx::query_as(crate::sql!(
-        "SELECT w.id, w.name, w.template, to_char(w.created_at AT TIME ZONE 'UTC', {RFC3339}), m.role,
+        "SELECT w.id, w.organization_id, w.name, w.template, to_char(w.created_at AT TIME ZONE 'UTC', {RFC3339}), m.role,
                 w.schema_state, s.crest_motif, s.crest_color
          FROM yomi.workspaces w
          LEFT JOIN yomi.memberships m ON m.workspace_id = w.id AND m.user_id = $1
@@ -130,7 +134,7 @@ async fn fetch_workspace(
     id: Uuid,
 ) -> Result<WorkspaceInfo, ApiError> {
     let row: WorkspaceRow = sqlx::query_as(crate::sql!(
-        "SELECT w.id, w.name, w.template, to_char(w.created_at AT TIME ZONE 'UTC', {RFC3339}), m.role,
+        "SELECT w.id, w.organization_id, w.name, w.template, to_char(w.created_at AT TIME ZONE 'UTC', {RFC3339}), m.role,
                 w.schema_state, s.crest_motif, s.crest_color
          FROM yomi.workspaces w
          LEFT JOIN yomi.memberships m ON m.workspace_id = w.id AND m.user_id = $2
@@ -169,7 +173,7 @@ pub struct DeleteWorkspace {
     confirm_name: Option<String>,
 }
 
-/// ワークスペースの削除。サーバー管理者だけで、名前の入力と再認証が要る（INV-TEN-07）。すぐに完全に消す（INV-TEN-08、INV-DB-05）。
+/// ワークスペースの削除。サーバー管理者と、その組織の管理者だけで、名前の入力と再認証が要る（INV-TEN-07、INV-ORG-04）。すぐに完全に消す（INV-TEN-08、INV-DB-05）。
 pub async fn delete_workspace(
     State(state): State<AppState>,
     AuthSession(current): AuthSession,
@@ -177,16 +181,29 @@ pub async fn delete_workspace(
     JsonBody(req): JsonBody<DeleteWorkspace>,
 ) -> Result<StatusCode, ApiError> {
     super::extract::require_cookie_session(&current)?;
-    access::server_admin(&current)?;
     let id = parse_id(&ws)?;
-    let name: Option<String> = sqlx::query_scalar("SELECT name FROM yomi.workspaces WHERE id = $1")
-        .bind(id)
-        .fetch_optional(&state.pool)
-        .await
-        .map_err(anyhow::Error::from)?;
-    let Some(name) = name else {
+    let found: Option<(String, Uuid)> =
+        sqlx::query_as("SELECT name, organization_id FROM yomi.workspaces WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(anyhow::Error::from)?;
+    let Some((name, organization_id)) = found else {
         return Err(ApiError::not_found());
     };
+    // サーバー管理者か、その組織の管理者だけ（INV-TEN-07、INV-ORG-04）。ほかの組織のワークスペースは、存在しないものと同じ404。
+    // ワークスペースの所属者は存在を知っているので、権限が足りないこと（403）を返す
+    match access::organization_admin(&state.pool, &current, organization_id).await? {
+        Ok(_) => {}
+        Err(access::Denied::NotFound)
+            if access::role_in(&state.pool, id, current.user_id)
+                .await?
+                .is_some() =>
+        {
+            return Err(access::Denied::Forbidden.into());
+        }
+        Err(denied) => return Err(denied.into()),
+    }
     if req.confirm_name.as_deref().map(str::trim) != Some(name.as_str()) {
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -197,20 +214,34 @@ pub async fn delete_workspace(
     if !current.reauth_fresh {
         return Err(ApiError::reauth_required());
     }
+    if !destroy_workspace(&state, current.user_id, id, organization_id).await? {
+        return Err(ApiError::not_found());
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// ワークスペースを完全に消し、監査ログに残し、メディアのファイルを消す（INV-TEN-08、INV-DB-05）。なければ false。
+/// 権限・名前の入力・再認証は、呼ぶ側が確かめる。
+pub(super) async fn destroy_workspace(
+    state: &AppState,
+    actor: Uuid,
+    id: Uuid,
+    organization_id: Uuid,
+) -> Result<bool, ApiError> {
     let deleted = crate::schema::deploy::with_deploy_lock(&state.migration, move |conn| {
         Box::pin(async move { workspace_db::destroy(conn, id).await })
     })
     .await?;
     if !deleted {
-        return Err(ApiError::not_found());
+        return Ok(false);
     }
-    // 監査ログはインスタンス全体の記録として残す（管理者に知らせる）
+    // 監査ログはインスタンス全体の記録として残す（管理者に知らせる）。組織の監査ログに結び付けられるよう、組織のIDも残す
     audit::record(
         &state.pool,
         None,
-        Some(current.user_id),
+        Some(actor),
         action::WORKSPACE_DELETED,
-        &[id],
+        &[id, organization_id],
     )
     .await?;
     crate::media::removal::remove_or_retry(
@@ -221,7 +252,7 @@ pub async fn delete_workspace(
         None,
     )
     .await;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(true)
 }
 
 #[derive(Deserialize)]
@@ -229,6 +260,8 @@ pub async fn delete_workspace(
 pub struct CreateWorkspace {
     name: String,
     template: Option<String>,
+    /// 作る先の組織。なければ既定の組織。
+    organization_id: Option<Uuid>,
 }
 
 fn valid_template(t: &str) -> bool {
@@ -237,13 +270,19 @@ fn valid_template(t: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-/// ワークスペースの作成。サーバー管理者だけ（INV-TEN-06）。スキーマとロールを、移行・ロールの作成用の接続で作る。
+/// ワークスペースの作成。サーバー管理者と、その組織の管理者だけ（INV-TEN-06、INV-ORG-03）。
+/// スキーマとロールを、移行・ロールの作成用の接続で作る。
 pub async fn create_workspace(
     State(state): State<AppState>,
     AuthSession(current): AuthSession,
     JsonBody(req): JsonBody<CreateWorkspace>,
 ) -> Result<(StatusCode, Json<WorkspaceInfo>), ApiError> {
-    access::server_admin(&current)?;
+    let organization_id = match req.organization_id {
+        Some(id) => id,
+        None => crate::organizations::default_id(&state.pool).await?,
+    };
+    // ほかの組織を指したときは、存在しない組織と同じ404（INV-ORG-01）
+    access::organization_admin(&state.pool, &current, organization_id).await??;
     if !current.reauth_fresh {
         return Err(ApiError::reauth_required());
     }
@@ -262,10 +301,8 @@ pub async fn create_workspace(
             "`template` must be 1 to 64 characters of a-z, 0-9 and -.",
         ));
     }
-    // 組織を選んで作る操作は、組織の管理APIとともに加える。それまでは既定の組織に作る
-    let organization_id = crate::organizations::default_id(&state.pool).await?;
     let id = Uuid::new_v4();
-    let db = workspace_db::provision(
+    let db = match workspace_db::provision(
         &state.migration,
         &state.app_role,
         organization_id,
@@ -273,7 +310,19 @@ pub async fn create_workspace(
         name,
         template,
     )
-    .await?;
+    .await?
+    {
+        Ok(db) => db,
+        Err(crate::organizations::Room::LimitReached) => {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "workspace_limit_reached",
+                "The organization has reached its limit on the number of workspaces.",
+            ));
+        }
+        // 削除を始めた組織（確かめた後に消された組織を含む）
+        Err(_) => return Err(ApiError::not_found()),
+    };
     {
         let mut conn = state
             .migration

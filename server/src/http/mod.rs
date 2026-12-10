@@ -19,6 +19,7 @@ pub mod admin_media;
 pub mod admin_mfa;
 pub mod admin_notifications;
 pub mod admin_oidc;
+pub mod admin_organizations;
 pub mod admin_previews;
 pub mod admin_publishing;
 pub mod admin_question_log;
@@ -437,6 +438,41 @@ pub fn router(state: AppState) -> Router {
             post(admin_mfa::regenerate_recovery_codes),
         )
         .route("/users", get(admin_workspaces::list_users))
+        .route(
+            "/users/{user}/organizations",
+            get(admin_organizations::user_organizations),
+        )
+        .route(
+            "/organizations",
+            get(admin_organizations::list_organizations)
+                .post(admin_organizations::create_organization),
+        )
+        .route(
+            "/organizations/{org}",
+            get(admin_organizations::get_organization)
+                .patch(admin_organizations::update_organization)
+                .delete(admin_organizations::delete_organization),
+        )
+        .route(
+            "/organizations/{org}/workspaces",
+            get(admin_organizations::list_workspaces),
+        )
+        .route(
+            "/organizations/{org}/members",
+            get(admin_organizations::list_members),
+        )
+        .route(
+            "/organizations/{org}/invitations",
+            get(admin_organizations::list_invitations).post(admin_organizations::invite),
+        )
+        .route(
+            "/organizations/{org}/invitations/{id}",
+            delete(admin_organizations::revoke_invitation),
+        )
+        .route(
+            "/organizations/{org}/admins/{user}",
+            put(admin_organizations::grant_admin).delete(admin_organizations::revoke_admin),
+        )
         .route(
             "/workspaces",
             get(admin_workspaces::list_workspaces).post(admin_workspaces::create_workspace),

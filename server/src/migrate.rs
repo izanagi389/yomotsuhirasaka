@@ -220,6 +220,11 @@ pub const MIGRATIONS: &[(i32, &str, &str)] = &[
         "organizations",
         include_str!("../migrations/0045_organizations.sql"),
     ),
+    (
+        46,
+        "organization_admin",
+        include_str!("../migrations/0046_organization_admin.sql"),
+    ),
 ];
 
 /// 共通のスキーマの名前。
@@ -233,11 +238,12 @@ const NO_APP_ACCESS: &[&str] = &["audit_retention"];
 pub const TABLE_PRIVILEGES: &[(&str, &str)] = &[
     ("schema_migrations", "SELECT"),
     ("workspaces", "SELECT"),
-    // 組織の作成・変更・削除の操作は、組織の管理APIとともに付ける（M5 手順6）
-    ("organizations", "SELECT"),
-    // 招待の承諾とインスタンスのIdPのJITで所属させる。最初のサーバー管理者を既定の組織の管理者にする
+    // サーバー管理者が組織を作り・変え・消す（組織の削除は、ワークスペースをすべて消してから）
+    ("organizations", "SELECT, INSERT, UPDATE, DELETE"),
+    // 招待の承諾とインスタンスのIdPのJITで所属させる。組織から外す操作は、組織の管理者の権限とともに付ける
     ("organization_members", "SELECT, INSERT"),
-    ("organization_admins", "SELECT, INSERT"),
+    // 組織の管理者の付与と取り上げ
+    ("organization_admins", "SELECT, INSERT, DELETE"),
     ("audit_log", "SELECT, INSERT"),
     ("users", "SELECT, INSERT, UPDATE"),
     ("sessions", "SELECT, INSERT, UPDATE"),

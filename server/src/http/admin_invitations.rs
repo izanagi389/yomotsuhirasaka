@@ -108,37 +108,89 @@ pub async fn invite(
     if member {
         return Err(already_member());
     }
-    let workspace_name: String =
-        sqlx::query_scalar("SELECT name FROM yomi.workspaces WHERE id = $1")
+    let (workspace_name, organization_id): (String, Uuid) =
+        sqlx::query_as("SELECT name, organization_id FROM yomi.workspaces WHERE id = $1")
             .bind(ws)
             .fetch_one(&state.pool)
             .await
             .map_err(anyhow::Error::from)?;
+    let target = invitations::Target {
+        organization_id,
+        workspace: Some((ws, role)),
+    };
+    let sent = send_invitation(
+        &state,
+        &current,
+        target,
+        &email,
+        mail::InvitationPlace::Workspace(&workspace_name),
+    )
+    .await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(InviteResponse {
+            id: sent.id,
+            role: role.as_str().to_owned(),
+            expires_at: sent.expires_at,
+            delivery: sent.delivery,
+            invite_url: sent.invite_url,
+        }),
+    ))
+}
 
+/// 作って送った招待。
+pub struct Sent {
+    pub id: Uuid,
+    pub expires_at: String,
+    pub delivery: &'static str,
+    pub invite_url: Option<String>,
+}
+
+/// 招待を作り、監査ログに残し、メールを積む（SMTPがなければリンクを返す）。`place` はメールに書く招待先。
+pub async fn send_invitation(
+    state: &AppState,
+    current: &crate::auth::session::Current,
+    target: invitations::Target,
+    email: &str,
+    place: mail::InvitationPlace<'_>,
+) -> Result<Sent, ApiError> {
     let mut tx = state.pool.begin().await.map_err(anyhow::Error::from)?;
     let created = invitations::create(
         &mut tx,
-        ws,
-        &email,
-        role,
+        target,
+        email,
         current.user_id,
         state.config.session.one_time_token_lifetime_seconds,
     )
     .await?;
-    audit::record(
-        &mut *tx,
-        Some(ws),
-        Some(current.user_id),
-        action::MEMBER_INVITED,
-        &[created.id],
-    )
-    .await?;
+    match target.workspace {
+        Some((ws, _)) => {
+            audit::record(
+                &mut *tx,
+                Some(ws),
+                Some(current.user_id),
+                action::MEMBER_INVITED,
+                &[created.id],
+            )
+            .await?;
+        }
+        None => {
+            audit::record(
+                &mut *tx,
+                None,
+                Some(current.user_id),
+                action::ORGANIZATION_MEMBER_INVITED,
+                &[target.organization_id, created.id],
+            )
+            .await?;
+        }
+    }
     let link = invitations::link(&state.config.public_url, &created.token);
     // 宛先が既存の利用者で言語を設定していればその言語、なければインスタンスの既定の言語（Q198）。
     // メールの言語は招待した人には見えないので、相手が既存の利用者かどうかは漏れない
     let recipient_locale: Option<String> =
         sqlx::query_scalar("SELECT locale FROM yomi.users WHERE email = $1")
-            .bind(&email)
+            .bind(email)
             .fetch_optional(&mut *tx)
             .await
             .map_err(anyhow::Error::from)?
@@ -147,26 +199,21 @@ pub async fn invite(
         .and_then(|l| l.parse().ok())
         .unwrap_or(state.config.default_locale);
     let message = mail::invitation(
-        &email,
+        email,
         &state.issuer,
-        &workspace_name,
+        place,
         &link,
         &created.expires_at,
         locale,
     );
     let mailed = mail::enqueue(&mut *tx, &state.keys, state.config.smtp.as_ref(), &message).await?;
     tx.commit().await.map_err(anyhow::Error::from)?;
-
-    Ok((
-        StatusCode::CREATED,
-        Json(InviteResponse {
-            id: created.id,
-            role: role.as_str().to_owned(),
-            expires_at: created.expires_at,
-            delivery: if mailed { "email" } else { "link" },
-            invite_url: (!mailed).then_some(link),
-        }),
-    ))
+    Ok(Sent {
+        id: created.id,
+        expires_at: created.expires_at,
+        delivery: if mailed { "email" } else { "link" },
+        invite_url: (!mailed).then_some(link),
+    })
 }
 
 pub async fn list(
@@ -213,8 +260,10 @@ pub struct AcceptAsNew {
 #[serde(rename_all = "camelCase")]
 pub struct Accepted {
     user_id: Uuid,
-    workspace_id: Uuid,
-    role: String,
+    organization_id: Uuid,
+    /// ワークスペースへの招待なら、そのワークスペースと自分のロール。組織への招待なら null。
+    workspace_id: Option<Uuid>,
+    role: Option<String>,
 }
 
 fn account_exists() -> ApiError {
@@ -277,21 +326,15 @@ pub async fn accept_as_new(
         return Err(account_exists());
     }
     invitations::accept(&mut tx, &invitation, user_id).await?;
-    audit::record(
-        &mut *tx,
-        Some(invitation.workspace_id),
-        Some(user_id),
-        action::MEMBER_JOINED,
-        &[user_id, invitation.id],
-    )
-    .await?;
     tx.commit().await.map_err(anyhow::Error::from)?;
+    let target = invitation.target;
     Ok((
         StatusCode::CREATED,
         Json(Accepted {
             user_id,
-            workspace_id: invitation.workspace_id,
-            role: invitation.role.as_str().to_owned(),
+            organization_id: target.organization_id,
+            workspace_id: target.workspace.map(|(ws, _)| ws),
+            role: target.workspace.map(|(_, role)| role.as_str().to_owned()),
         }),
     ))
 }
@@ -317,21 +360,22 @@ pub async fn accept_as_member(
         return Err(invalid_token());
     }
     invitations::accept(&mut tx, &invitation, current.user_id).await?;
-    audit::record(
-        &mut *tx,
-        Some(invitation.workspace_id),
-        Some(current.user_id),
-        action::MEMBER_JOINED,
-        &[current.user_id, invitation.id],
-    )
-    .await?;
     tx.commit().await.map_err(anyhow::Error::from)?;
-    let role = access::role_in(&state.pool, invitation.workspace_id, current.user_id)
-        .await?
-        .unwrap_or(invitation.role);
+    let target = invitation.target;
+    let role = match target.workspace {
+        Some((ws, invited_role)) => Some(
+            access::role_in(&state.pool, ws, current.user_id)
+                .await?
+                .unwrap_or(invited_role)
+                .as_str()
+                .to_owned(),
+        ),
+        None => None,
+    };
     Ok(Json(Accepted {
         user_id: current.user_id,
-        workspace_id: invitation.workspace_id,
-        role: role.as_str().to_owned(),
+        organization_id: target.organization_id,
+        workspace_id: target.workspace.map(|(ws, _)| ws),
+        role,
     }))
 }
