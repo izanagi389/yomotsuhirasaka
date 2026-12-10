@@ -30,7 +30,7 @@ pub async fn get_settings(
     Path(ws): Path<String>,
 ) -> Result<Json<Settings>, ApiError> {
     let ws = parse(&ws)?;
-    access::workspace_admin(&state.pool, &current, ws).await??;
+    access::workspace_admin_by_role(&state.pool, &current, ws).await??;
     let db = db(&state, ws).await?;
     let mut tx = workspace_db::begin(&state.pool, &db).await?;
     let out = log::settings(&mut tx).await?;
@@ -45,7 +45,7 @@ pub async fn put_settings(
     JsonBody(change): JsonBody<SettingsChange>,
 ) -> Result<Json<Settings>, ApiError> {
     let ws = parse(&ws)?;
-    access::workspace_admin(&state.pool, &current, ws).await??;
+    access::workspace_admin_by_role(&state.pool, &current, ws).await??;
     if !current.reauth_fresh {
         return Err(ApiError::reauth_required());
     }

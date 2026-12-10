@@ -155,7 +155,8 @@ pub async fn get_workspace(
     Path(ws): Path<String>,
 ) -> Result<Json<WorkspaceInfo>, ApiError> {
     let id = parse_id(&ws)?;
-    let access = access::member(&state.pool, &current, id).await??;
+    // 組織の管理者も、ロールなしで設定を見られる（Q9）
+    let access = access::administration(&state.pool, &current, id).await??;
     let mut info = fetch_workspace(&state, &current, id).await?;
     info.permissions = Some(access.heavy_permissions());
     info.take_over_policy =
@@ -453,7 +454,7 @@ fn last_admin() -> ApiError {
 }
 
 /// 管理者を外す変更なら、他に管理者が残ることを確かめる（同時の変更に備えて、管理者の行をロックする）。
-async fn ensure_other_admin_remains(
+pub(super) async fn ensure_other_admin_remains(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     ws: Uuid,
     user: Uuid,

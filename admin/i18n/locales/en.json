@@ -654,7 +654,8 @@
         "joined": "Joined",
         "permission_changed": "Viewing permission changed",
         "removed": "Member removed",
-        "role_changed": "Role changed"
+        "role_changed": "Role changed",
+        "role_self_assigned": "Organization admin assigned themselves a role"
       },
       "mfa_reset": {
         "completed": "MFA reset completed",

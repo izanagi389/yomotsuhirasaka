@@ -95,7 +95,8 @@ pub async fn get_templates(
     Path(ws): Path<String>,
 ) -> Result<Json<Vec<Template>>, ApiError> {
     let ws = parse(&ws)?;
-    reader(&state, &current, ws).await?;
+    // 定型文は記事の中身ではないので、組織の管理者もロールなしで読める（変更と同じ。Q9）
+    crate::access::administration(&state.pool, &current, ws).await??;
     let db = db(&state, ws).await?;
     let mut tx = workspace_db::begin(&state.pool, &db).await?;
     let out = corrections::templates(&mut tx).await?;
