@@ -33,7 +33,7 @@ fn invalid(message: &'static str) -> ApiError {
 }
 
 async fn may_change(state: &AppState, current: &Current, ws: Uuid) -> Result<(), ApiError> {
-    access::workspace_admin(&state.pool, current, ws).await??;
+    access::workspace_admin_by_role(&state.pool, current, ws).await??;
     if !current.reauth_fresh {
         return Err(ApiError::reauth_required());
     }
@@ -46,7 +46,7 @@ pub async fn list(
     Path(ws): Path<String>,
 ) -> Result<Json<Vec<Summary>>, ApiError> {
     let ws = parse_ws(&ws)?;
-    access::workspace_admin(&state.pool, &current, ws).await??;
+    access::workspace_admin_by_role(&state.pool, &current, ws).await??;
     Ok(Json(hook_secrets::list(&state.pool, ws).await?))
 }
 

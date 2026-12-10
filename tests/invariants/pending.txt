@@ -21,8 +21,6 @@
 # 5. 複数のプロセス、メトリクス
 # 6. 組織
 inv_org_01
-inv_org_05
-inv_org_06
 inv_org_07
 inv_org_08
 inv_org_09

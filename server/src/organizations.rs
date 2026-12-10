@@ -99,6 +99,53 @@ pub fn valid_name(name: &str) -> bool {
         && !name.chars().any(char::is_control)
 }
 
+/// そのワークスペースの組織の管理者か。
+pub async fn is_admin_of_workspace(
+    executor: impl PgExecutor<'_>,
+    workspace_id: Uuid,
+    user_id: Uuid,
+) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM yomi.workspaces w
+                        JOIN yomi.organization_admins oa ON oa.organization_id = w.organization_id
+                        WHERE w.id = $1 AND oa.user_id = $2)",
+    )
+    .bind(workspace_id)
+    .bind(user_id)
+    .fetch_one(executor)
+    .await?)
+}
+
+/// 組織に所属しているか。
+pub async fn is_member(
+    executor: impl PgExecutor<'_>,
+    organization_id: Uuid,
+    user_id: Uuid,
+) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM yomi.organization_members WHERE organization_id = $1 AND user_id = $2)",
+    )
+    .bind(organization_id)
+    .bind(user_id)
+    .fetch_one(executor)
+    .await?)
+}
+
+/// ワークスペースがその組織のものか。
+pub async fn owns_workspace(
+    executor: impl PgExecutor<'_>,
+    organization_id: Uuid,
+    workspace_id: Uuid,
+) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM yomi.workspaces WHERE id = $1 AND organization_id = $2)",
+    )
+    .bind(workspace_id)
+    .bind(organization_id)
+    .fetch_one(executor)
+    .await?)
+}
+
 /// 組織の管理者にする。組織の所属者でなければ false（所属は招待の承諾でだけ作る）。
 pub async fn grant_admin(
     executor: impl PgExecutor<'_>,

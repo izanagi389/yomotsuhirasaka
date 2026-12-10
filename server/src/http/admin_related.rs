@@ -26,7 +26,6 @@ use super::admin_entries::{db, parse, reader};
 use super::admin_publishing::publisher;
 use super::error::ApiError;
 use super::extract::{AuthSession, JsonBody};
-use crate::access::Role;
 use crate::audit::{self, action};
 use crate::search::related;
 use crate::{webhooks, workspace_db};
@@ -249,10 +248,8 @@ pub async fn recompute(
     Path(ws): Path<String>,
 ) -> Result<(StatusCode, Json<Recompute>), ApiError> {
     let ws = parse(&ws)?;
-    let access = reader(&state, &current, ws).await?;
-    if !(access.server_admin || access.role == Some(Role::Admin)) {
-        return Err(crate::access::Denied::Forbidden.into());
-    }
+    // 組織の管理者も、ロールなしで行える（記事の中身は返さない。Q9）
+    let access = crate::access::workspace_admin(&state.pool, &current, ws).await??;
     let mut tx = state.pool.begin().await.map_err(anyhow::Error::from)?;
     let queued = crate::search::batch::enqueue(&mut *tx, &state.keys, ws).await?;
     if access.server_admin {

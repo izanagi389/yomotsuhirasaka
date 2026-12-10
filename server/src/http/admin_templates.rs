@@ -247,7 +247,8 @@ pub async fn schema_info(
     Path(ws): Path<String>,
 ) -> Result<Json<SchemaInfo>, ApiError> {
     let id = Uuid::parse_str(&ws).map_err(|_| ApiError::not_found())?;
-    access::member(&state.pool, &current, id).await??;
+    // 組織の管理者も見られる（記事の中身ではない。Q9）
+    access::administration(&state.pool, &current, id).await??;
     let (template, schema_state): (String, String) =
         sqlx::query_as("SELECT template, schema_state FROM yomi.workspaces WHERE id = $1")
             .bind(id)

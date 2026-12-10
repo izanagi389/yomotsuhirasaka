@@ -1502,6 +1502,12 @@ export function connectAdmin(baseUrl: string, todo: (what: string) => never): Yo
     },
     organizationWorkspacesRaw: (auth: Auth, organizationId: string) => request("GET", `${ADMIN}/organizations/${organizationId}/workspaces`, { auth }),
     organizationMembersRaw: (auth: Auth, organizationId: string) => request("GET", `${ADMIN}/organizations/${organizationId}/members`, { auth }),
+    grantOwnWorkspaceRoleRaw: (auth: Auth, organizationId: string, workspaceId: string, role: WorkspaceRole) =>
+      request("PUT", `${ADMIN}/organizations/${organizationId}/workspaces/${workspaceId}/members/me`, { auth, body: { role } }),
+    issueOrganizationPasswordResetRaw: (s: Session, organizationId: string, userId: string) =>
+      request("POST", `${ADMIN}/organizations/${organizationId}/members/${userId}/password-reset`, { auth: session(s) }),
+    issueOrganizationMfaResetRaw: (s: Session, organizationId: string, userId: string) =>
+      request("POST", `${ADMIN}/organizations/${organizationId}/members/${userId}/mfa-reset`, { auth: session(s) }),
     async userOrganizations(s: Session, userId: string): Promise<string[]> {
       const res = ensure("利用者の組織の取得", await request("GET", `${ADMIN}/users/${userId}/organizations`, { auth: session(s) }));
       const ids = JSON.parse(res.text) as unknown;

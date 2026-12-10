@@ -21,7 +21,7 @@ RUN npx nuxt prepare && npm run generate
 
 # Rust のツールチェーン。リリースのビルドと、手元のチェック用のコンテナ（deploy/docker-compose.tools.yml）が同じものを使う。
 # CI は最新の stable を使うので、新しい stable が出たらこの版も上げる。digest は 1.100-slim-trixie のタグの、マルチアーキテクチャの一覧の digest
-FROM rust:1.100-slim-trixie@sha256:6f14b2b4b278ec0d50aa1d69541c304ce0f95e0f6268487aa9924af1c2e9aebe AS toolchain
+FROM rust:1.100-slim-trixie@sha256:391b75c3f92c9be38199a8c5b93a4e05394f1b33e288aac99f327706f918a578 AS toolchain
 # パスキーの照合（webauthn-rs）が OpenSSL を使う
 RUN apt-get update -q && apt-get install -y --no-install-recommends pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
 

@@ -279,3 +279,136 @@ async fn deleting_an_organization_removes_its_workspaces() {
     })
     .await;
 }
+
+async fn audit_actions(server: &Server, ws: Uuid, target: Uuid) -> Vec<(String, Option<Uuid>)> {
+    sqlx::query_as(
+        "SELECT action, actor_user_id FROM yomi.audit_log
+         WHERE workspace_id = $1 AND $2::text = ANY(target_ids) ORDER BY id",
+    )
+    .bind(ws)
+    .bind(target.to_string())
+    .fetch_all(&server.pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn organization_admins_manage_workspaces_but_need_a_role_for_entries() {
+    with_scratch(|app, migration| async move {
+        let server = start(config(&app, &migration)).await;
+        let (_, root) = user(&server, "root@example.test", true, true).await;
+        let x = create_org(&server, &root, "x", "{}").await;
+        let ws: Uuid = create_ws_in(&server, &root, x, "in-x")
+            .await
+            .json_str("id")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let (admin_id, admin) = join_org(&server, &root, x, "x-admin@example.test").await;
+        let res = send(
+            &server,
+            "PUT",
+            &format!("/api/admin/organizations/{x}/admins/{admin_id}"),
+            &root,
+            None,
+        )
+        .await;
+        assert_eq!(res.status, 204, "{}", res.body);
+
+        // ロールがなくても、ワークスペースの管理（所属者・設定・LLM）は扱える
+        for path in ["members", "budgets/embedding", "llm"] {
+            let res = get(
+                &server,
+                &format!("/api/admin/workspaces/{ws}/{path}"),
+                &admin,
+            )
+            .await;
+            assert_eq!(res.status, 200, "{path}: {}", res.body);
+        }
+        assert_eq!(
+            get(&server, &format!("/api/admin/workspaces/{ws}"), &admin)
+                .await
+                .status,
+            200
+        );
+        // 記事・質問ログ・フックは、ロールがなければ扱えない（Q14）
+        for path in ["entries", "question-log/settings", "hook-secrets"] {
+            let res = get(
+                &server,
+                &format!("/api/admin/workspaces/{ws}/{path}"),
+                &admin,
+            )
+            .await;
+            assert_eq!(res.status, 404, "{path}: {}", res.body);
+        }
+
+        // 自分にロールを付けると、ロールが要る管理も扱え、ワークスペースの監査ログに残る
+        let own = format!("/api/admin/organizations/{x}/workspaces/{ws}/members/me");
+        let res = send(&server, "PUT", &own, &admin, Some("{\"role\":\"admin\"}")).await;
+        assert_eq!(res.status, 204, "{}", res.body);
+        let res = get(
+            &server,
+            &format!("/api/admin/workspaces/{ws}/question-log/settings"),
+            &admin,
+        )
+        .await;
+        assert_eq!(res.status, 200, "{}", res.body);
+        assert_eq!(
+            audit_actions(&server, ws, admin_id).await,
+            vec![("member.role_self_assigned".to_owned(), Some(admin_id))]
+        );
+        // ほかの組織のワークスペースには付けられない
+        let y = create_org(&server, &root, "y", "{}").await;
+        let other: Uuid = create_ws_in(&server, &root, y, "in-y")
+            .await
+            .json_str("id")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let res = send(
+            &server,
+            "PUT",
+            &format!("/api/admin/organizations/{x}/workspaces/{other}/members/me"),
+            &admin,
+            Some("{\"role\":\"viewer\"}"),
+        )
+        .await;
+        assert_eq!(res.status, 404, "{}", res.body);
+
+        // 組織から外すと、その組織のワークスペースの所属も外れ、それぞれの監査ログに残る（Q16）
+        let (member_id, _) = join_org(&server, &root, x, "member@example.test").await;
+        common::insert_membership(&server.pool, ws, member_id, "editor").await;
+        let remove = format!("/api/admin/organizations/{x}/members/{member_id}");
+        let res = send(&server, "DELETE", &remove, &admin, None).await;
+        assert_eq!(res.status, 204, "{}", res.body);
+        let left: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM yomi.memberships WHERE user_id = $1")
+                .bind(member_id)
+                .fetch_one(&server.pool)
+                .await
+                .unwrap();
+        assert_eq!(left, 0);
+        assert_eq!(
+            audit_actions(&server, ws, member_id).await,
+            vec![("member.removed".to_owned(), Some(admin_id))]
+        );
+        assert_eq!(
+            send(&server, "DELETE", &remove, &admin, None).await.status,
+            404
+        );
+        // ワークスペースの最後の管理者は外さない
+        let res = send(
+            &server,
+            "DELETE",
+            &format!("/api/admin/organizations/{x}/members/{admin_id}"),
+            &root,
+            None,
+        )
+        .await;
+        assert_eq!(
+            (res.status, res.json_str("error").as_deref()),
+            (409, Some("last_admin"))
+        );
+    })
+    .await;
+}

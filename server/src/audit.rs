@@ -44,6 +44,8 @@ pub mod action {
     pub const MEMBER_ROLE_CHANGED: &str = "member.role_changed";
     pub const MEMBER_REMOVED: &str = "member.removed";
     pub const MEMBER_PERMISSION_CHANGED: &str = "member.permission_changed";
+    /// 組織の管理者が、自分にワークスペースのロールを付けた（INV-ORG-05、Q8）。
+    pub const MEMBER_ROLE_SELF_ASSIGNED: &str = "member.role_self_assigned";
     pub const MEMBER_INVITED: &str = "member.invited";
     pub const INVITATION_REVOKED: &str = "invitation.revoked";
     pub const MEMBER_JOINED: &str = "member.joined";
@@ -167,6 +169,8 @@ pub mod action {
     pub const ORGANIZATION_INVITATION_REVOKED: &str = "organization.invitation_revoked";
     pub const ORGANIZATION_ADMIN_GRANTED: &str = "organization.admin_granted";
     pub const ORGANIZATION_ADMIN_REVOKED: &str = "organization.admin_revoked";
+    /// 組織から外した（その組織のワークスペースの所属もすべて外す。Q16）。
+    pub const ORGANIZATION_MEMBER_REMOVED: &str = "organization.member_removed";
 }
 
 /// 1件を記録する。`workspace_id` が None ならインスタンス全体の記録。
