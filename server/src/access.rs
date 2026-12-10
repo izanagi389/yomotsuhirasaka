@@ -123,6 +123,15 @@ impl Permission {
         }
     }
 
+    /// 組織の管理者が、ロールなしで持つか（Q9・Q14）。記事の中身や訪問者の質問に触れる権限（質問ログ・訂正・
+    /// 編集の引き継ぎ）は、自分にロールを付けたときだけ。テンプレートの切り替えはサーバー管理者が付与するものだけ。
+    pub fn organization_admin_default(self) -> bool {
+        matches!(
+            self,
+            Permission::ViewMembers | Permission::ManageLlm | Permission::PolicySwitches
+        )
+    }
+
     fn bit(self) -> u8 {
         1 << (self as u8)
     }
@@ -187,12 +196,14 @@ pub struct Access {
     pub server_admin: bool,
     /// 個人に付与した権限（所属しているとき）。
     pub grants: Grants,
+    /// そのワークスペースの組織の管理者として扱うか（`administration` を通したときだけ立つ。Q9）。
+    pub organization_admin: bool,
 }
 
 impl Access {
     /// 権限を持つか（ロールの既定か、個人への付与）。所属していないサーバー管理者は、質問ログの閲覧のほかはすべて持つ。
     pub fn has(&self, p: Permission) -> bool {
-        if self.grants.contains(p) {
+        if self.grants.contains(p) || (self.organization_admin && p.organization_admin_default()) {
             return true;
         }
         match self.role {
@@ -284,44 +295,111 @@ pub async fn member(
         role,
         server_admin: acts_as_server_admin(current) && role.is_none(),
         grants: found.map(|(_, g)| g).unwrap_or_default(),
+        organization_admin: false,
     }))
 }
 
-/// ワークスペースの管理者かサーバー管理者で、多要素認証を設定していれば通す（SSOのセッションではCMS側のパスキー。Q131）。
+/// ワークスペースの管理（設定・所属者・キーなど）のための立場。`member` に加えて、そのワークスペースの組織の管理者を、
+/// ロールがなくても通す（Q9）。記事の中身に触れる操作には使わない（組織の管理者は、自分にロールを付けない限り
+/// 記事を読み書きできない。INV-ORG-05）。組織の管理者として通すときは多要素認証を求め、個人トークンではこの立場は取れない。
+pub async fn administration(
+    pool: &PgPool,
+    current: &Current,
+    workspace_id: Uuid,
+) -> Result<Result<Access, Denied>> {
+    let base = match member(pool, current, workspace_id).await? {
+        // サーバー管理者・個人トークン・ワークスペースの管理者は、組織の管理者であっても扱える範囲が変わらない
+        Ok(access)
+            if access.server_admin || current.via_token() || access.role == Some(Role::Admin) =>
+        {
+            return Ok(Ok(access));
+        }
+        Ok(access) => access,
+        Err(Denied::NotFound) if !current.via_token() => Access {
+            workspace_id,
+            role: None,
+            server_admin: false,
+            grants: Grants::default(),
+            organization_admin: false,
+        },
+        Err(d) => return Ok(Err(d)),
+    };
+    let organization_admin =
+        crate::organizations::is_admin_of_workspace(pool, workspace_id, current.user_id).await?;
+    if base.role.is_none() {
+        if !organization_admin {
+            return Ok(Err(Denied::NotFound));
+        }
+        if !current.admin_mfa_satisfied() {
+            return Ok(Err(Denied::MfaRequired));
+        }
+    }
+    // ロールを持つ人は、多要素認証を満たさなければ、組織の管理者としての権限だけを持たない（ロールの範囲は今までどおり）
+    Ok(Ok(Access {
+        organization_admin: organization_admin && current.admin_mfa_satisfied(),
+        ..base
+    }))
+}
+
+impl Access {
+    /// ワークスペースを管理する立場か（管理者のロール・組織の管理者・サーバー管理者）。
+    pub fn administers(&self) -> bool {
+        self.role == Some(Role::Admin) || self.organization_admin || self.server_admin
+    }
+}
+
+/// 管理する立場でなければ拒否し、管理操作として多要素認証を求める。
+fn require_admin(found: Result<Access, Denied>, current: &Current) -> Result<Access, Denied> {
+    let access = found?;
+    if !access.administers() && !acts_as_server_admin(current) {
+        return Err(Denied::Forbidden);
+    }
+    if !current.admin_mfa_satisfied() {
+        return Err(Denied::MfaRequired);
+    }
+    Ok(access)
+}
+
+/// ワークスペースの管理者・その組織の管理者・サーバー管理者で、多要素認証を設定していれば通す
+/// （SSOのセッションではCMS側のパスキー。Q131）。組織の管理者はロールがなくても通る（Q9。既定は通す）。
+/// 記事の中身や訪問者の質問に触れる管理（Q14）には、`workspace_admin_by_role` を使う。
 pub async fn workspace_admin(
     pool: &PgPool,
     current: &Current,
     workspace_id: Uuid,
 ) -> Result<Result<Access, Denied>> {
-    let access = match member(pool, current, workspace_id).await? {
-        Ok(a) => a,
-        Err(d) => return Ok(Err(d)),
-    };
-    if access.role != Some(Role::Admin) && !acts_as_server_admin(current) {
-        return Ok(Err(Denied::Forbidden));
-    }
-    if !current.admin_mfa_satisfied() {
-        return Ok(Err(Denied::MfaRequired));
-    }
-    Ok(Ok(access))
+    Ok(require_admin(
+        administration(pool, current, workspace_id).await?,
+        current,
+    ))
+}
+
+/// ワークスペースの管理者のロールを持つ人かサーバー管理者だけを通す。組織の管理者でも、自分にロールを付けていなければ
+/// 通さない（質問ログ・フックなど、記事の中身や訪問者の質問に触れる管理。Q14）。
+pub async fn workspace_admin_by_role(
+    pool: &PgPool,
+    current: &Current,
+    workspace_id: Uuid,
+) -> Result<Result<Access, Denied>> {
+    Ok(require_admin(
+        member(pool, current, workspace_id).await?,
+        current,
+    ))
 }
 
 /// 所属者の一覧を見られる人なら通す（Q190）。
-/// 管理者とサーバー管理者は管理操作として多要素認証を求める。閲覧の権限を与えられた所属者はそのまま通す。
+/// 管理する立場の人は管理操作として多要素認証を求める。閲覧の権限を与えられた所属者はそのまま通す。
 pub async fn member_list_viewer(
     pool: &PgPool,
     current: &Current,
     workspace_id: Uuid,
 ) -> Result<Result<Access, Denied>> {
-    let access = match member(pool, current, workspace_id).await? {
+    let access = match administration(pool, current, workspace_id).await? {
         Ok(a) => a,
         Err(d) => return Ok(Err(d)),
     };
-    if access.role == Some(Role::Admin) || acts_as_server_admin(current) {
-        if !current.admin_mfa_satisfied() {
-            return Ok(Err(Denied::MfaRequired));
-        }
-        return Ok(Ok(access));
+    if access.administers() || acts_as_server_admin(current) {
+        return Ok(require_admin(Ok(access), current));
     }
     if access.grants.contains(Permission::ViewMembers) {
         Ok(Ok(access))
@@ -330,15 +408,25 @@ pub async fn member_list_viewer(
     }
 }
 
-/// ワークスペースの管理者が、利用者のリセットを発行できるか（Q117、INV-AUTH-14）。
-/// 対象が所属するすべてのワークスペースで、発行する人が管理者であれば true。
+/// ワークスペース・組織の管理者が、利用者のリセットを発行できるか（Q117、INV-AUTH-14、INV-ORG-06）。
+/// 対象が所属するすべてのワークスペースで、発行する人がそのワークスペースの管理者か、その組織の管理者であり、
+/// かつ、対象がワークスペースに所属せずに所属している組織があれば、発行する人がその組織の管理者であれば true。
 pub async fn reset_within_scope(pool: &PgPool, issuer: Uuid, target: Uuid) -> Result<bool> {
     Ok(sqlx::query_scalar(
         "SELECT NOT EXISTS (
              SELECT 1 FROM yomi.memberships t
              WHERE t.user_id = $2
                AND NOT EXISTS (SELECT 1 FROM yomi.memberships c
-                               WHERE c.workspace_id = t.workspace_id AND c.user_id = $1 AND c.role = 'admin'))",
+                               WHERE c.workspace_id = t.workspace_id AND c.user_id = $1 AND c.role = 'admin')
+               AND NOT EXISTS (SELECT 1 FROM yomi.organization_admins oa
+                               WHERE oa.organization_id = t.organization_id AND oa.user_id = $1))
+         AND NOT EXISTS (
+             SELECT 1 FROM yomi.organization_members om
+             WHERE om.user_id = $2
+               AND NOT EXISTS (SELECT 1 FROM yomi.memberships t
+                               WHERE t.user_id = $2 AND t.organization_id = om.organization_id)
+               AND NOT EXISTS (SELECT 1 FROM yomi.organization_admins oa
+                               WHERE oa.organization_id = om.organization_id AND oa.user_id = $1))",
     )
     .bind(issuer)
     .bind(target)
@@ -425,6 +513,7 @@ mod tests {
             role,
             server_admin: role.is_none(),
             grants,
+            organization_admin: false,
         };
         assert!(!access(Some(Role::Editor), Grants::default()).has(Permission::PolicySwitches));
         assert!(access(Some(Role::Editor), Grants::default()).has(Permission::Corrections));
@@ -437,5 +526,28 @@ mod tests {
         assert!(!access(None, Grants::default()).has(Permission::ViewQuestionLog));
         assert!(access(None, Grants::default()).has(Permission::ManageLlm));
         assert_eq!(Grants::from_names(&g.names()), g);
+        // 組織の管理者は、ロールなしで設定の権限を持つが、記事の中身や質問に触れる権限は持たない（Q9・Q14）
+        let organization_admin = Access {
+            workspace_id: Uuid::nil(),
+            role: None,
+            server_admin: false,
+            grants: Grants::default(),
+            organization_admin: true,
+        };
+        for p in [
+            Permission::ViewMembers,
+            Permission::ManageLlm,
+            Permission::PolicySwitches,
+        ] {
+            assert!(organization_admin.has(p), "{p:?}");
+        }
+        for p in [
+            Permission::ViewQuestionLog,
+            Permission::Corrections,
+            Permission::TakeOverEditing,
+            Permission::SwitchTemplate,
+        ] {
+            assert!(!organization_admin.has(p), "{p:?}");
+        }
     }
 }

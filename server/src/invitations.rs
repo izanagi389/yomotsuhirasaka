@@ -320,6 +320,24 @@ pub async fn revoke_involving<'e>(
     Ok(())
 }
 
+/// 組織の中で、ある人が出した招待と、その人宛の招待をすべて失効させる（組織から外したとき）。
+pub async fn revoke_involving_in_organization<'e>(
+    executor: impl PgExecutor<'e>,
+    organization_id: Uuid,
+    user_id: Uuid,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE yomi.invitations SET revoked_at = now()
+         WHERE organization_id = $1 AND accepted_at IS NULL AND revoked_at IS NULL
+           AND (invited_by = $2 OR email = (SELECT email FROM yomi.users WHERE id = $2))",
+    )
+    .bind(organization_id)
+    .bind(user_id)
+    .execute(executor)
+    .await?;
+    Ok(())
+}
+
 /// 招待のリンク。トークンはURLのフラグメントに入れ、サーバーやプロキシのアクセスログに残りにくくする。
 pub fn link(public_url: &str, token: &str) -> String {
     format!(

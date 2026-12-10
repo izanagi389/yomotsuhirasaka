@@ -254,11 +254,68 @@ pub struct IssuedReset {
     reset_url: Option<String>,
 }
 
+/// 管理者がリセットを発行する立場。
+#[derive(Clone, Copy)]
+enum Scope {
+    /// サーバー管理者として、インスタンスの操作で。
+    Instance,
+    /// ワークスペースの管理者（またはその組織の管理者）として。
+    Workspace(Uuid),
+    /// 組織の管理者として（INV-ORG-06）。
+    Organization(Uuid),
+}
+
+impl Scope {
+    /// 発行の記録を残す場所: ワークスペースの監査ログか、インスタンスの記録（組織の操作は、対象の先頭を組織にする）。
+    fn audit_place(self, target: Uuid) -> (Option<Uuid>, Vec<Uuid>) {
+        match self {
+            Scope::Instance => (None, vec![target]),
+            Scope::Workspace(ws) => (Some(ws), vec![target]),
+            Scope::Organization(org) => (None, vec![org, target]),
+        }
+    }
+
+    /// 組織の操作のときの組織。
+    fn organization(self) -> Option<Uuid> {
+        match self {
+            Scope::Organization(org) => Some(org),
+            Scope::Instance | Scope::Workspace(_) => None,
+        }
+    }
+
+    /// 発行する人が、対象の利用者を扱える立場か確かめる（存在を知らせないときは404）。
+    async fn authorize(
+        self,
+        state: &AppState,
+        current: &session::Current,
+        target: Uuid,
+    ) -> Result<(), ApiError> {
+        match self {
+            Scope::Instance => access::server_admin(current)?,
+            Scope::Workspace(ws) => {
+                access::workspace_admin(&state.pool, current, ws).await??;
+                // 対象がこのワークスペースに所属していなければ、存在しないものと同じ（INV-TEN-04）
+                if access::role_in(&state.pool, ws, target).await?.is_none() {
+                    return Err(ApiError::not_found());
+                }
+            }
+            Scope::Organization(org) => {
+                access::organization_admin(&state.pool, current, org).await??;
+                // 対象がこの組織に所属していなければ、存在しないものと同じ（INV-ORG-01）
+                if !crate::organizations::is_member(&state.pool, org, target).await? {
+                    return Err(ApiError::not_found());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 /// 範囲の外の人へのリセットを発行せず、本人に知らせる。管理者への応答は、発行したときと同じ形にする。
 async fn decline_outside_scope(
     state: &AppState,
     current: &session::Current,
-    ws: Uuid,
+    scope: Scope,
     target: Uuid,
     email: &str,
     locale: Option<&str>,
@@ -273,12 +330,13 @@ async fn decline_outside_scope(
     .map_err(anyhow::Error::from)?;
     let notice = mail::reset_declined(email, &state.issuer, locale_of(state, locale));
     mail::enqueue(&mut *tx, &state.keys, state.config.smtp.as_ref(), &notice).await?;
+    let (workspace, targets) = scope.audit_place(target);
     audit::record(
         &mut *tx,
-        Some(ws),
+        workspace,
         Some(current.user_id),
         action::RESET_DECLINED_OUTSIDE_SCOPE,
-        &[target],
+        &targets,
     )
     .await?;
     tx.commit().await.map_err(anyhow::Error::from)?;
@@ -300,24 +358,15 @@ fn server_admin_target() -> ApiError {
     )
 }
 
-/// 管理者によるリセットの発行。`workspace` は、ワークスペースの管理者として発行するときのワークスペース。
+/// 管理者によるリセットの発行。
 async fn issue_reset(
     state: &AppState,
     current: &session::Current,
-    workspace: Option<Uuid>,
+    scope: Scope,
     target: Uuid,
     kind: Kind,
 ) -> Result<(StatusCode, Json<IssuedReset>), ApiError> {
-    match workspace {
-        Some(ws) => {
-            access::workspace_admin(&state.pool, current, ws).await??;
-            // 対象がこのワークスペースに所属していなければ、存在しないものと同じ（INV-TEN-04）
-            if access::role_in(&state.pool, ws, target).await?.is_none() {
-                return Err(ApiError::not_found());
-            }
-        }
-        None => access::server_admin(current)?,
-    }
+    scope.authorize(state, current, target).await?;
     if !current.reauth_fresh {
         return Err(ApiError::reauth_required());
     }
@@ -343,15 +392,17 @@ async fn issue_reset(
     let Some((email, target_is_server_admin, locale, sso_only)) = row else {
         return Err(ApiError::not_found());
     };
-    // ワークスペースの管理者には範囲がある（INV-AUTH-14）。範囲の外（ほかのワークスペースにも所属する人、
-    // サーバー管理者）には発行しない。ただし、応答は発行したときと同じにする（他のワークスペースへの所属や、
+    // ワークスペース・組織の管理者には範囲がある（INV-AUTH-14、INV-ORG-06）。範囲の外（ほかのワークスペースや
+    // ほかの組織にも所属する人、サーバー管理者）には発行しない。ただし、応答は発行したときと同じにする（他のワークスペースへの所属や、
     // サーバー管理者であることを推測させない。第三者の確認の R27）。ここに来るのは SMTP があるときだけなので、
     // 発行したときの応答も、いつもメールでの送付になる
-    if let Some(ws) = workspace.filter(|_| !by_server_admin)
+    if !matches!(scope, Scope::Instance)
+        && !by_server_admin
         && (target_is_server_admin
             || !access::reset_within_scope(&state.pool, current.user_id, target).await?)
     {
-        return decline_outside_scope(state, current, ws, target, &email, locale.as_deref()).await;
+        return decline_outside_scope(state, current, scope, target, &email, locale.as_deref())
+            .await;
     }
     if target_is_server_admin {
         return Err(server_admin_target());
@@ -398,6 +449,7 @@ async fn issue_reset(
             )
         }
     };
+    let (workspace, targets) = scope.audit_place(target);
     let notify_in_workspace = match workspace {
         Some(ws) => kind == Kind::Password && admin_in(ws).await?,
         None => false,
@@ -407,18 +459,22 @@ async fn issue_reset(
         workspace,
         Some(current.user_id),
         what,
-        &[target],
+        &targets,
         notify_in_workspace,
     )
     .await?;
-    // サーバー管理者がインスタンスの操作として発行したときも、対象が所属するワークスペースの監査ログに残す（Q122、INV-AUD-05）
+    // インスタンス・組織の操作として発行したときも、対象が所属するワークスペース（組織の操作では、その組織の中の
+    // ワークスペース）の監査ログに残す（Q122、INV-AUD-05）
     if workspace.is_none() {
-        let member_of: Vec<Uuid> =
-            sqlx::query_scalar("SELECT workspace_id FROM yomi.memberships WHERE user_id = $1")
-                .bind(target)
-                .fetch_all(&mut *tx)
-                .await
-                .map_err(anyhow::Error::from)?;
+        let member_of: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT workspace_id FROM yomi.memberships
+             WHERE user_id = $1 AND ($2::uuid IS NULL OR organization_id = $2)",
+        )
+        .bind(target)
+        .bind(scope.organization())
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(anyhow::Error::from)?;
         for ws in member_of {
             let notify = kind == Kind::Password && admin_in(ws).await?;
             audit::record_notify(
@@ -449,7 +505,7 @@ pub async fn issue_password_reset_in_workspace(
     Path((ws, user)): Path<(String, String)>,
 ) -> Result<(StatusCode, Json<IssuedReset>), ApiError> {
     let (ws, user) = (parse_id(&ws)?, parse_id(&user)?);
-    issue_reset(&state, &current, Some(ws), user, Kind::Password).await
+    issue_reset(&state, &current, Scope::Workspace(ws), user, Kind::Password).await
 }
 
 pub async fn issue_mfa_reset_in_workspace(
@@ -458,7 +514,7 @@ pub async fn issue_mfa_reset_in_workspace(
     Path((ws, user)): Path<(String, String)>,
 ) -> Result<(StatusCode, Json<IssuedReset>), ApiError> {
     let (ws, user) = (parse_id(&ws)?, parse_id(&user)?);
-    issue_reset(&state, &current, Some(ws), user, Kind::Mfa).await
+    issue_reset(&state, &current, Scope::Workspace(ws), user, Kind::Mfa).await
 }
 
 pub async fn issue_password_reset(
@@ -466,7 +522,14 @@ pub async fn issue_password_reset(
     AuthSession(current): AuthSession,
     Path(user): Path<String>,
 ) -> Result<(StatusCode, Json<IssuedReset>), ApiError> {
-    issue_reset(&state, &current, None, parse_id(&user)?, Kind::Password).await
+    issue_reset(
+        &state,
+        &current,
+        Scope::Instance,
+        parse_id(&user)?,
+        Kind::Password,
+    )
+    .await
 }
 
 pub async fn issue_mfa_reset(
@@ -474,5 +537,37 @@ pub async fn issue_mfa_reset(
     AuthSession(current): AuthSession,
     Path(user): Path<String>,
 ) -> Result<(StatusCode, Json<IssuedReset>), ApiError> {
-    issue_reset(&state, &current, None, parse_id(&user)?, Kind::Mfa).await
+    issue_reset(
+        &state,
+        &current,
+        Scope::Instance,
+        parse_id(&user)?,
+        Kind::Mfa,
+    )
+    .await
+}
+
+pub async fn issue_password_reset_in_organization(
+    State(state): State<AppState>,
+    AuthSession(current): AuthSession,
+    Path((org, user)): Path<(String, String)>,
+) -> Result<(StatusCode, Json<IssuedReset>), ApiError> {
+    let (org, user) = (parse_id(&org)?, parse_id(&user)?);
+    issue_reset(
+        &state,
+        &current,
+        Scope::Organization(org),
+        user,
+        Kind::Password,
+    )
+    .await
+}
+
+pub async fn issue_mfa_reset_in_organization(
+    State(state): State<AppState>,
+    AuthSession(current): AuthSession,
+    Path((org, user)): Path<(String, String)>,
+) -> Result<(StatusCode, Json<IssuedReset>), ApiError> {
+    let (org, user) = (parse_id(&org)?, parse_id(&user)?);
+    issue_reset(&state, &current, Scope::Organization(org), user, Kind::Mfa).await
 }

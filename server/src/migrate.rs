@@ -241,7 +241,7 @@ pub const TABLE_PRIVILEGES: &[(&str, &str)] = &[
     // サーバー管理者が組織を作り・変え・消す（組織の削除は、ワークスペースをすべて消してから）
     ("organizations", "SELECT, INSERT, UPDATE, DELETE"),
     // 招待の承諾とインスタンスのIdPのJITで所属させる。組織から外す操作は、組織の管理者の権限とともに付ける
-    ("organization_members", "SELECT, INSERT"),
+    ("organization_members", "SELECT, INSERT, DELETE"),
     // 組織の管理者の付与と取り上げ
     ("organization_admins", "SELECT, INSERT, DELETE"),
     ("audit_log", "SELECT, INSERT"),

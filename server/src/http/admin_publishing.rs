@@ -57,7 +57,8 @@ pub(super) async fn holder(
     ws: Uuid,
     permission: Permission,
 ) -> Result<Access, ApiError> {
-    let access = reader(state, current, ws).await?;
+    // 組織の管理者は、ロールがなくても、組織の管理者の既定の権限（設定）だけを持つ（Q9・Q14。`Permission::organization_admin_default`）
+    let access = access::administration(&state.pool, current, ws).await??;
     if !access.has(permission) {
         return Err(access::Denied::Forbidden.into());
     }

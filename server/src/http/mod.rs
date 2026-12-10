@@ -19,6 +19,7 @@ pub mod admin_media;
 pub mod admin_mfa;
 pub mod admin_notifications;
 pub mod admin_oidc;
+pub mod admin_organization_members;
 pub mod admin_organizations;
 pub mod admin_previews;
 pub mod admin_publishing;
@@ -472,6 +473,22 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/organizations/{org}/admins/{user}",
             put(admin_organizations::grant_admin).delete(admin_organizations::revoke_admin),
+        )
+        .route(
+            "/organizations/{org}/members/{user}",
+            delete(admin_organization_members::remove_member),
+        )
+        .route(
+            "/organizations/{org}/members/{user}/password-reset",
+            post(admin_resets::issue_password_reset_in_organization),
+        )
+        .route(
+            "/organizations/{org}/members/{user}/mfa-reset",
+            post(admin_resets::issue_mfa_reset_in_organization),
+        )
+        .route(
+            "/organizations/{org}/workspaces/{ws}/members/me",
+            put(admin_organization_members::assign_own_role),
         )
         .route(
             "/workspaces",

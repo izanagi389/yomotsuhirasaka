@@ -35,11 +35,11 @@ use crate::{invitations, organizations};
 
 const RFC3339: &str = r#"'YYYY-MM-DD"T"HH24:MI:SS"Z"'"#;
 
-fn parse_id(raw: &str) -> Result<Uuid, ApiError> {
+pub(super) fn parse_id(raw: &str) -> Result<Uuid, ApiError> {
     Uuid::parse_str(raw).map_err(|_| ApiError::not_found())
 }
 
-fn require_reauth(current: &Current) -> Result<(), ApiError> {
+pub(super) fn require_reauth(current: &Current) -> Result<(), ApiError> {
     if current.reauth_fresh {
         Ok(())
     } else {

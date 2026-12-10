@@ -654,7 +654,8 @@
         "joined": "所属",
         "permission_changed": "閲覧の権限を変更",
         "removed": "所属から外す",
-        "role_changed": "ロールを変更"
+        "role_changed": "ロールを変更",
+        "role_self_assigned": "組織の管理者が自分にロールを付与"
       },
       "mfa_reset": {
         "completed": "多要素認証のリセットを完了",
