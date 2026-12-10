@@ -269,6 +269,7 @@ pub async fn resolve(
                 s.auth_method = 'oidc',
                 s.reauth_method,
                 u.is_server_admin OR EXISTS (SELECT 1 FROM yomi.memberships m WHERE m.user_id = u.id AND m.role = 'admin')
+                    OR EXISTS (SELECT 1 FROM yomi.organization_admins oa WHERE oa.user_id = u.id)
          FROM yomi.sessions s JOIN yomi.users u ON u.id = s.user_id
          WHERE s.token_hash = $1
            AND NOT s.mfa_pending

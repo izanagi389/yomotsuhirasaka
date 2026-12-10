@@ -63,3 +63,157 @@ pub async fn adopt_first_default_admin(
         .await?;
     Ok(true)
 }
+
+/// 組織の管理者か。
+pub async fn is_admin(
+    executor: impl PgExecutor<'_>,
+    organization_id: Uuid,
+    user_id: Uuid,
+) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM yomi.organization_admins WHERE organization_id = $1 AND user_id = $2)",
+    )
+    .bind(organization_id)
+    .bind(user_id)
+    .fetch_one(executor)
+    .await?)
+}
+
+/// 組織の短い名前（ログインの入口 `/admin/login?org=<slug>` で使う）として使えるか。DBの制約と同じ規則。
+pub fn valid_slug(slug: &str) -> bool {
+    let bytes = slug.as_bytes();
+    (1..=64).contains(&bytes.len())
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+        && bytes.first() != Some(&b'-')
+        && bytes.last() != Some(&b'-')
+}
+
+/// 組織の表示名の長さの上限（DBの制約と同じ）。
+pub const MAX_NAME_CHARS: usize = 200;
+
+pub fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().count() <= MAX_NAME_CHARS
+        && !name.chars().any(char::is_control)
+}
+
+/// 組織の管理者にする。組織の所属者でなければ false（所属は招待の承諾でだけ作る）。
+pub async fn grant_admin(
+    executor: impl PgExecutor<'_>,
+    organization_id: Uuid,
+    user_id: Uuid,
+) -> Result<bool> {
+    let done = sqlx::query(
+        "INSERT INTO yomi.organization_admins (organization_id, user_id)
+         SELECT organization_id, user_id FROM yomi.organization_members
+         WHERE organization_id = $1 AND user_id = $2
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(organization_id)
+    .bind(user_id)
+    .execute(executor)
+    .await?;
+    Ok(done.rows_affected() == 1)
+}
+
+/// 組織の管理者から外す。管理者でなければ false。
+pub async fn revoke_admin(
+    executor: impl PgExecutor<'_>,
+    organization_id: Uuid,
+    user_id: Uuid,
+) -> Result<bool> {
+    let done = sqlx::query(
+        "DELETE FROM yomi.organization_admins WHERE organization_id = $1 AND user_id = $2",
+    )
+    .bind(organization_id)
+    .bind(user_id)
+    .execute(executor)
+    .await?;
+    Ok(done.rows_affected() == 1)
+}
+
+/// 組織のワークスペースのID（作った順）。
+pub async fn workspace_ids(
+    executor: impl PgExecutor<'_>,
+    organization_id: Uuid,
+) -> Result<Vec<Uuid>> {
+    Ok(sqlx::query_scalar(
+        "SELECT id FROM yomi.workspaces WHERE organization_id = $1 ORDER BY created_at, id",
+    )
+    .bind(organization_id)
+    .fetch_all(executor)
+    .await?)
+}
+
+/// 組織にワークスペースを1つ加えてよいか（ワークスペースを作るトランザクションの中で呼ぶ）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Room {
+    Available,
+    /// 組織がない、または削除を始めた。
+    Gone,
+    /// ワークスペースの数の上限に達した（INV-ORG-03）。
+    LimitReached,
+}
+
+/// ワークスペースを1つ加えてよいかを確かめる。同じ組織への作成と削除の開始を、このトランザクションの終わりまで待たせる
+/// （同時に作っても上限を超えないため。INV-ORG-03）。
+pub async fn reserve_workspace(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    organization_id: Uuid,
+) -> Result<Room> {
+    lock_workspaces(tx, organization_id).await?;
+    let row: Option<(Option<i32>, bool, i64)> = sqlx::query_as(
+        "SELECT o.max_workspaces, o.deleting_at IS NOT NULL,
+                (SELECT count(*) FROM yomi.workspaces w WHERE w.organization_id = o.id)
+         FROM yomi.organizations o WHERE o.id = $1",
+    )
+    .bind(organization_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(match row {
+        None | Some((_, true, _)) => Room::Gone,
+        Some((Some(max), false, count)) if count >= i64::from(max) => Room::LimitReached,
+        Some(_) => Room::Available,
+    })
+}
+
+/// 組織のワークスペースの作成と削除の開始を、1つずつにする助言ロック（トランザクションの終わりまで）。
+async fn lock_workspaces(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    organization_id: Uuid,
+) -> Result<()> {
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtextextended('yomi:organization-workspaces:' || $1::text, 0))",
+    )
+    .bind(organization_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// 組織の削除を始める（以後、その組織にワークスペースを作らない）。組織がなければ false。
+pub async fn begin_deletion(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    organization_id: Uuid,
+) -> Result<bool> {
+    lock_workspaces(tx, organization_id).await?;
+    let done = sqlx::query(
+        "UPDATE yomi.organizations SET deleting_at = coalesce(deleting_at, now()) WHERE id = $1",
+    )
+    .bind(organization_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(done.rows_affected() == 1)
+}
+
+/// 利用者が所属している組織のID。
+pub async fn of_user(executor: impl PgExecutor<'_>, user_id: Uuid) -> Result<Vec<Uuid>> {
+    Ok(sqlx::query_scalar(
+        "SELECT organization_id FROM yomi.organization_members WHERE user_id = $1 ORDER BY organization_id",
+    )
+    .bind(user_id)
+    .fetch_all(executor)
+    .await?)
+}

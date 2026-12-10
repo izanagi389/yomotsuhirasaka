@@ -346,6 +346,46 @@ pub async fn reset_within_scope(pool: &PgPool, issuer: Uuid, target: Uuid) -> Re
     .await?)
 }
 
+/// 組織に対する、ログイン中の利用者の立場。
+#[derive(Debug, Clone, Copy)]
+pub struct OrganizationAccess {
+    pub organization_id: Uuid,
+    /// サーバー管理者として操作しているか（その組織の管理者でなくても）。
+    pub server_admin: bool,
+}
+
+/// 組織の管理者かサーバー管理者で、多要素認証を設定していれば通す（11-permissions-and-audit.md「組織」）。
+/// 組織の管理者でなければ、存在しない組織と同じ404にする（ほかの組織の存在を知らせない。INV-ORG-01、Q2）。
+/// 個人トークンでは、組織の操作はできない（トークンの権限はワークスペースの範囲だけ）。
+pub async fn organization_admin(
+    pool: &PgPool,
+    current: &Current,
+    organization_id: Uuid,
+) -> Result<Result<OrganizationAccess, Denied>> {
+    if current.via_token() {
+        return Ok(Err(Denied::NotFound));
+    }
+    let server_admin = acts_as_server_admin(current);
+    let allowed: bool = if server_admin {
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM yomi.organizations WHERE id = $1)")
+            .bind(organization_id)
+            .fetch_one(pool)
+            .await?
+    } else {
+        crate::organizations::is_admin(pool, organization_id, current.user_id).await?
+    };
+    if !allowed {
+        return Ok(Err(Denied::NotFound));
+    }
+    if !current.admin_mfa_satisfied() {
+        return Ok(Err(Denied::MfaRequired));
+    }
+    Ok(Ok(OrganizationAccess {
+        organization_id,
+        server_admin,
+    }))
+}
+
 /// サーバー管理者で、多要素認証を設定していれば通す。
 pub fn server_admin(current: &Current) -> Result<(), Denied> {
     // インスタンス全体の操作は、個人トークンではできない（デプロイの範囲は、デプロイの機能とともに扱う）

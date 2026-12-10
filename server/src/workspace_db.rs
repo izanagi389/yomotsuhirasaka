@@ -12,6 +12,7 @@ use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::db::Ident;
+use crate::organizations::{self, Room};
 
 /// ワークスペースのロールで実行する文の時間の上限（Q120）。
 /// ロールに ALTER ROLE ... SET を付けても SET ROLE では効かないため、トランザクションごとに設定する。
@@ -37,6 +38,7 @@ impl WorkspaceDb {
 }
 
 /// ワークスペースを登録し、そのスキーマとロールを作る。移行・ロールの作成用の接続で呼ぶ（Q173, Q179）。
+/// 組織がない・削除中・ワークスペースの数の上限に達したときは、何も作らずに `Err(Room)` を返す。
 pub async fn provision(
     migration: &PgPool,
     app_role: &Ident,
@@ -44,10 +46,15 @@ pub async fn provision(
     workspace_id: Uuid,
     name: &str,
     template: &str,
-) -> Result<WorkspaceDb> {
+) -> Result<Result<WorkspaceDb, Room>> {
     let db = WorkspaceDb::names_for(workspace_id);
     let (schema, role) = (&db.schema, &db.role);
     let mut tx = migration.begin().await?;
+    // 組織の上限と削除の開始を、作成と同じトランザクションで確かめる（同時に作っても上限を超えない。INV-ORG-03）
+    match organizations::reserve_workspace(&mut tx, organization_id).await? {
+        Room::Available => {}
+        refused => return Ok(Err(refused)),
+    }
     for sql in [
         format!("CREATE ROLE {role} NOLOGIN NOINHERIT"),
         format!("CREATE SCHEMA {schema}"),
@@ -80,7 +87,7 @@ pub async fn provision(
     let mut conn = migration.acquire().await?;
     upgrade_base(&mut conn, &db).await?;
     crate::search::ensure_keyword_index(&mut conn, &db).await?;
-    Ok(db)
+    Ok(Ok(db))
 }
 
 /// ワークスペースを完全に削除する（11-permissions-and-audit.md「ワークスペースと利用者」、INV-TEN-08、INV-DB-05）。

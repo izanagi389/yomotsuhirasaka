@@ -327,20 +327,31 @@ pub mod notify {
 }
 
 /// 招待のメール。リンクにはトークンが入るので、ジョブの中身は暗号化して保存される。
+/// 招待先（ワークスペースか組織か）と、その名前。
+#[derive(Debug, Clone, Copy)]
+pub enum InvitationPlace<'a> {
+    Workspace(&'a str),
+    Organization(&'a str),
+}
+
 pub fn invitation(
     to: &str,
     site: &str,
-    workspace_name: &str,
+    place: InvitationPlace<'_>,
     link: &str,
     expires_at: &str,
     locale: crate::locale::Locale,
 ) -> Mail {
     use crate::locale::Locale;
+    let (workspace_name, kind_en, kind_ja) = match place {
+        InvitationPlace::Workspace(name) => (name, "workspace", "ワークスペース"),
+        InvitationPlace::Organization(name) => (name, "organization", "組織"),
+    };
     let (subject, body) = match locale {
         Locale::En => (
             format!("[{site}] Invitation to {workspace_name}"),
             format!(
-                "You have been invited to the workspace \"{workspace_name}\". Open the link below to accept.\n\n\
+                "You have been invited to the {kind_en} \"{workspace_name}\". Open the link below to accept.\n\n\
                  {link}\n\n\
                  This link can be used once and expires at {expires_at} (UTC).\n\n\
                  If you were not expecting this, you can ignore this email.\n"
@@ -349,7 +360,7 @@ pub fn invitation(
         Locale::Ja => (
             format!("[{site}] {workspace_name} への招待"),
             format!(
-                "ワークスペース「{workspace_name}」に招待されました。次のリンクを開いて承諾してください。\n\n\
+                "{kind_ja}「{workspace_name}」に招待されました。次のリンクを開いて承諾してください。\n\n\
                  {link}\n\n\
                  このリンクは一度だけ使え、{expires_at}（UTC）に期限が切れます。\n\n\
                  心当たりがない場合は、このメールを無視してください。\n"

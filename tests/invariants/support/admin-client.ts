@@ -7,7 +7,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AdminOperation, AnswerError, AnswerSettings, AssistBudget, AssistSettings, ConflictCheck, EntryAssistKind, EntryAssistResult, WorkspaceLlm, QuestionCandidate, QuestionLogSettings, AnswerEvent, AnswerResult, AnswerSource, AnswerStatus, ApiKeyScope, AuditEntry, AuditFilter, Auth, YomiClient, Credentials, Draft, EmbeddingBudget, EmbeddingSwitchStatus, EntryInput, HeavyPermission, ListConditions, QuerySpec, RegisteredQuery, IssuedSecret, SearchHit, SearchMode, SearchResult, RelatedEntry, RelatedSettings, LoginOptions, Member, OperationTarget, PasskeyHandle, RequestExtras, Session, TokenScope, SourceDiff, TemplateMapping, TodoItem, TranslationInfo, UploadFile, UrlChange, VersionInfo, WorkspaceLimits, WorkspaceRole } from "./driver.js";
+import type { AdminOperation, AnswerError, AnswerSettings, AssistBudget, AssistSettings, ConflictCheck, EntryAssistKind, EntryAssistResult, WorkspaceLlm, QuestionCandidate, QuestionLogSettings, AnswerEvent, AnswerResult, AnswerSource, AnswerStatus, ApiKeyScope, AuditEntry, AuditFilter, Auth, YomiClient, Credentials, Draft, EmbeddingBudget, EmbeddingSwitchStatus, EntryInput, HeavyPermission, ListConditions, QuerySpec, RegisteredQuery, IssuedSecret, SearchHit, SearchMode, SearchResult, RelatedEntry, RelatedSettings, LoginOptions, Member, OperationTarget, Organization, OrganizationCaps, PasskeyHandle, RequestExtras, Session, TokenScope, SourceDiff, TemplateMapping, TodoItem, TranslationInfo, UploadFile, UrlChange, VersionInfo, WorkspaceLimits, WorkspaceRole } from "./driver.js";
 import type { TiptapDoc } from "./body.js";
 import { mailCursor, waitForToken } from "./mail.js";
 import { isSuccess, parseSetCookie, toHttpResponse, type HttpResponse } from "./http.js";
@@ -50,6 +50,22 @@ class SetupError extends Error {
     super(`${what} に失敗しました: 状態コード ${res.status}: ${res.text.slice(0, 500)}`);
     this.name = "SetupError";
   }
+}
+
+/** 組織の表示名から、組織の短い名前（slug。英小文字・数字・ハイフン、64文字まで）を作る。 */
+function slugOf(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 64)
+    .replace(/-+$/, "");
+}
+
+function organizationOf(res: HttpResponse): Organization {
+  const { id, slug, name } = JSON.parse(res.text) as { id?: unknown; slug?: unknown; name?: unknown };
+  if (typeof id !== "string" || typeof slug !== "string" || typeof name !== "string") throw new SetupError("組織の応答の読み取り", res);
+  return { id, slug, name };
 }
 
 function ensure(what: string, res: HttpResponse): HttpResponse {
@@ -862,9 +878,14 @@ export function connectAdmin(baseUrl: string, todo: (what: string) => never): Yo
 
   /** 招待し、トークンを受け取る。SMTPがなければ応答のリンクから、あればメールから取り出す。 */
   async function inviteAndGetToken(adminSession: Session, workspaceId: string, email: string, role: WorkspaceRole): Promise<string> {
+    return tokenOfInvitation(email, () => inviteRaw(adminSession, workspaceId, email, role));
+  }
+
+  /** 招待を送り（`send`）、トークンを受け取る。ワークスペースへの招待と組織への招待で共通。 */
+  async function tokenOfInvitation(email: string, send: () => Promise<HttpResponse>): Promise<string> {
     // メールで届く場合に備え、招待の前に届いているメールを覚えておく（メールの受け口がない環境では null）
     const seen = await mailCursor(email).catch(() => null);
-    const res = ensure("招待", await inviteRaw(adminSession, workspaceId, email, role));
+    const res = ensure("招待", await send());
     const { inviteUrl } = JSON.parse(res.text) as { inviteUrl?: unknown };
     if (typeof inviteUrl === "string") {
       const token = new URL(inviteUrl).hash.match(/token=([^&]+)/)?.[1];
@@ -1326,18 +1347,18 @@ export function connectAdmin(baseUrl: string, todo: (what: string) => never): Yo
     },
     changePasswordRaw,
     createWorkspaceRaw(auth: Auth, name: string, options: { organizationId?: string } = {}): Promise<HttpResponse> {
-      // 組織を指定した作成は、組織の層（M5）を実装するまでない（黙って既定の組織に作らない）
-      if (options.organizationId !== undefined) return todo("YomiClient.createWorkspaceRaw（組織の指定）");
-      return request("POST", `${ADMIN}/workspaces`, { auth, body: { name } });
+      return request("POST", `${ADMIN}/workspaces`, { auth, body: { name, organizationId: options.organizationId } });
     },
     deleteWorkspaceRaw: (auth: Auth, workspaceId: string, options: { confirmName?: string }) =>
       request("DELETE", `${ADMIN}/workspaces/${workspaceId}`, { auth, body: options }),
     // テンプレートを指定しなければ、テスト環境でデプロイ済みの BASE_TEMPLATE を使う（README「テスト環境」）
     async createWorkspace(s: Session, name: string, options: { template?: string; organizationId?: string } = {}): Promise<{ id: string }> {
-      if (options.organizationId !== undefined) return todo("YomiClient.createWorkspace（組織の指定）");
       const res = ensure(
         "ワークスペースの作成",
-        await request("POST", `${ADMIN}/workspaces`, { auth: session(s), body: { name, template: options.template ?? BASE_TEMPLATE.name } }),
+        await request("POST", `${ADMIN}/workspaces`, {
+          auth: session(s),
+          body: { name, template: options.template ?? BASE_TEMPLATE.name, organizationId: options.organizationId },
+        }),
       );
       const { id } = JSON.parse(res.text) as { id?: unknown };
       if (typeof id !== "string") throw new SetupError("ワークスペースの作成の応答の読み取り", res);
@@ -1449,6 +1470,43 @@ export function connectAdmin(baseUrl: string, todo: (what: string) => never): Yo
         member.totpSecret = await implemented.enrollTotp(session, member);
       }
       return member;
+    },
+    // --- 組織（server/src/http/admin_organizations.rs） ---
+    // 組織の短い名前（slug）は、表示名から作る（英小文字・数字・ハイフン）
+    createOrganizationRaw(auth: Auth, name: string, options: { caps?: OrganizationCaps } = {}): Promise<HttpResponse> {
+      return request("POST", `${ADMIN}/organizations`, { auth, body: { slug: slugOf(name), name, caps: options.caps } });
+    },
+    async createOrganization(s: Session, name: string, options: { caps?: OrganizationCaps } = {}): Promise<Organization> {
+      const res = ensure("組織の作成", await implemented.createOrganizationRaw(session(s), name, options));
+      return organizationOf(res);
+    },
+    deleteOrganizationRaw(auth: Auth, organizationId: string, options: { confirmName?: string }): Promise<HttpResponse> {
+      return request("DELETE", `${ADMIN}/organizations/${organizationId}`, { auth, body: options });
+    },
+    async setOrganizationCaps(s: Session, organizationId: string, caps: OrganizationCaps): Promise<void> {
+      ensure("組織の上限の変更", await request("PATCH", `${ADMIN}/organizations/${organizationId}`, { auth: session(s), body: { caps } }));
+    },
+    async createOrganizationAdmin(s: Session, organizationId: string): Promise<Member> {
+      const email = `org-admin-${randomUUID().slice(0, 12)}@inv.test`;
+      const token = await tokenOfInvitation(email, () =>
+        request("POST", `${ADMIN}/organizations/${organizationId}/invitations`, { auth: session(s), body: { email } }),
+      );
+      const password = `inv-${randomUUID()}`;
+      const accepted = ensure("組織への招待の承諾", await acceptInviteRaw(token, { newPassword: password }));
+      const { userId } = JSON.parse(accepted.text) as { userId?: unknown };
+      if (typeof userId !== "string") throw new SetupError("組織への招待の承諾の応答の読み取り", accepted);
+      const member: Member = { email, password, userId };
+      member.totpSecret = await implemented.enrollTotp(await login(member), member);
+      ensure("組織の管理者の付与", await request("PUT", `${ADMIN}/organizations/${organizationId}/admins/${userId}`, { auth: session(s) }));
+      return member;
+    },
+    organizationWorkspacesRaw: (auth: Auth, organizationId: string) => request("GET", `${ADMIN}/organizations/${organizationId}/workspaces`, { auth }),
+    organizationMembersRaw: (auth: Auth, organizationId: string) => request("GET", `${ADMIN}/organizations/${organizationId}/members`, { auth }),
+    async userOrganizations(s: Session, userId: string): Promise<string[]> {
+      const res = ensure("利用者の組織の取得", await request("GET", `${ADMIN}/users/${userId}/organizations`, { auth: session(s) }));
+      const ids = JSON.parse(res.text) as unknown;
+      if (!Array.isArray(ids) || !ids.every((id) => typeof id === "string")) throw new SetupError("利用者の組織の読み取り", res);
+      return ids as string[];
     },
     // サーバー上のCLI（create-server-admin）で作る。パスワードはCLIが作って一度だけ表示する
     async createServerAdmin(options: { mfa: boolean }): Promise<Member> {

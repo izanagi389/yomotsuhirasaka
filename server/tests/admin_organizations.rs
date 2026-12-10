@@ -1,0 +1,281 @@
+//! 組織の管理APIの結合テスト（本物のPostgreSQLとHTTPを使う）。
+//!
+//! 環境変数 `YOMI_TEST_PG_SUPERUSER_URL` があるときだけ実行する。
+//! 組織の約束そのもの（INV-ORG-*）は tests/invariants/ が外から確かめる。ここでは部品の振る舞いと境界を確かめる。
+
+mod common;
+
+use common::server::*;
+use common::with_scratch;
+use uuid::Uuid;
+
+async fn user(server: &Server, email: &str, server_admin: bool, mfa: bool) -> (Uuid, Login) {
+    create_user(&server.pool, email, server_admin).await;
+    let s = login(server, email, PASSWORD).await;
+    if mfa {
+        enroll(server, &s).await;
+    }
+    let id: Uuid = sqlx::query_scalar("SELECT id FROM yomi.users WHERE email = $1")
+        .bind(email)
+        .fetch_one(&server.pool)
+        .await
+        .unwrap();
+    (id, s)
+}
+
+async fn create_org(server: &Server, root: &Login, slug: &str, caps: &str) -> Uuid {
+    let res = send(
+        server,
+        "POST",
+        "/api/admin/organizations",
+        root,
+        Some(&format!(
+            "{{\"slug\":\"{slug}\",\"name\":\"Org {slug}\",\"caps\":{caps}}}"
+        )),
+    )
+    .await;
+    assert_eq!(res.status, 201, "{}", res.body);
+    res.json_str("id").unwrap().parse().unwrap()
+}
+
+/// 組織に招待し、新しい利用者として承諾させ、TOTPを設定してログインした状態にする。
+async fn join_org(server: &Server, root: &Login, org: Uuid, email: &str) -> (Uuid, Login) {
+    let res = send(
+        server,
+        "POST",
+        &format!("/api/admin/organizations/{org}/invitations"),
+        root,
+        Some(&format!("{{\"email\":\"{email}\"}}")),
+    )
+    .await;
+    assert_eq!(res.status, 201, "{}", res.body);
+    let url = res.json_str("inviteUrl").unwrap();
+    let token = url.split("token=").nth(1).unwrap().to_owned();
+    let res = request(
+        server,
+        "POST",
+        "/api/admin/invitations/accept",
+        &[("X-Forwarded-For", "198.18.30.1")],
+        Some(&format!(
+            "{{\"token\":\"{token}\",\"newPassword\":\"{PASSWORD}\"}}"
+        )),
+    )
+    .await;
+    assert_eq!(res.status, 201, "{}", res.body);
+    assert_eq!(res.json_str("organizationId"), Some(org.to_string()));
+    let id: Uuid = res.json_str("userId").unwrap().parse().unwrap();
+    let s = login(server, email, PASSWORD).await;
+    enroll(server, &s).await;
+    (id, s)
+}
+
+async fn create_ws_in(server: &Server, s: &Login, org: Uuid, name: &str) -> Resp {
+    send(
+        server,
+        "POST",
+        "/api/admin/workspaces",
+        s,
+        Some(&format!(
+            "{{\"name\":\"{name}\",\"organizationId\":\"{org}\"}}"
+        )),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn organization_admins_manage_only_their_organization() {
+    with_scratch(|app, migration| async move {
+        let server = start(config(&app, &migration)).await;
+        let (_, root) = user(&server, "root@example.test", true, true).await;
+        let x = create_org(&server, &root, "x", "{\"workspaces\":1}").await;
+        let y = create_org(&server, &root, "y", "{}").await;
+        // 同じ slug は使えない
+        let res = send(
+            &server,
+            "POST",
+            "/api/admin/organizations",
+            &root,
+            Some("{\"slug\":\"x\",\"name\":\"X2\"}"),
+        )
+        .await;
+        assert_eq!(
+            (res.status, res.json_str("error").as_deref()),
+            (409, Some("slug_taken"))
+        );
+
+        let (x_admin_id, x_admin) = join_org(&server, &root, x, "x-admin@example.test").await;
+        // 所属者でなければ管理者にできない
+        let res = send(
+            &server,
+            "PUT",
+            &format!("/api/admin/organizations/{y}/admins/{x_admin_id}"),
+            &root,
+            None,
+        )
+        .await;
+        assert_eq!(res.status, 404, "{}", res.body);
+        let res = send(
+            &server,
+            "PUT",
+            &format!("/api/admin/organizations/{x}/admins/{x_admin_id}"),
+            &root,
+            None,
+        )
+        .await;
+        assert_eq!(res.status, 204, "{}", res.body);
+
+        // 組織の管理者は組織を作れず、ほかの組織は存在しないものと同じに見える
+        let res = send(
+            &server,
+            "POST",
+            "/api/admin/organizations",
+            &x_admin,
+            Some("{\"slug\":\"z\",\"name\":\"Z\"}"),
+        )
+        .await;
+        assert_eq!(res.status, 403, "{}", res.body);
+        let to_y = get(
+            &server,
+            &format!("/api/admin/organizations/{y}/members"),
+            &x_admin,
+        )
+        .await;
+        let nobody = get(
+            &server,
+            &format!("/api/admin/organizations/{}/members", Uuid::new_v4()),
+            &x_admin,
+        )
+        .await;
+        assert_eq!((to_y.status, &to_y.body), (nobody.status, &nobody.body));
+        assert_eq!(to_y.status, 404);
+        let res = create_ws_in(&server, &x_admin, y, "in-y").await;
+        assert_eq!(res.status, 404, "{}", res.body);
+        let list = get(&server, "/api/admin/organizations", &x_admin).await;
+        assert!(list.body.contains(&x.to_string()) && !list.body.contains(&y.to_string()));
+
+        // 上限まではワークスペースを作れ、上限に達すると断られる
+        let res = create_ws_in(&server, &x_admin, x, "in-x").await;
+        assert_eq!(res.status, 201, "{}", res.body);
+        assert_eq!(res.json_str("organizationId"), Some(x.to_string()));
+        let ws: Uuid = res.json_str("id").unwrap().parse().unwrap();
+        let res = create_ws_in(&server, &x_admin, x, "in-x-2").await;
+        assert_eq!(
+            (res.status, res.json_str("error").as_deref()),
+            (409, Some("workspace_limit_reached"))
+        );
+        let members = get(
+            &server,
+            &format!("/api/admin/organizations/{x}/members"),
+            &x_admin,
+        )
+        .await;
+        assert!(
+            members.body.contains("x-admin@example.test"),
+            "{}",
+            members.body
+        );
+        let workspaces = get(
+            &server,
+            &format!("/api/admin/organizations/{x}/workspaces"),
+            &x_admin,
+        )
+        .await;
+        assert!(
+            workspaces.body.contains(&ws.to_string()),
+            "{}",
+            workspaces.body
+        );
+
+        // 自分の組織のワークスペースは、名前を入れて削除できる
+        let res = send(
+            &server,
+            "DELETE",
+            &format!("/api/admin/workspaces/{ws}"),
+            &x_admin,
+            Some("{\"confirmName\":\"in-x\"}"),
+        )
+        .await;
+        assert_eq!(res.status, 204, "{}", res.body);
+        let orgs: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT organization_id FROM yomi.organization_members WHERE user_id = $1",
+        )
+        .bind(x_admin_id)
+        .fetch_all(&server.pool)
+        .await
+        .unwrap();
+        assert_eq!(orgs, vec![x]);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn deleting_an_organization_removes_its_workspaces() {
+    with_scratch(|app, migration| async move {
+        let server = start(config(&app, &migration)).await;
+        let (_, root) = user(&server, "root@example.test", true, true).await;
+        let x = create_org(&server, &root, "x", "{}").await;
+        let ws: Uuid = create_ws_in(&server, &root, x, "in-x")
+            .await
+            .json_str("id")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let default: Uuid =
+            sqlx::query_scalar("SELECT id FROM yomi.organizations WHERE is_default")
+                .fetch_one(&server.pool)
+                .await
+                .unwrap();
+        let path = format!("/api/admin/organizations/{x}");
+
+        // 名前が違えば消さない。既定の組織は消せない
+        let res = send(
+            &server,
+            "DELETE",
+            &path,
+            &root,
+            Some("{\"confirmName\":\"nope\"}"),
+        )
+        .await;
+        assert_eq!(res.status, 422, "{}", res.body);
+        let res = send(
+            &server,
+            "DELETE",
+            &format!("/api/admin/organizations/{default}"),
+            &root,
+            Some("{\"confirmName\":\"Default\"}"),
+        )
+        .await;
+        assert_eq!(
+            (res.status, res.json_str("error").as_deref()),
+            (409, Some("default_organization"))
+        );
+
+        let res = send(
+            &server,
+            "DELETE",
+            &path,
+            &root,
+            Some("{\"confirmName\":\"Org x\"}"),
+        )
+        .await;
+        assert_eq!(res.status, 204, "{}", res.body);
+        let left: (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM yomi.workspaces WHERE id = $1),
+                    (SELECT count(*) FROM yomi.organizations WHERE id = $2)",
+        )
+        .bind(ws)
+        .bind(x)
+        .fetch_one(&server.pool)
+        .await
+        .unwrap();
+        assert_eq!(left, (0, 0));
+        let schema_left: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = $1)")
+                .bind(format!("ws_{}", ws.simple()))
+                .fetch_one(&server.pool)
+                .await
+                .unwrap();
+        assert!(!schema_left);
+    })
+    .await;
+}

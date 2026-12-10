@@ -735,14 +735,6 @@ async fn accept_invitation(
     invitations::accept(&mut tx, &invitation, user_id).await?;
     audit::record(
         &mut *tx,
-        Some(invitation.workspace_id),
-        Some(user_id),
-        action::MEMBER_JOINED,
-        &[user_id, invitation.id],
-    )
-    .await?;
-    audit::record(
-        &mut *tx,
         None,
         Some(user_id),
         action::IDENTITY_LINKED,

@@ -403,7 +403,8 @@ async fn tokens_are_limited_by_scope_workspace_and_role() {
             )
             .await
             .status,
-            403
+            // 作る先の組織の操作は、トークンでは組織の存在も知らせない
+            404
         );
         assert_eq!(
             bearer(

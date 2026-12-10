@@ -132,7 +132,12 @@ async fn server_admins_delete_workspaces_completely() {
         .fetch_all(&server.pool)
         .await
         .unwrap();
-        assert_eq!(deleted, vec![(None, vec![ws.to_string()], true)]);
+        // 対象は、ワークスペースと、その組織（組織の監査ログに結び付けるため）
+        let organization: Uuid = sqlx::query_scalar("SELECT id FROM yomi.organizations WHERE is_default")
+            .fetch_one(&server.pool)
+            .await
+            .unwrap();
+        assert_eq!(deleted, vec![(None, vec![ws.to_string(), organization.to_string()], true)]);
 
         // 同じ名前で作り直せる
         let again = workspace_with_template(&server, &root, "Doomed", "blog").await;
