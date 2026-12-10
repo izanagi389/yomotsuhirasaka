@@ -366,11 +366,7 @@ fn tls_connector(extra_ca_files: &[std::path::PathBuf]) -> Result<tokio_rustls::
         }
         anyhow::ensure!(added > 0, "no certificate in CA file {}", path.display());
     }
-    // rustls 0.23.48 deprecated the ring provider only because it lacks post-quantum key
-    // exchange; it is still supported. Moving to aws-lc-rs would add a new dependency
-    // (needs approval), so keep ring — the same backend lettre uses — for now.
-    #[allow(deprecated)]
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let mut config = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .context("TLS configuration")?
