@@ -10,6 +10,19 @@ export default [
     files: ["**/*.vue"],
     languageOptions: { parserOptions: { parser: tseslint.parser } },
   },
+  // 非推奨（@deprecated）の API を使わない（CLAUDE.md「依存ライブラリ」）。型の情報が要るので、
+  // .nuxt/ の tsconfig を読む（先に `nuxt prepare` が要る。CI もその順で動かす）
+  {
+    files: ["**/*.ts", "**/*.vue"],
+    languageOptions: {
+      parserOptions: {
+        projectService: true,
+        tsconfigRootDir: import.meta.dirname,
+        extraFileExtensions: [".vue"],
+      },
+    },
+    rules: { "@typescript-eslint/no-deprecated": "error" },
+  },
   {
     rules: {
       "vue/no-v-html": "error",
