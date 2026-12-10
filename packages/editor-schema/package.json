@@ -17,14 +17,14 @@
     "typecheck": "tsc --noEmit"
   },
   "peerDependencies": {
-    "@tiptap/core": "3.35.1",
-    "@tiptap/pm": "3.35.1",
-    "@tiptap/starter-kit": "3.35.1"
+    "@tiptap/core": "3.35.2",
+    "@tiptap/pm": "3.35.2",
+    "@tiptap/starter-kit": "3.35.2"
   },
   "devDependencies": {
-    "@tiptap/core": "3.35.1",
-    "@tiptap/pm": "3.35.1",
-    "@tiptap/starter-kit": "3.35.1",
+    "@tiptap/core": "3.35.2",
+    "@tiptap/pm": "3.35.2",
+    "@tiptap/starter-kit": "3.35.2",
     "typescript": "7.0.2",
     "vitest": "5.1.2"
   },
