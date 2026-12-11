@@ -324,7 +324,7 @@ pub(crate) async fn latest_version(
     })
 }
 
-async fn url_taken(conn: &mut PgConnection, url: &str, entry_id: Uuid) -> Result<bool> {
+pub(super) async fn url_taken(conn: &mut PgConnection, url: &str, entry_id: Uuid) -> Result<bool> {
     Ok(sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM entries WHERE url = $1 AND published_version_id IS NOT NULL AND id <> $2)",
     )
@@ -718,12 +718,15 @@ async fn insert_version(
     .bind(crate::script::CONVERTER_VERSION)
     .execute(&mut *conn)
     .await?;
-    sqlx::query("UPDATE entries SET published_version_id = $2, url = $3 WHERE id = $1")
-        .bind(entry_id)
-        .bind(version_id)
-        .bind(&url)
-        .execute(&mut *conn)
-        .await?;
+    // 公開し直したので、復元した記事のURLの「消えた」の印を下ろす（INV-DEL-01）
+    sqlx::query(
+        "UPDATE entries SET published_version_id = $2, url = $3, url_gone = false WHERE id = $1",
+    )
+    .bind(entry_id)
+    .bind(version_id)
+    .bind(&url)
+    .execute(&mut *conn)
+    .await?;
     super::urls::record_dependencies(conn, entry_id, &prepared.dependencies).await?;
     let previous_url = previous_url.filter(|p| *p != url);
     if let Some(from) = &previous_url {

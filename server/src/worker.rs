@@ -152,7 +152,7 @@ pub fn spawn(state: &AppState) -> Vec<tokio::task::JoinHandle<()>> {
         .collect()
 }
 
-/// 保存期間を過ぎたログインの履歴と監査ログを、設定の間隔で削除する常駐の処理（INV-AUD-07、計画の14番）。
+/// 保存期間を過ぎたログインの履歴と監査ログ（と、復元できる期間を過ぎた記事の中身）を、設定の間隔で削除する常駐の処理（INV-AUD-07、計画の14番）。
 pub fn spawn_sweeper(state: AppState) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let every = Duration::from_secs(state.config.login_history.sweep_interval_seconds.into());
@@ -196,6 +196,15 @@ async fn sweep(state: &AppState) {
     // 残す時間を過ぎた支援の結果（候補がなくなった構成案も）
     if let Err(e) = crate::assist::conflicts::sweep(&state.pool).await {
         tracing::error!("conflict detection sweeper: {e:#}");
+    }
+    // 復元できる期間を過ぎた、削除した記事の中身（03-content-and-editing.md「記事の削除と復元」）
+    match crate::content::restore::sweep(&state.pool).await {
+        Ok(n) if n > 0 => tracing::info!(
+            purged = n,
+            "deleted entries: removed contents past the restore period"
+        ),
+        Ok(_) => {}
+        Err(e) => tracing::error!("deleted entries sweeper: {e:#}"),
     }
     // 保存期間を過ぎた監査ログ（専用のロールの関数だけが消せる。送り終えていない記録は残す）
     match sqlx::query_scalar::<_, i64>("SELECT yomi.purge_audit_log()")

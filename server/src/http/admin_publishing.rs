@@ -5,7 +5,7 @@
 //! | POST | /api/admin/workspaces/{ws}/entries/{id}/publish | 公開する（`{revision, correction?}`） |
 //! | GET | /api/admin/workspaces/{ws}/entries/{id}/publish-check | 公開の確認画面の情報（変わったセクション、代替テキストのない画像など） |
 //! | POST | /api/admin/workspaces/{ws}/entries/{id}/unpublish | 非公開にする |
-//! | DELETE | /api/admin/workspaces/{ws}/entries/{id} | 削除する |
+//! | DELETE | /api/admin/workspaces/{ws}/entries/{id} | 削除する（一定の期間は復元できる。`admin_restore.rs`） |
 //! | GET | /api/admin/workspaces/{ws}/entries/{id}/publish-settings | 公開設定のスイッチ |
 //! | PATCH | /api/admin/workspaces/{ws}/entries/{id}/publish-settings | 公開設定のスイッチを変える（送った項目だけ） |
 //! | GET | /api/admin/workspaces/{ws}/entries/{id}/versions | 版の一覧（古い順） |
@@ -18,7 +18,7 @@
 //! - 訂正としての公開は、重い権限「訂正としての公開と確認済みの記録」を持つ人（管理者・編集者の既定と、個人への付与。Q76、
 //!   INV-PERM-03）。付与された執筆者も、通常の公開はできない。
 //! - 公開は移行待ちの間は受け付けない（INV-SCH-04）。非公開と削除は、記事を急いで取り下げられるよう、移行待ちの間も受け付ける。
-//! - 訂正としての公開は、誰が行っても監査ログに残す（11-permissions-and-audit.md）。それ以外は、所属していないサーバー管理者が
+//! - 訂正としての公開と削除は、誰が行っても監査ログに残す（11-permissions-and-audit.md、03「記事の削除と復元」）。それ以外は、所属していないサーバー管理者が
 //!   行ったときに残す（Q122）。
 //! - 版の本文の抹消は、管理者とサーバー管理者だけで、再認証を求め、必ず監査ログに残す（Q134）。現在公開中の版は抹消できない。
 //! - 公開の確認（publish-check）は、公開と同じ判定（Rustの sections.rs）を書き込まずに行う。変わったセクションは、訂正として
@@ -440,10 +440,11 @@ pub async fn delete(
         )
         .await?;
     }
+    // 削除は、誰が行っても監査ログに残す（03-content-and-editing.md「記事の削除と復元」）
     audit_if(
         &mut tx,
         &db,
-        false,
+        true,
         &access,
         &current,
         ws,

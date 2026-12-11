@@ -181,6 +181,30 @@ pub async fn revoke_admin(
     Ok(done.rows_affected() == 1)
 }
 
+/// その人を組織の管理者から外すと、組織の管理者がいなくなるか（2026-12-11、持ち主の判断: 最後の1人は外せない）。
+/// 同時に別の管理者を外す変更に備えて、組織ごとのロックを取ってから数える（トランザクションの終わりまで持つ）。
+/// 普段用のロールは `organization_admins` を更新できないので、行のロック（FOR UPDATE）ではなくアドバイザリーロックにする。
+/// 管理者がもともといない組織（サーバー管理者が作ったばかりなど）や、管理者でない人なら false。
+pub async fn is_last_admin(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    organization_id: Uuid,
+    user_id: Uuid,
+) -> Result<bool> {
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtextextended('yomi:organization-admins:' || $1::text, 0))",
+    )
+    .bind(organization_id)
+    .execute(&mut **tx)
+    .await?;
+    let admins: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT user_id FROM yomi.organization_admins WHERE organization_id = $1",
+    )
+    .bind(organization_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    Ok(admins.len() == 1 && admins.contains(&user_id))
+}
+
 /// 組織のワークスペースのID（作った順）。
 pub async fn workspace_ids(
     executor: impl PgExecutor<'_>,

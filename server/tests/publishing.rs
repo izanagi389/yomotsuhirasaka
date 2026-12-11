@@ -223,7 +223,8 @@ async fn publishing_versions_and_url_history() {
         for a in ["entry.published", "entry.unpublished"] {
             assert_eq!(audit_count(&server, ws, a).await, 1, "{a}");
         }
-        assert_eq!(audit_count(&server, ws, "entry.deleted").await, 0);
+        // 削除は、誰が行っても残る（上の編集者の削除。03-content-and-editing.md「記事の削除と復元」）
+        assert_eq!(audit_count(&server, ws, "entry.deleted").await, 1);
 
         // 公開し直してから、非公開と削除
         let rev = revision(&server, &path, &editor).await;

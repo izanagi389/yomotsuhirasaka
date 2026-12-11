@@ -126,6 +126,29 @@ export interface EntrySummary {
   fields: Record<string, FieldValue>;
 }
 
+/** GET /workspaces/{ws}/deleted-entries（削除した記事のうち、復元できる期間のもの。管理者・編集者。2026-12-11）。 */
+export interface DeletedEntries {
+  /** 削除から復元できる日数。 */
+  retentionDays: number;
+  entries: DeletedEntry[];
+}
+
+export interface DeletedEntry {
+  id: string;
+  contentType: string;
+  locale: string;
+  deletedAt: string;
+  /** この時刻を過ぎると復元できなくなり、中身が消される。 */
+  restorableUntil: string;
+  fields: Record<string, FieldValue>;
+}
+
+/** GET/PUT /workspaces/{ws}/deleted-entries/settings（ワークスペースの管理者）。 */
+export interface RestoreSettings {
+  /** 削除から復元できる日数（1〜365）。 */
+  retentionDays: number;
+}
+
 /** 保存した下書き。保存前のフックが失敗したとき（直さずに保存した）は、その種類が付く。 */
 export interface SavedDraft extends Draft {
   hookFailure?: string;

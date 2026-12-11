@@ -2,7 +2,8 @@
 //!
 //! URLの変更履歴から、配信APIで返す一覧を作る。返すたびに、その時点の記事の状態から作り直す（原則3）。
 //! - 旧URLは、その記事の**いまの**URLへ直接向ける。A→B→C と変わっても A→C・B→C にする（連鎖を作らない。INV-RED-01）。
-//! - 削除した記事のURLは、過去のものも含めて「消えた（410）」にする（INV-RED-02）。
+//! - 削除した記事のURLは、過去のものも含めて「消えた（410）」にする（INV-RED-02）。復元した記事も、公開し直すまでは
+//!   「消えた」のまま（INV-DEL-01。`content/restore.rs`）。
 //! - 非公開にした（削除していない）記事のURLは含めない（公開し直せば戻るため。サイトでは404になる）。
 //! - いまどこかの公開中の記事が使っているURLは、転送しない（元のURLに戻った場合を含む）。
 //! - 同じURLを複数の記事が使ったことがあるときは、そのURLの記録がいちばん新しい記事に従う。
@@ -23,9 +24,11 @@ pub struct Rule {
 
 /// 一覧を作る。ワークスペースのロールのトランザクションの中で呼ぶ。
 pub async fn list(conn: &mut PgConnection) -> Result<Vec<Rule>> {
-    // 記事の状態: (いまのURL, 公開中か, 削除済みか)
+    // 記事の状態: (いまのURL, 公開中か, URLが「消えた」か（削除済み、または復元して公開し直していない。公開で url_gone は下りる）)
     let entries: Vec<(Uuid, Option<String>, bool, bool)> = sqlx::query_as(
-        "SELECT id, url, published_version_id IS NOT NULL AND deleted_at IS NULL, deleted_at IS NOT NULL FROM entries",
+        "SELECT id, url, published_version_id IS NOT NULL AND deleted_at IS NULL,
+                deleted_at IS NOT NULL OR url_gone
+         FROM entries",
     )
     .fetch_all(&mut *conn)
     .await?;
@@ -48,11 +51,11 @@ fn build(
         .filter(|(_, _, published, _)| *published)
         .filter_map(|(_, url, _, _)| url.as_deref())
         .collect();
-    // 記事ごとの行き先: Some(Some(url)) 転送、Some(None) 410、None 含めない（非公開）
+    // 記事ごとの行き先: Some(Some(url)) 転送、Some(None) 410（「消えた」）、None 含めない（非公開）
     let target: HashMap<Uuid, Option<Option<&str>>> = entries
         .iter()
-        .map(|(id, url, published, deleted)| {
-            let t = if *deleted {
+        .map(|(id, url, published, gone)| {
+            let t = if *gone {
                 Some(None)
             } else if *published {
                 url.as_deref().map(Some)
@@ -62,14 +65,14 @@ fn build(
             (*id, t)
         })
         .collect();
-    // URL → そのURLの記録がいちばん新しい記事（変更履歴の順に上書きする。削除した記事の最後のURLも含める）
+    // URL → そのURLの記録がいちばん新しい記事（変更履歴の順に上書きする。「消えた」記事の最後のURLも含める）
     let mut owner: BTreeMap<&str, Uuid> = BTreeMap::new();
     for (entry, from, to) in changes {
         owner.insert(from, *entry);
         owner.insert(to, *entry);
     }
-    for (id, url, _, deleted) in entries {
-        if let (true, Some(url)) = (*deleted, url.as_deref()) {
+    for (id, url, _, gone) in entries {
+        if let (true, Some(url)) = (*gone, url.as_deref()) {
             owner.entry(url).or_insert(*id);
         }
     }

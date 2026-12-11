@@ -141,3 +141,86 @@ async fn organization_audit_log_has_its_operations_and_workspaces() {
     })
     .await;
 }
+
+/// 通知の一覧の操作の種類。
+async fn notified(server: &Server, s: &Login, path: &str) -> Vec<String> {
+    let res = send(server, "GET", path, s, None).await;
+    assert_eq!(res.status, 200, "{path}: {}", res.body);
+    let list: Vec<serde_json::Value> = serde_json::from_str(&res.body).unwrap();
+    list.iter()
+        .map(|e| e["action"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn organization_notifications_and_audit_sinks_stay_in_their_organization() {
+    with_scratch(|app, migration| async move {
+        let server = start(config(&app, &migration)).await;
+        let (_, root) = user(&server, "root@example.test", true, true).await;
+        let x = create_org(&server, &root, "x", "{}").await;
+        let y = create_org(&server, &root, "y", "{}").await;
+        let (x_admin_id, x_admin) = join_org(&server, &root, x, "x-admin@example.test").await;
+        let (_, x_member) = join_org(&server, &root, x, "x-member@example.test").await;
+        let res = send(
+            &server,
+            "PUT",
+            &format!("/api/admin/organizations/{x}/admins/{x_admin_id}"),
+            &root,
+            None,
+        )
+        .await;
+        assert_eq!(res.status, 204, "{}", res.body);
+
+        // 組織の管理者の付与は、その組織の通知になり、ほかの組織の通知には出ない。サーバー管理者の通知には出る
+        let x_path = format!("/api/admin/organizations/{x}/notifications");
+        let y_path = format!("/api/admin/organizations/{y}/notifications");
+        assert!(
+            notified(&server, &x_admin, &x_path)
+                .await
+                .contains(&"organization.admin_granted".to_owned())
+        );
+        assert!(notified(&server, &root, &y_path).await.is_empty());
+        assert!(
+            notified(&server, &root, "/api/admin/notifications")
+                .await
+                .contains(&"organization.admin_granted".to_owned())
+        );
+
+        // 書き出し先と通知は、ほかの組織・存在しない組織・組織の管理者でない所属者には同じ 404
+        let nobody = Uuid::new_v4();
+        for (who, org) in [(&x_admin, y), (&x_admin, nobody), (&x_member, x)] {
+            for path in ["audit-sinks", "notifications"] {
+                let res = send(
+                    &server,
+                    "GET",
+                    &format!("/api/admin/organizations/{org}/{path}"),
+                    who,
+                    None,
+                )
+                .await;
+                assert_eq!(res.status, 404, "{path}: {}", res.body);
+            }
+            let res = send(
+                &server,
+                "POST",
+                &format!("/api/admin/organizations/{org}/audit-sinks"),
+                who,
+                Some("{\"url\":\"https://sink.example.test/\"}"),
+            )
+            .await;
+            assert_eq!(res.status, 404, "{}", res.body);
+        }
+        // 組織の管理者は、自分の組織の書き出し先の一覧を読める
+        let res = send(
+            &server,
+            "GET",
+            &format!("/api/admin/organizations/{x}/audit-sinks"),
+            &x_admin,
+            None,
+        )
+        .await;
+        assert_eq!(res.status, 200, "{}", res.body);
+        assert_eq!(res.body, "[]");
+    })
+    .await;
+}

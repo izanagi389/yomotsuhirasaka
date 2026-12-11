@@ -26,6 +26,7 @@ pub mod admin_publishing;
 pub mod admin_question_log;
 pub mod admin_related;
 pub mod admin_resets;
+pub mod admin_restore;
 pub mod admin_reviews;
 pub mod admin_scheduling;
 pub mod admin_settings;
@@ -499,6 +500,26 @@ pub fn router(state: AppState) -> Router {
             get(admin_audit::organization_export),
         )
         .route(
+            "/organizations/{org}/audit-sinks",
+            get(admin_audit_sinks::organization_list).post(admin_audit_sinks::organization_create),
+        )
+        .route(
+            "/organizations/{org}/audit-sinks/{id}",
+            delete(admin_audit_sinks::organization_delete),
+        )
+        .route(
+            "/organizations/{org}/audit-sinks/{id}/resume",
+            post(admin_audit_sinks::organization_resume),
+        )
+        .route(
+            "/organizations/{org}/notifications",
+            get(admin_notifications::organization),
+        )
+        .route(
+            "/organizations/{org}/notifications/{id}/read",
+            post(admin_notifications::read_organization),
+        )
+        .route(
             "/workspaces",
             get(admin_workspaces::list_workspaces).post(admin_workspaces::create_workspace),
         )
@@ -604,6 +625,15 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/workspaces/{ws}/entries/{id}/unpublish",
             post(admin_publishing::unpublish),
+        )
+        .route(
+            "/workspaces/{ws}/entries/{id}/restore",
+            post(admin_restore::restore),
+        )
+        .route("/workspaces/{ws}/deleted-entries", get(admin_restore::list))
+        .route(
+            "/workspaces/{ws}/deleted-entries/settings",
+            get(admin_restore::get_settings).put(admin_restore::put_settings),
         )
         .route(
             "/workspaces/{ws}/entries/{id}/related",

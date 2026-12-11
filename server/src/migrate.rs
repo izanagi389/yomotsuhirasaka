@@ -230,6 +230,11 @@ pub const MIGRATIONS: &[(i32, &str, &str)] = &[
         "organization_audit_log",
         include_str!("../migrations/0047_organization_audit_log.sql"),
     ),
+    (
+        48,
+        "organization_audit_sinks",
+        include_str!("../migrations/0048_organization_audit_sinks.sql"),
+    ),
 ];
 
 /// 共通のスキーマの名前。
@@ -497,7 +502,8 @@ async fn apply_audit_purge(migration: &PgPool, app_role: &Ident) -> Result<()> {
                AND (instance_cursor IS NULL OR a.created_at < instance_cursor)
                AND NOT EXISTS (
                  SELECT 1 FROM {schema}.audit_sinks s
-                 WHERE s.workspace_id = a.workspace_id AND s.stopped_at IS NULL AND s.cursor_at <= a.created_at);
+                 WHERE (s.workspace_id = a.workspace_id OR s.organization_id = a.organization_id)
+                   AND s.stopped_at IS NULL AND s.cursor_at <= a.created_at);
              GET DIAGNOSTICS deleted = ROW_COUNT;
              RETURN deleted;
            END

@@ -1,8 +1,9 @@
 //! 監査ログの外部への書き出し（11-permissions-and-audit.md「外部への書き出し」、Q81、計画の14番）。
 //!
-//! - 書き出し先は2段。インスタンス全体（設定ファイル。標準出力・ファイル・Webhook）にはすべての記録を、
-//!   ワークスペースの書き出し先（Webhook。そのワークスペースの管理者が作る）にはそのワークスペースの記録だけを出す
-//!   （原則6、INV-AUD-03）。
+//! - 書き出し先は3段。インスタンス全体（設定ファイル。標準出力・ファイル・Webhook）にはすべての記録を、
+//!   ワークスペースの書き出し先（Webhook。そのワークスペースの管理者が作る）にはそのワークスペースの記録だけを、
+//!   組織の書き出し先（Webhook。その組織の管理者が作る）には組織の操作とその組織のワークスペースの記録だけを出す
+//!   （原則6、INV-AUD-03、Q10）。
 //! - 記録した時点では送らない。常駐の処理が、書き出し先ごとに「どこまで送ったか」（記録の時刻とIDの組）を覚えて、
 //!   記録の順に最大100件ずつ送る。失敗したらやり直す（原則5）。複数のサーバーが動いていても二重に送らないよう、
 //!   送る間は書き出し先の行をロックする。
@@ -59,10 +60,28 @@ enum Target<'a> {
     },
 }
 
-/// 進み具合の行（インスタンスのものは `sink_key`、ワークスペースのものは書き出し先のID）。
+/// 進み具合の行（インスタンスのものは `sink_key`、ワークスペースと組織のものは書き出し先のID）。
 enum Cursor<'a> {
     Instance(&'a str),
+    Sink(Uuid),
+}
+
+/// 書き出し先に送る記録の範囲。
+#[derive(Debug, Clone, Copy)]
+enum Range {
+    /// すべての記録（インスタンス全体の書き出し先）。
+    All,
+    /// そのワークスペースの記録。
     Workspace(Uuid),
+    /// 組織の操作と、その組織のワークスペースの記録（Q10）。
+    Organization(Uuid),
+}
+
+impl Range {
+    /// 管理者が決めた宛先か（インスタンス全体の書き出し先は設定ファイルで決める）。
+    fn chosen_by_admin(self) -> bool {
+        !matches!(self, Range::All)
+    }
 }
 
 /// 進み具合（記録の時刻とID）。時刻は文字列のまま DB の比較に戻す（Rust 側では解釈しない）。
@@ -71,13 +90,19 @@ type CursorRow = (String, Uuid);
 /// 送る記録（進み具合より後で、5秒より前のもの）。
 async fn next_batch(
     tx: &mut Transaction<'_, Postgres>,
-    workspace: Option<Uuid>,
+    range: Range,
     cursor: &CursorRow,
 ) -> Result<Vec<Entry>> {
+    let (workspace, organization) = match range {
+        Range::All => (None, None),
+        Range::Workspace(id) => (Some(id), None),
+        Range::Organization(id) => (None, Some(id)),
+    };
     let rows: Vec<audit::Row> = sqlx::query_as(crate::sql!(
         r"SELECT {}
            FROM yomi.audit_log a
            WHERE ($1::uuid IS NULL OR a.workspace_id = $1)
+             AND ($5::uuid IS NULL OR a.organization_id = $5)
              AND (a.created_at, a.id) > ($2::timestamptz, $3)
              AND a.created_at < now() - interval '5 seconds'
            ORDER BY a.created_at, a.id
@@ -88,6 +113,7 @@ async fn next_batch(
     .bind(&cursor.0)
     .bind(cursor.1)
     .bind(BATCH)
+    .bind(organization)
     .fetch_all(&mut **tx)
     .await?;
     Ok(rows.into_iter().map(audit::entry).collect())
@@ -190,7 +216,7 @@ async fn lock_cursor(
             .fetch_optional(&mut **tx)
             .await?
         }
-        Cursor::Workspace(id) => {
+        Cursor::Sink(id) => {
             sqlx::query_as(
                 r#"SELECT to_char(cursor_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), cursor_id
                    FROM yomi.audit_sinks
@@ -211,7 +237,7 @@ async fn lock_cursor(
 const ADVANCE_INSTANCE: &str = "UPDATE yomi.audit_export_cursors
      SET cursor_at = $2::timestamptz, cursor_id = $3, failing_since = NULL, last_error = NULL, last_attempt_at = now()
      WHERE sink_key = $1";
-const ADVANCE_WORKSPACE: &str = "UPDATE yomi.audit_sinks
+const ADVANCE_SINK: &str = "UPDATE yomi.audit_sinks
      SET cursor_at = $2::timestamptz, cursor_id = $3, failing_since = NULL, last_error = NULL, last_attempt_at = now()
      WHERE id = $1::uuid";
 /// 失敗: 理由を記録し、続いて7日を過ぎたら停止にする。
@@ -220,7 +246,7 @@ const FAIL_INSTANCE: &str = "UPDATE yomi.audit_export_cursors
          stopped_at = CASE WHEN COALESCE(failing_since, now()) < now() - make_interval(secs => $3) THEN now() END
      WHERE sink_key = $1
      RETURNING stopped_at IS NOT NULL";
-const FAIL_WORKSPACE: &str = "UPDATE yomi.audit_sinks
+const FAIL_SINK: &str = "UPDATE yomi.audit_sinks
      SET failing_since = COALESCE(failing_since, now()), last_error = $2, last_attempt_at = now(),
          stopped_at = CASE WHEN COALESCE(failing_since, now()) < now() - make_interval(secs => $3) THEN now() END
      WHERE id = $1::uuid
@@ -230,13 +256,13 @@ const FAIL_WORKSPACE: &str = "UPDATE yomi.audit_sinks
 async fn record(
     tx: &mut Transaction<'_, Postgres>,
     cursor: &Cursor<'_>,
-    workspace: Option<Uuid>,
+    range: Range,
     last: &Entry,
     error: Option<&str>,
 ) -> Result<()> {
     let (key, advance, fail) = match cursor {
         Cursor::Instance(k) => ((*k).to_owned(), ADVANCE_INSTANCE, FAIL_INSTANCE),
-        Cursor::Workspace(id) => (id.to_string(), ADVANCE_WORKSPACE, FAIL_WORKSPACE),
+        Cursor::Sink(id) => (id.to_string(), ADVANCE_SINK, FAIL_SINK),
     };
     match error {
         None => {
@@ -256,7 +282,7 @@ async fn record(
                 .await?;
             // 停止した行は `lock_cursor` で読まないので、止まったときに1回だけここに来る
             if stopped {
-                record_stopped(tx, cursor, workspace, code).await?;
+                record_stopped(tx, cursor, range, code).await?;
             }
         }
     }
@@ -268,26 +294,26 @@ async fn record(
 async fn record_stopped(
     tx: &mut Transaction<'_, Postgres>,
     cursor: &Cursor<'_>,
-    workspace: Option<Uuid>,
+    range: Range,
     code: &str,
 ) -> Result<()> {
-    let sink = match cursor {
-        Cursor::Instance(key) => key.split(':').next().unwrap_or("instance").to_owned(),
-        Cursor::Workspace(id) => id.to_string(),
+    let (sink, targets) = match cursor {
+        Cursor::Instance(key) => (
+            key.split(':').next().unwrap_or("instance").to_owned(),
+            Vec::new(),
+        ),
+        Cursor::Sink(id) => (id.to_string(), vec![*id]),
     };
     tracing::error!(sink = %sink, error = %code, "audit export: a destination failed for 7 days and was stopped");
-    let targets: Vec<Uuid> = match cursor {
-        Cursor::Instance(_) => Vec::new(),
-        Cursor::Workspace(id) => vec![*id],
-    };
-    audit::record(
-        &mut **tx,
-        workspace,
-        None,
-        audit::action::AUDIT_EXPORT_STOPPED,
-        &targets,
-    )
-    .await
+    let action = audit::action::AUDIT_EXPORT_STOPPED;
+    match range {
+        Range::All => audit::record(&mut **tx, None, None, action, &targets).await,
+        Range::Workspace(ws) => audit::record(&mut **tx, Some(ws), None, action, &targets).await,
+        Range::Organization(org) => {
+            let targets: Vec<Uuid> = std::iter::once(org).chain(targets).collect();
+            audit::record_in_organization(&mut **tx, org, None, action, &targets, true, None).await
+        }
+    }
 }
 
 /// 止まっている設定ファイルの書き出し先を再開する（サーバー上のコマンドだけが呼ぶ）。今の設定にあるものだけを対象にする。
@@ -325,7 +351,7 @@ pub async fn resume_instance_sinks(
 async fn drain(
     state: &AppState,
     cursor: Cursor<'_>,
-    workspace: Option<Uuid>,
+    range: Range,
     target: &Target<'_>,
 ) -> Result<()> {
     for _ in 0..MAX_BATCHES_PER_TICK {
@@ -333,18 +359,21 @@ async fn drain(
         let Some(row) = lock_cursor(&mut tx, &cursor).await? else {
             return Ok(());
         };
-        let entries = next_batch(&mut tx, workspace, &row).await?;
+        let entries = next_batch(&mut tx, range, &row).await?;
         let Some(last) = entries.last() else {
             return Ok(());
         };
-        // ワークスペースの書き出し先は、ワークスペースの管理者が決めた宛先
-        let egress = state.egress.as_ref().map(|e| match workspace {
-            Some(_) => e.for_workspace_destinations(),
-            None => e.clone(),
+        // ワークスペースと組織の書き出し先は、その管理者が決めた宛先（どちらもワークスペースの宛先と同じ検査）
+        let egress = state.egress.as_ref().map(|e| {
+            if range.chosen_by_admin() {
+                e.for_workspace_destinations()
+            } else {
+                e.clone()
+            }
         });
         let result = send(target, egress.as_ref(), &state.pool, &entries).await;
         let failed = result.as_ref().err().cloned();
-        record(&mut tx, &cursor, workspace, last, failed.as_deref()).await?;
+        record(&mut tx, &cursor, range, last, failed.as_deref()).await?;
         tx.commit().await?;
         if let Some(code) = failed {
             tracing::warn!(error = %code, "audit export: a destination did not accept records");
@@ -436,15 +465,30 @@ pub async fn register_instance_sinks(pool: &PgPool, config: &AuditExportConfig) 
     Ok(())
 }
 
+/// ワークスペースと組織の書き出し先の行（ID、ワークスペース、組織、URL、暗号化した秘密）。
+type SinkRow = (Uuid, Option<Uuid>, Option<Uuid>, String, Vec<u8>);
+
 /// 1回の見回り。
 pub async fn tick(state: &AppState) -> Result<()> {
     let config = &state.config.audit_export;
     if config.stdout {
-        drain(state, Cursor::Instance("stdout"), None, &Target::Stdout).await?;
+        drain(
+            state,
+            Cursor::Instance("stdout"),
+            Range::All,
+            &Target::Stdout,
+        )
+        .await?;
     }
     if let Some(path) = &config.file {
         let key = format!("file:{}", path.display());
-        drain(state, Cursor::Instance(&key), None, &Target::File(path)).await?;
+        drain(
+            state,
+            Cursor::Instance(&key),
+            Range::All,
+            &Target::File(path),
+        )
+        .await?;
     }
     for hook in &config.webhooks {
         let key = format!("webhook:{}", hook.url);
@@ -456,22 +500,29 @@ pub async fn tick(state: &AppState) -> Result<()> {
             url: hook.url.clone(),
             secret: secret.trim().as_bytes().to_vec(),
         };
-        drain(state, Cursor::Instance(&key), None, &target).await?;
+        drain(state, Cursor::Instance(&key), Range::All, &target).await?;
     }
-    let sinks: Vec<(Uuid, Uuid, String, Vec<u8>)> = sqlx::query_as(
-        "SELECT id, workspace_id, url, secret_enc FROM yomi.audit_sinks WHERE stopped_at IS NULL ORDER BY created_at",
+    let sinks: Vec<SinkRow> = sqlx::query_as(
+        "SELECT id, workspace_id, organization_id, url, secret_enc
+         FROM yomi.audit_sinks WHERE stopped_at IS NULL ORDER BY created_at",
     )
     .fetch_all(&state.pool)
     .await?;
-    for (id, workspace_id, url, secret_enc) in sinks {
+    for (id, workspace_id, organization_id, url, secret_enc) in sinks {
+        // 表の制約で、どちらか一方だけが入っている
+        let range = match (workspace_id, organization_id) {
+            (Some(ws), _) => Range::Workspace(ws),
+            (None, Some(org)) => Range::Organization(org),
+            (None, None) => continue,
+        };
         let Ok(secret) = state.keys.decrypt(&secret_enc, &secret_aad(id)) else {
-            tracing::error!(sink_id = %id, "audit export: cannot decrypt the secret of a workspace destination");
+            tracing::error!(sink_id = %id, "audit export: cannot decrypt the secret of a destination");
             continue;
         };
         drain(
             state,
-            Cursor::Workspace(id),
-            Some(workspace_id),
+            Cursor::Sink(id),
+            range,
             &Target::Webhook { url, secret },
         )
         .await?;

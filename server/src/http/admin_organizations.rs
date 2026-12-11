@@ -627,7 +627,16 @@ pub async fn grant_admin(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// 組織の管理者から外す。サーバー管理者と、その組織の管理者が行える。
+/// 組織の最後の管理者は外せない（組織から外す場合も同じ）。
+pub(super) fn last_organization_admin() -> ApiError {
+    ApiError::new(
+        StatusCode::CONFLICT,
+        "last_organization_admin",
+        "An organization must keep at least one administrator. Make someone else an administrator first.",
+    )
+}
+
+/// 組織の管理者から外す。サーバー管理者と、その組織の管理者が行える。最後の1人は外せない。
 pub async fn revoke_admin(
     State(state): State<AppState>,
     AuthSession(current): AuthSession,
@@ -637,6 +646,9 @@ pub async fn revoke_admin(
     access::organization_admin(&state.pool, &current, org).await??;
     require_reauth(&current)?;
     let mut tx = state.pool.begin().await.map_err(anyhow::Error::from)?;
+    if organizations::is_last_admin(&mut tx, org, user).await? {
+        return Err(last_organization_admin());
+    }
     if !organizations::revoke_admin(&mut *tx, org, user).await? {
         return Err(ApiError::not_found());
     }
