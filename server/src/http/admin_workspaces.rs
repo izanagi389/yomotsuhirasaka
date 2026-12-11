@@ -237,12 +237,14 @@ pub(super) async fn destroy_workspace(
         return Ok(false);
     }
     // 監査ログはインスタンス全体の記録として残す（管理者に知らせる）。組織の監査ログに結び付けられるよう、組織のIDも残す
-    audit::record(
+    audit::record_in_organization(
         &state.pool,
-        None,
+        organization_id,
         Some(actor),
         action::WORKSPACE_DELETED,
         &[id, organization_id],
+        false,
+        None,
     )
     .await?;
     crate::media::removal::remove_or_retry(

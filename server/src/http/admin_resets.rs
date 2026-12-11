@@ -266,12 +266,42 @@ enum Scope {
 }
 
 impl Scope {
-    /// 発行の記録を残す場所: ワークスペースの監査ログか、インスタンスの記録（組織の操作は、対象の先頭を組織にする）。
-    fn audit_place(self, target: Uuid) -> (Option<Uuid>, Vec<Uuid>) {
+    /// 発行の記録を残す: ワークスペースの監査ログ、組織の監査ログ（対象の先頭は組織。Q10）、インスタンスの記録のどれか。
+    async fn record<'e>(
+        self,
+        executor: impl sqlx::PgExecutor<'e>,
+        actor: Uuid,
+        what: &str,
+        target: Uuid,
+        notify: bool,
+    ) -> anyhow::Result<()> {
         match self {
-            Scope::Instance => (None, vec![target]),
-            Scope::Workspace(ws) => (Some(ws), vec![target]),
-            Scope::Organization(org) => (None, vec![org, target]),
+            Scope::Instance => {
+                audit::record_notify(executor, None, Some(actor), what, &[target], notify).await
+            }
+            Scope::Workspace(ws) => {
+                audit::record_notify(executor, Some(ws), Some(actor), what, &[target], notify).await
+            }
+            Scope::Organization(org) => {
+                audit::record_in_organization(
+                    executor,
+                    org,
+                    Some(actor),
+                    what,
+                    &[org, target],
+                    notify,
+                    None,
+                )
+                .await
+            }
+        }
+    }
+
+    /// ワークスペースの操作のときのワークスペース。
+    fn workspace(self) -> Option<Uuid> {
+        match self {
+            Scope::Workspace(ws) => Some(ws),
+            Scope::Instance | Scope::Organization(_) => None,
         }
     }
 
@@ -330,15 +360,15 @@ async fn decline_outside_scope(
     .map_err(anyhow::Error::from)?;
     let notice = mail::reset_declined(email, &state.issuer, locale_of(state, locale));
     mail::enqueue(&mut *tx, &state.keys, state.config.smtp.as_ref(), &notice).await?;
-    let (workspace, targets) = scope.audit_place(target);
-    audit::record(
-        &mut *tx,
-        workspace,
-        Some(current.user_id),
-        action::RESET_DECLINED_OUTSIDE_SCOPE,
-        &targets,
-    )
-    .await?;
+    scope
+        .record(
+            &mut *tx,
+            current.user_id,
+            action::RESET_DECLINED_OUTSIDE_SCOPE,
+            target,
+            false,
+        )
+        .await?;
     tx.commit().await.map_err(anyhow::Error::from)?;
     Ok((
         StatusCode::CREATED,
@@ -449,20 +479,14 @@ async fn issue_reset(
             )
         }
     };
-    let (workspace, targets) = scope.audit_place(target);
+    let workspace = scope.workspace();
     let notify_in_workspace = match workspace {
         Some(ws) => kind == Kind::Password && admin_in(ws).await?,
         None => false,
     };
-    audit::record_notify(
-        &mut *tx,
-        workspace,
-        Some(current.user_id),
-        what,
-        &targets,
-        notify_in_workspace,
-    )
-    .await?;
+    scope
+        .record(&mut *tx, current.user_id, what, target, notify_in_workspace)
+        .await?;
     // インスタンス・組織の操作として発行したときも、対象が所属するワークスペース（組織の操作では、その組織の中の
     // ワークスペース）の監査ログに残す（Q122、INV-AUD-05）
     if workspace.is_none() {

@@ -238,7 +238,8 @@ pub async fn record_notify<'e>(
     .await
 }
 
-/// 記録する。`details` は急増の通知（alert.*。インスタンス単位）だけが使う（13-security.md、計画の15番）。
+/// 記録する。`details` は急増の通知（alert.*。インスタンス単位）と、組織の変更（変えた項目の名前）が使う
+/// （13-security.md、計画の15番）。ワークスペースの記録は、そのワークスペースの組織の監査ログにも入る（Q10）。
 pub async fn record_full<'e>(
     executor: impl PgExecutor<'e>,
     workspace_id: Option<Uuid>,
@@ -248,13 +249,82 @@ pub async fn record_full<'e>(
     notify: bool,
     details: Option<&serde_json::Value>,
 ) -> Result<()> {
+    insert(
+        executor,
+        Place::from(workspace_id),
+        actor_user_id,
+        action,
+        target_ids,
+        notify,
+        details,
+    )
+    .await
+}
+
+/// 組織の操作を記録する（ワークスペースに属さない、組織の監査ログの記録。Q10）。
+/// サーバー管理者が行った組織の操作も、ここに記録する。
+pub async fn record_in_organization<'e>(
+    executor: impl PgExecutor<'e>,
+    organization_id: Uuid,
+    actor_user_id: Option<Uuid>,
+    action: &str,
+    target_ids: &[Uuid],
+    notify: bool,
+    details: Option<&serde_json::Value>,
+) -> Result<()> {
+    insert(
+        executor,
+        Place::Organization(organization_id),
+        actor_user_id,
+        action,
+        target_ids,
+        notify || NOTIFY.contains(&action),
+        details,
+    )
+    .await
+}
+
+/// 記録の置き場所。
+#[derive(Debug, Clone, Copy)]
+enum Place {
+    Instance,
+    /// ワークスペースの記録。組織は、記録したときのワークスペースの組織。
+    Workspace(Uuid),
+    /// 組織の操作。
+    Organization(Uuid),
+}
+
+impl From<Option<Uuid>> for Place {
+    fn from(workspace_id: Option<Uuid>) -> Self {
+        workspace_id.map_or(Self::Instance, Self::Workspace)
+    }
+}
+
+async fn insert<'e>(
+    executor: impl PgExecutor<'e>,
+    place: Place,
+    actor_user_id: Option<Uuid>,
+    action: &str,
+    target_ids: &[Uuid],
+    notify: bool,
+    details: Option<&serde_json::Value>,
+) -> Result<()> {
+    let (workspace_id, organization_id) = match place {
+        Place::Instance => (None, None),
+        Place::Workspace(ws) => (Some(ws), None),
+        Place::Organization(org) => (None, Some(org)),
+    };
     let targets: Vec<String> = target_ids.iter().map(Uuid::to_string).collect();
     sqlx::query(
-        "INSERT INTO yomi.audit_log (id, workspace_id, actor_user_id, action, target_ids, notify, details)
-         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)",
+        "INSERT INTO yomi.audit_log
+             (id, workspace_id, organization_id, actor_user_id, action, target_ids, notify, details)
+         VALUES ($1, $2,
+                 COALESCE($3, (SELECT w.organization_id FROM yomi.workspaces w WHERE w.id = $2)),
+                 $4, $5, $6, $7, $8::jsonb)",
     )
     .bind(Uuid::new_v4())
     .bind(workspace_id)
+    .bind(organization_id)
     .bind(actor_user_id)
     .bind(action)
     .bind(targets)
@@ -272,6 +342,8 @@ pub enum Scope {
     Workspace(Uuid),
     /// インスタンス全体の記録（サーバー管理者だけが読む）。
     Instance,
+    /// 1つの組織の記録: 組織の操作と、その組織のワークスペースの記録（組織の管理者とサーバー管理者が読む。Q10）。
+    Organization(Uuid),
 }
 
 /// 読み出した1件。記録した値だけを返す（内容は記録していない。INV-AUD-01）。
@@ -280,6 +352,8 @@ pub enum Scope {
 pub struct Entry {
     pub id: Uuid,
     pub workspace_id: Option<Uuid>,
+    /// 記録の組織（組織の操作と、組織のワークスペースの記録。Q10）。インスタンスの記録は null。
+    pub organization_id: Option<Uuid>,
     pub actor_user_id: Option<Uuid>,
     pub action: String,
     pub target_ids: Vec<String>,
@@ -300,6 +374,7 @@ pub struct Line<'a> {
     pub id: Uuid,
     pub at: &'a str,
     pub workspace_id: Option<Uuid>,
+    pub organization_id: Option<Uuid>,
     pub actor_user_id: Option<Uuid>,
     pub action: &'a str,
     pub target_ids: &'a [String],
@@ -316,6 +391,7 @@ pub fn line(e: &Entry) -> Line<'_> {
         id: e.id,
         at: &e.created_at,
         workspace_id: e.workspace_id,
+        organization_id: e.organization_id,
         actor_user_id: e.actor_user_id,
         action: &e.action,
         target_ids: &e.target_ids,
@@ -325,12 +401,13 @@ pub fn line(e: &Entry) -> Line<'_> {
 }
 
 /// 読み出す列（`Row` の順）。表の別名は `a`。
-pub const COLUMNS: &str = r#"a.id, a.workspace_id, a.actor_user_id, a.action, a.target_ids,
+pub const COLUMNS: &str = r#"a.id, a.workspace_id, a.organization_id, a.actor_user_id, a.action, a.target_ids,
        to_char(a.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), a.notify, a.details::text"#;
 
-/// 読み出した行（ID, ワークスペース, 操作した人, 操作の種類, 対象, 時刻, 通知か, 詳細）。
+/// 読み出した行（ID, ワークスペース, 組織, 操作した人, 操作の種類, 対象, 時刻, 通知か, 詳細）。
 pub type Row = (
     Uuid,
+    Option<Uuid>,
     Option<Uuid>,
     Option<Uuid>,
     String,
@@ -342,10 +419,21 @@ pub type Row = (
 
 /// 行を記録にする。
 pub fn entry(row: Row) -> Entry {
-    let (id, workspace_id, actor_user_id, action, target_ids, created_at, notify, details) = row;
+    let (
+        id,
+        workspace_id,
+        organization_id,
+        actor_user_id,
+        action,
+        target_ids,
+        created_at,
+        notify,
+        details,
+    ) = row;
     Entry {
         id,
         workspace_id,
+        organization_id,
         actor_user_id,
         action,
         target_ids,
@@ -375,17 +463,27 @@ pub async fn list(
     before: Option<Uuid>,
     limit: i64,
 ) -> Result<Vec<Entry>> {
-    let workspace = match scope {
-        Scope::Workspace(ws) => Some(ws),
-        Scope::Instance => None,
+    // 範囲ごとに条件を固定の SQL にする（汎用のプランでも、範囲の索引を使えるように）
+    let (id, of_a, of_b) = match scope {
+        Scope::Workspace(ws) => (Some(ws), "a.workspace_id = $1", "b.workspace_id = $1"),
+        Scope::Instance => (
+            None,
+            "a.workspace_id IS NULL AND $1::uuid IS NULL",
+            "b.workspace_id IS NULL",
+        ),
+        Scope::Organization(org) => (
+            Some(org),
+            "a.organization_id = $1",
+            "b.organization_id = $1",
+        ),
     };
     let rows: Vec<Row> = sqlx::query_as(crate::sql!(
         r"SELECT {COLUMNS}
            FROM yomi.audit_log a
-           WHERE a.workspace_id IS NOT DISTINCT FROM $1
+           WHERE {of_a}
              AND ($2::uuid IS NULL OR (a.created_at, a.id) < (
                    SELECT b.created_at, b.id FROM yomi.audit_log b
-                   WHERE b.id = $2 AND b.workspace_id IS NOT DISTINCT FROM $1))
+                   WHERE b.id = $2 AND {of_b}))
              AND ($4::text IS NULL OR a.action = $4)
              AND ($5::uuid IS NULL OR a.actor_user_id = $5)
              AND ($6::timestamptz IS NULL OR a.created_at >= $6::timestamptz)
@@ -393,7 +491,7 @@ pub async fn list(
            ORDER BY a.created_at DESC, a.id DESC
            LIMIT $3"
     ))
-    .bind(workspace)
+    .bind(id)
     .bind(before)
     .bind(limit)
     .bind(&filter.action)

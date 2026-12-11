@@ -491,6 +491,14 @@ pub fn router(state: AppState) -> Router {
             put(admin_organization_members::assign_own_role),
         )
         .route(
+            "/organizations/{org}/audit-log",
+            get(admin_audit::organization),
+        )
+        .route(
+            "/organizations/{org}/audit-log/export",
+            get(admin_audit::organization_export),
+        )
+        .route(
             "/workspaces",
             get(admin_workspaces::list_workspaces).post(admin_workspaces::create_workspace),
         )

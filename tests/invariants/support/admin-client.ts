@@ -1505,6 +1505,9 @@ export function connectAdmin(baseUrl: string, todo: (what: string) => never): Yo
     },
     organizationWorkspacesRaw: (auth: Auth, organizationId: string) => request("GET", `${ADMIN}/organizations/${organizationId}/workspaces`, { auth }),
     organizationMembersRaw: (auth: Auth, organizationId: string) => request("GET", `${ADMIN}/organizations/${organizationId}/members`, { auth }),
+    organizationAuditLogRaw: (auth: Auth, organizationId: string) => request("GET", `${ADMIN}/organizations/${organizationId}/audit-log`, { auth }),
+    exportOrganizationAuditLogRaw: (auth: Auth, organizationId: string) =>
+      request("GET", `${ADMIN}/organizations/${organizationId}/audit-log/export`, { auth }),
     grantOwnWorkspaceRoleRaw: (auth: Auth, organizationId: string, workspaceId: string, role: WorkspaceRole) =>
       request("PUT", `${ADMIN}/organizations/${organizationId}/workspaces/${workspaceId}/members/me`, { auth, body: { role } }),
     issueOrganizationPasswordResetRaw: (s: Session, organizationId: string, userId: string) =>
