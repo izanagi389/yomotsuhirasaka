@@ -371,6 +371,8 @@ export function connectAdmin(baseUrl: string, todo: (what: string) => never): Yo
     request("POST", `${entriesPath(workspaceId)}/${entryId}/unpublish`, { auth, extras });
   const deleteEntryRaw = (auth: Auth, workspaceId: string, entryId: string, extras?: RequestExtras): Promise<HttpResponse> =>
     request("DELETE", `${entriesPath(workspaceId)}/${entryId}`, { auth, extras });
+  const restoreEntryRaw = (auth: Auth, workspaceId: string, entryId: string, extras?: RequestExtras): Promise<HttpResponse> =>
+    request("POST", `${entriesPath(workspaceId)}/${entryId}/restore`, { auth, extras });
   const versionsRaw = (auth: Auth, workspaceId: string, entryId: string, extras?: RequestExtras): Promise<HttpResponse> =>
     request("GET", `${entriesPath(workspaceId)}/${entryId}/versions`, { auth, extras });
   const versionRaw = (auth: Auth, workspaceId: string, entryId: string, versionId: string, extras?: RequestExtras): Promise<HttpResponse> =>
@@ -970,6 +972,7 @@ export function connectAdmin(baseUrl: string, todo: (what: string) => never): Yo
     async deleteEntry(s: Session, workspaceId: string, entryId: string): Promise<void> {
       ensure("記事の削除", await deleteEntryRaw(session(s), workspaceId, entryId));
     },
+    restoreEntryRaw: (auth: Auth, workspaceId: string, entryId: string) => restoreEntryRaw(auth, workspaceId, entryId),
     async changePublishSettings(s: Session, workspaceId: string, entryId: string): Promise<void> {
       ensure("公開設定の変更", await togglePublishSettingsRaw(session(s), workspaceId, entryId));
     },
