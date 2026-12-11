@@ -106,7 +106,7 @@ inv("inv_auth_18", "個人トークンは、本人がワークスペースから
   expectRejected(await yomi.publishRaw(asBearer(authorToken.secret), a.id, created.id), "執筆者の個人トークンでの公開");
 });
 
-inv("inv_auth_20", "サーバー管理者以外の利用者とトークンでは、スキーマのデプロイを実行できない", async () => {
+inv("inv_auth_20", "サーバー管理者と、その組織の管理者以外の利用者とトークンでは、組織のテンプレートのデプロイを実行できない", async () => {
   const { yomi, serverAdmin, serverAdminSession, a } = await world();
   const template = () => cloneTemplate(`inv-auth-20-${randomUUID().slice(0, 8)}`);
 

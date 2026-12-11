@@ -23,6 +23,7 @@
 inv_org_07
 inv_org_08
 inv_org_09
+inv_org_10
 # 7. サイトマップ、公開の終了の予約
 inv_pub_07
 inv_pub_08
