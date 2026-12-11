@@ -83,7 +83,7 @@ pub async fn assign_own_role(
 }
 
 /// 組織から外す。その組織のワークスペースの所属もすべて外し、それぞれのワークスペースの監査ログに残す（Q16）。
-/// アカウントは残る。どこかのワークスペースの最後の管理者なら外さない。
+/// アカウントは残る。どこかのワークスペースの最後の管理者や、組織の最後の管理者なら外さない。
 pub async fn remove_member(
     State(state): State<AppState>,
     AuthSession(current): AuthSession,
@@ -108,6 +108,9 @@ pub async fn remove_member(
         .filter(|(_, role)| role == Role::Admin.as_str())
     {
         ensure_other_admin_remains(&mut tx, *ws, user).await?;
+    }
+    if organizations::is_last_admin(&mut tx, org, user).await? {
+        return Err(super::admin_organizations::last_organization_admin());
     }
     // ワークスペースの所属と組織の管理者の行は、外部キーで一緒に消える
     let done = sqlx::query(

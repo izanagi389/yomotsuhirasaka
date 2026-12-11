@@ -340,3 +340,44 @@ async fn organization_admins_manage_workspaces_but_need_a_role_for_entries() {
     })
     .await;
 }
+
+/// 組織の最後の管理者は、管理者から外すことも、組織から外すこともできない（2026-12-11、持ち主の判断）。
+#[tokio::test]
+async fn the_last_organization_admin_cannot_be_removed() {
+    with_scratch(|app, migration| async move {
+        let server = start(config(&app, &migration)).await;
+        let (_, root) = user(&server, "root@example.test", true, true).await;
+        let x = create_org(&server, &root, "x", "{}").await;
+        let (a_id, a) = join_org(&server, &root, x, "a@example.test").await;
+        let (b_id, _) = join_org(&server, &root, x, "b@example.test").await;
+        let admins = |id: Uuid| format!("/api/admin/organizations/{x}/admins/{id}");
+        let members = |id: Uuid| format!("/api/admin/organizations/{x}/members/{id}");
+        let res = send(&server, "PUT", &admins(a_id), &root, None).await;
+        assert_eq!(res.status, 204, "{}", res.body);
+
+        // 1人だけの管理者は、自分でもサーバー管理者でも外せない
+        for (method, path, who) in [
+            ("DELETE", admins(a_id), &a),
+            ("DELETE", admins(a_id), &root),
+            ("DELETE", members(a_id), &a),
+            ("DELETE", members(a_id), &root),
+        ] {
+            let res = send(&server, method, &path, who, None).await;
+            assert_eq!(
+                (res.status, res.json_str("error").as_deref()),
+                (409, Some("last_organization_admin")),
+                "{method} {path}"
+            );
+        }
+
+        // 別の管理者がいれば外せる
+        let res = send(&server, "PUT", &admins(b_id), &root, None).await;
+        assert_eq!(res.status, 204, "{}", res.body);
+        let res = send(&server, "DELETE", &admins(a_id), &a, None).await;
+        assert_eq!(res.status, 204, "{}", res.body);
+        // 管理者でない所属者は、管理者が1人でも組織から外せる
+        let res = send(&server, "DELETE", &members(a_id), &root, None).await;
+        assert_eq!(res.status, 204, "{}", res.body);
+    })
+    .await;
+}
