@@ -935,6 +935,8 @@ export interface YomiClient {
   markVerified(session: Session, workspaceId: string, entryId: string, memo: string): Promise<void>;
   unpublishEntry(session: Session, workspaceId: string, entryId: string): Promise<void>;
   deleteEntry(session: Session, workspaceId: string, entryId: string): Promise<void>;
+  /** 削除した記事を復元する（応答をそのまま返す。2026-12-11、03-content-and-editing.md「記事の削除と復元」）。 */
+  restoreEntryRaw(auth: Auth, workspaceId: string, entryId: string): Promise<HttpResponse>;
   /** 記事の公開設定（外部AI向けの素材に含めるか、など）を1つ切り替える。 */
   changePublishSettings(session: Session, workspaceId: string, entryId: string): Promise<void>;
   /** 記事の「外部AI向けの素材に含める」を指定した値にする。 */
