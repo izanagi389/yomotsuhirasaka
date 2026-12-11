@@ -65,7 +65,7 @@ pub struct Summary {
 }
 
 /// `ct_<名前>` の行を、フィールド名 → 値 にする（マニフェストにあるフィールドだけ）。
-async fn field_values(
+pub(super) async fn field_values(
     conn: &mut PgConnection,
     ct: &ContentType,
     entry_id: Uuid,
@@ -198,6 +198,26 @@ pub async fn list(conn: &mut PgConnection, manifest: &Manifest) -> Result<Vec<Su
         });
     }
     Ok(out)
+}
+
+/// 下書きのスラッグ（スラッグのフィールドがない、または空なら None）。
+pub async fn draft_slug(
+    conn: &mut PgConnection,
+    ct: &ContentType,
+    entry_id: Uuid,
+) -> Result<Option<String>> {
+    let Some(slug_field) = ct.fields.iter().find(|f| f.kind == FieldType::Slug) else {
+        return Ok(None);
+    };
+    let table = table_name(&ct.name)?;
+    let column = column_name(&slug_field.name)?;
+    Ok(sqlx::query_scalar::<_, Option<String>>(crate::sql!(
+        "SELECT t.{column} FROM {table} t WHERE t.entry_id = $1"
+    ))
+    .bind(entry_id)
+    .fetch_optional(conn)
+    .await?
+    .flatten())
 }
 
 /// 同じコンテンツタイプ・ロケールで、そのスラッグを使っている別の記事があるか。

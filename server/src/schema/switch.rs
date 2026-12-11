@@ -448,10 +448,12 @@ pub async fn apply(
     }
     let (from_names, to_names): (Vec<&str>, Vec<&str>) =
         mapped.iter().map(|(t, to)| (t.from.as_str(), *to)).unzip();
+    // 削除した記事も付け替える（下書きの行は表ごと移っている。復元できる期間のうちに戻せるように。
+    // 03-content-and-editing.md「記事の削除と復元」）
     sqlx::query(crate::sql!(
         "UPDATE {schema}.entries e SET content_type = m.new
          FROM unnest($1::text[], $2::text[]) AS m(old, new)
-         WHERE e.content_type = m.old AND e.deleted_at IS NULL"
+         WHERE e.content_type = m.old"
     ))
     .bind(&from_names)
     .bind(&to_names)

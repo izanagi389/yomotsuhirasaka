@@ -246,6 +246,10 @@ pub const BASE_MIGRATIONS: &[(i32, &str)] = &[
         30,
         include_str!("../migrations/workspace/0030_list_values.sql"),
     ),
+    (
+        31,
+        include_str!("../migrations/workspace/0031_entry_restore.sql"),
+    ),
 ];
 
 /// 1つのワークスペースの土台のテーブルを、最新の版にそろえる。移行・ロールの作成用の接続で呼ぶ。

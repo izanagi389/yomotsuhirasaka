@@ -82,6 +82,12 @@ pub mod action {
     pub const ENTRY_PUBLISHED_AS_CORRECTION: &str = "entry.published_as_correction";
     pub const ENTRY_UNPUBLISHED: &str = "entry.unpublished";
     pub const ENTRY_DELETED: &str = "entry.deleted";
+    /// 削除した記事を復元した（2026-12-11、03-content-and-editing.md「記事の削除と復元」）。
+    pub const ENTRY_RESTORED: &str = "entry.restored";
+    /// 復元できる期間を過ぎた記事の中身を消した（定期処理。操作した人はなし）。
+    pub const ENTRY_PURGED: &str = "entry.purged";
+    /// 削除した記事を復元できる日数を変えた。
+    pub const RESTORE_SETTINGS_CHANGED: &str = "restore.settings_changed";
     pub const ENTRY_SETTINGS_CHANGED: &str = "entry.settings_changed";
     /// 関連記事の固定・除外の変更（M3）。
     pub const ENTRY_RELATED_CHANGED: &str = "entry.related_changed";

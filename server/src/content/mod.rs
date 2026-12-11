@@ -17,6 +17,7 @@ pub mod previews;
 pub mod publishing;
 pub mod redirects;
 pub mod rerender;
+pub mod restore;
 pub mod reviews;
 pub mod scheduling;
 pub mod sections;

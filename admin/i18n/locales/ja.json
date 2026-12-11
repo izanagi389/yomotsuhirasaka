@@ -192,7 +192,11 @@
     "reauth_method_not_allowed": "この方法では本人を確認できません。",
     "csrf_already_issued": "ログインし直してください。",
     "budget_exceeds_ceiling": "サーバー管理者が決めた天井を超えています。",
-    "answer_test_rate_limited": "回答のテストを続けて行いすぎました。1分ほど待ってから試してください。"
+    "answer_test_rate_limited": "回答のテストを続けて行いすぎました。1分ほど待ってから試してください。",
+    "restore_period_over": "削除してから時間がたったため、この記事は戻せません。",
+    "content_type_missing": "この記事の種類は、いまのスキーマにないため戻せません。",
+    "translation_exists": "この翻訳のグループには、同じ言語の記事がすでにあります。",
+    "invalid_restore_settings": "戻せる期間の値が正しくありません。"
   },
   "editor": {
     "toolbar": "本文の書式",
@@ -311,7 +315,7 @@
     "unpublishTitle": "記事を非公開にします",
     "unpublishDescription": "公開サイトから記事を取り下げます。下書きと版の履歴は残ります。",
     "deleteTitle": "記事を削除します",
-    "deleteDescription": "記事を削除し、公開も止めます。この操作は画面からは元に戻せません。",
+    "deleteDescription": "記事を削除し、公開も止めます。削除してから一定の期間は、記事の一覧の「削除した記事」から下書きとして戻せます。",
     "backToList": "記事の一覧",
     "backToEdit": "編集に戻る",
     "sidePanel": "記事の情報",
@@ -1578,5 +1582,22 @@
     "label": "本文のエディタ",
     "block": "ブロック",
     "classic": "クラシック"
+  },
+  "deletedEntries": {
+    "title": "削除した記事",
+    "help": "削除してから{days}日のうちは、記事を下書きとして戻せます。期間を過ぎると、記事の中身は消えます。",
+    "empty": "戻せる記事はありません。",
+    "deletedAt": "削除した日時",
+    "restorableUntil": "戻せる期限",
+    "restore": "復元",
+    "restored": "「{title}」を下書きとして戻しました。",
+    "afterRestore": "復元した記事は下書きに戻ります。公開し直すまで、公開サイトには出ません。同じURLを別の記事が使っているときは、復元できません。"
+  },
+  "restoreSettings": {
+    "title": "削除した記事の復元",
+    "help": "削除した記事を、何日のうちなら戻せるかを決めます。期間を過ぎた記事は、中身（本文・下書き・版）が消され、戻せなくなります。短くすると、期間を過ぎた記事はまもなく消えます。",
+    "retentionDays": "戻せる期間（日。{min}〜{max}）",
+    "daysInvalid": "{min}から{max}までの整数を入れてください。",
+    "saved": "保存しました。"
   }
 }
