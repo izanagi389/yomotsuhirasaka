@@ -499,6 +499,26 @@ pub fn router(state: AppState) -> Router {
             get(admin_audit::organization_export),
         )
         .route(
+            "/organizations/{org}/audit-sinks",
+            get(admin_audit_sinks::organization_list).post(admin_audit_sinks::organization_create),
+        )
+        .route(
+            "/organizations/{org}/audit-sinks/{id}",
+            delete(admin_audit_sinks::organization_delete),
+        )
+        .route(
+            "/organizations/{org}/audit-sinks/{id}/resume",
+            post(admin_audit_sinks::organization_resume),
+        )
+        .route(
+            "/organizations/{org}/notifications",
+            get(admin_notifications::organization),
+        )
+        .route(
+            "/organizations/{org}/notifications/{id}/read",
+            post(admin_notifications::read_organization),
+        )
+        .route(
             "/workspaces",
             get(admin_workspaces::list_workspaces).post(admin_workspaces::create_workspace),
         )
