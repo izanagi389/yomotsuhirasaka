@@ -1505,6 +1505,17 @@ export function connectAdmin(baseUrl: string, todo: (what: string) => never): Yo
     organizationAuditLogRaw: (auth: Auth, organizationId: string) => request("GET", `${ADMIN}/organizations/${organizationId}/audit-log`, { auth }),
     exportOrganizationAuditLogRaw: (auth: Auth, organizationId: string) =>
       request("GET", `${ADMIN}/organizations/${organizationId}/audit-log/export`, { auth }),
+    organizationNotificationsRaw: (auth: Auth, organizationId: string) =>
+      request("GET", `${ADMIN}/organizations/${organizationId}/notifications`, { auth }),
+    async createOrganizationAuditSink(s: Session, organizationId: string, url: string): Promise<{ id: string; secret: string }> {
+      const res = ensure(
+        "組織の監査ログの書き出し先の作成",
+        await request("POST", `${ADMIN}/organizations/${organizationId}/audit-sinks`, { auth: session(s), body: { url } }),
+      );
+      const { id, secret } = JSON.parse(res.text) as { id?: unknown; secret?: unknown };
+      if (typeof id !== "string" || typeof secret !== "string") throw new SetupError("組織の監査ログの書き出し先の読み取り", res);
+      return { id, secret };
+    },
     grantOwnWorkspaceRoleRaw: (auth: Auth, organizationId: string, workspaceId: string, role: WorkspaceRole) =>
       request("PUT", `${ADMIN}/organizations/${organizationId}/workspaces/${workspaceId}/members/me`, { auth, body: { role } }),
     issueOrganizationPasswordResetRaw: (s: Session, organizationId: string, userId: string) =>

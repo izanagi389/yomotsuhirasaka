@@ -296,6 +296,32 @@ async fn audit_log_is_purged_only_through_the_dedicated_function() {
         assert_eq!(n, 2);
         assert_eq!(actions().await, vec!["new".to_owned()]);
 
+        // 送り終えていない組織の書き出し先があれば、その組織の古い記録は消さない（Q10）
+        for statement in [
+            "INSERT INTO yomi.audit_log (id, action, organization_id, created_at)
+             SELECT gen_random_uuid(), 'old-org', id, now() - interval '400 days' FROM yomi.organizations WHERE is_default",
+            "INSERT INTO yomi.audit_sinks (id, organization_id, url, secret_enc, cursor_at)
+             SELECT gen_random_uuid(), id, 'https://sink.example.test/', '\\x00', now() - interval '500 days'
+             FROM yomi.organizations WHERE is_default",
+        ] {
+            migration.execute(statement).await.unwrap();
+        }
+        let n: i64 = sqlx::query_scalar("SELECT yomi.purge_audit_log()")
+            .fetch_one(&app)
+            .await
+            .unwrap();
+        assert_eq!(n, 0);
+        // 送り終えたら消す
+        migration
+            .execute("UPDATE yomi.audit_sinks SET cursor_at = now()")
+            .await
+            .unwrap();
+        let n: i64 = sqlx::query_scalar("SELECT yomi.purge_audit_log()")
+            .fetch_one(&app)
+            .await
+            .unwrap();
+        assert_eq!(n, 1);
+
         // 専用のロールは、ログインできず、普段用のロールはそのロールになれない
         let purger = migrate::audit_purger_role(&app_role).unwrap();
         let can_login: bool =

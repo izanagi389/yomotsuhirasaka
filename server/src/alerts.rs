@@ -8,6 +8,10 @@
 //! - 通知の詳細には、件数・期間と、件数の多い順に最大10件ずつのIPアドレス・利用者のID・メールアドレスを入れる。
 //!   メールアドレスは存在するアカウントのものだけ（入力された任意の文字列は流さない）。インスタンス単位なので、
 //!   サーバー管理者とインスタンス全体の書き出し先にだけ出る（ワークスペースをまたぐ情報のため。Q101）。
+//! - 組織ごとにも、その組織の所属者（存在するアカウント）に関する件数だけで同じ判断をし、組織の単位の通知を残す。
+//!   詳細は件数・期間と、所属者の利用者のID・メールアドレス・件数だけ（IPアドレスと、所属者でない宛先は入れない）。
+//!   複数の組織に属する人の件数は、それぞれの組織で数える（Q11、INV-ORG-09）。
+//!   しきい値・期間・間隔は、インスタンス単位と同じ設定を使う。
 //! - 1日より古い件数は消す。
 
 use std::collections::HashMap;
@@ -100,34 +104,52 @@ async fn flush(pool: &PgPool) -> Result<()> {
     Ok(())
 }
 
-/// しきい値を超えていれば、通知を残す。
+/// 期間と、同じ種類の通知の間隔（秒）。
+fn seconds(config: &AlertsConfig) -> (f64, f64) {
+    // 秒数は設定の小さな値（2^53 よりずっと小さい）なので、f64 にしても値は変わらない
+    #[allow(clippy::cast_precision_loss)]
+    (config.window_seconds as f64, config.cooldown_seconds as f64)
+}
+
+/// しきい値を超えていれば、インスタンス単位と組織の単位の通知を残す。
 async fn check(pool: &PgPool, config: &AlertsConfig, kind: Kind) -> Result<()> {
     let mut tx = pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('yomi:alerts:' || $1, 0))")
         .bind(kind.name())
         .execute(&mut *tx)
         .await?;
-    // 秒数は設定の小さな値（2^53 よりずっと小さい）なので、f64 にしても値は変わらない
-    #[allow(clippy::cast_precision_loss)]
-    let (window, cooldown) = (config.window_seconds as f64, config.cooldown_seconds as f64);
+    check_instance(&mut tx, config, kind).await?;
+    check_organizations(&mut tx, config, kind).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// インスタンス全体の件数で判断する。
+async fn check_instance(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    config: &AlertsConfig,
+    kind: Kind,
+) -> Result<()> {
+    let (window, cooldown) = seconds(config);
     let total: i64 = sqlx::query_scalar(
         "SELECT coalesce(sum(count), 0)::bigint FROM yomi.alert_events
          WHERE kind = $1 AND bucket_at > now() - make_interval(secs => $2)",
     )
     .bind(kind.name())
     .bind(window)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await?;
     if total < kind.threshold(config) {
         return Ok(());
     }
     let recent: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM yomi.audit_log WHERE workspace_id IS NULL AND action = $1
-                        AND created_at > now() - make_interval(secs => $2))",
+        "SELECT EXISTS (SELECT 1 FROM yomi.audit_log
+                        WHERE workspace_id IS NULL AND organization_id IS NULL AND action = $1
+                          AND created_at > now() - make_interval(secs => $2))",
     )
     .bind(kind.action())
     .bind(cooldown)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await?;
     if recent {
         return Ok(());
@@ -140,7 +162,7 @@ async fn check(pool: &PgPool, config: &AlertsConfig, kind: Kind) -> Result<()> {
     .bind(kind.name())
     .bind(window)
     .bind(TOP)
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut **tx)
     .await?;
     let users: Vec<(Uuid, Option<String>, i64)> = sqlx::query_as(
         "SELECT e.user_id, u.email, sum(e.count)::bigint AS n FROM yomi.alert_events e
@@ -151,7 +173,7 @@ async fn check(pool: &PgPool, config: &AlertsConfig, kind: Kind) -> Result<()> {
     .bind(kind.name())
     .bind(window)
     .bind(TOP)
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut **tx)
     .await?;
     let details = json!({
         "count": total,
@@ -161,7 +183,7 @@ async fn check(pool: &PgPool, config: &AlertsConfig, kind: Kind) -> Result<()> {
     });
     let targets: Vec<Uuid> = users.iter().map(|(id, _, _)| *id).collect();
     audit::record_full(
-        &mut *tx,
+        &mut **tx,
         None,
         None,
         kind.action(),
@@ -170,12 +192,81 @@ async fn check(pool: &PgPool, config: &AlertsConfig, kind: Kind) -> Result<()> {
         Some(&details),
     )
     .await?;
-    tx.commit().await?;
     tracing::warn!(
         kind = kind.name(),
         count = total,
         "admin alert: spike detected"
     );
+    Ok(())
+}
+
+/// 組織ごとに、その組織の所属者に関する件数で判断する（Q11）。
+async fn check_organizations(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    config: &AlertsConfig,
+    kind: Kind,
+) -> Result<()> {
+    let (window, cooldown) = seconds(config);
+    // しきい値に届き、間隔の中でまだ知らせていない組織だけ
+    let organizations: Vec<(Uuid, i64)> = sqlx::query_as(
+        "SELECT m.organization_id, sum(e.count)::bigint AS n
+         FROM yomi.alert_events e
+         JOIN yomi.organization_members m ON m.user_id = e.user_id
+         WHERE e.kind = $1 AND e.bucket_at > now() - make_interval(secs => $2)
+         GROUP BY m.organization_id
+         HAVING sum(e.count) >= $3
+            AND NOT EXISTS (SELECT 1 FROM yomi.audit_log a
+                            WHERE a.organization_id = m.organization_id AND a.workspace_id IS NULL
+                              AND a.action = $4 AND a.created_at > now() - make_interval(secs => $5))
+         ORDER BY m.organization_id",
+    )
+    .bind(kind.name())
+    .bind(window)
+    .bind(kind.threshold(config))
+    .bind(kind.action())
+    .bind(cooldown)
+    .fetch_all(&mut **tx)
+    .await?;
+    for (organization, total) in organizations {
+        let users: Vec<(Uuid, String, i64)> = sqlx::query_as(
+            "SELECT e.user_id, u.email, sum(e.count)::bigint AS n
+             FROM yomi.alert_events e
+             JOIN yomi.organization_members m ON m.user_id = e.user_id AND m.organization_id = $3
+             JOIN yomi.users u ON u.id = e.user_id
+             WHERE e.kind = $1 AND e.bucket_at > now() - make_interval(secs => $2)
+             GROUP BY e.user_id, u.email ORDER BY n DESC, e.user_id LIMIT $4",
+        )
+        .bind(kind.name())
+        .bind(window)
+        .bind(organization)
+        .bind(TOP)
+        .fetch_all(&mut **tx)
+        .await?;
+        let details = json!({
+            "count": total,
+            "windowSeconds": config.window_seconds,
+            "topUsers": users.iter().map(|(id, email, n)| json!({ "userId": id, "email": email, "count": n })).collect::<Vec<_>>(),
+        });
+        let targets: Vec<Uuid> = std::iter::once(organization)
+            .chain(users.iter().map(|(id, _, _)| *id))
+            .collect();
+        audit::record_in_organization(
+            &mut **tx,
+            organization,
+            None,
+            kind.action(),
+            &targets,
+            true,
+            Some(&details),
+        )
+        .await?;
+        tracing::warn!(
+            kind = kind.name(),
+            count = total,
+            organization = %organization,
+            "admin alert: spike detected in an organization"
+        );
+    }
     Ok(())
 }
 

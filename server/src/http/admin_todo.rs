@@ -270,20 +270,24 @@ pub async fn todo(
         ))
     });
     let mut items: Vec<Item> = if access.server_admin || access.role == Some(Role::Admin) {
-        notifications::unread(&state.pool, Some(ws), current.user_id)
-            .await?
-            .into_iter()
-            .map(|n| Item {
-                kind: Kind::Notification,
-                entry: None,
-                at: n.created_at.clone(),
-                request: None,
-                schedule: None,
-                version_id: None,
-                notification: Some(n),
-                budget: None,
-            })
-            .collect()
+        notifications::unread(
+            &state.pool,
+            crate::audit::Scope::Workspace(ws),
+            current.user_id,
+        )
+        .await?
+        .into_iter()
+        .map(|n| Item {
+            kind: Kind::Notification,
+            entry: None,
+            at: n.created_at.clone(),
+            request: None,
+            schedule: None,
+            version_id: None,
+            notification: Some(n),
+            budget: None,
+        })
+        .collect()
     } else {
         Vec::new()
     };

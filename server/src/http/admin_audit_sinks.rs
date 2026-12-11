@@ -6,9 +6,14 @@
 //! | POST | /api/admin/workspaces/{ws}/audit-sinks | 作る（`{url}`）。署名の秘密は、この応答で一度だけ返す |
 //! | DELETE | /api/admin/workspaces/{ws}/audit-sinks/{id} | 消す |
 //! | POST | /api/admin/workspaces/{ws}/audit-sinks/{id}/resume | 停止したものを再開する（続きから送る） |
+//! | GET・POST | /api/admin/organizations/{org}/audit-sinks | 組織の書き出し先の一覧・作成（ワークスペースと同じ形） |
+//! | DELETE | /api/admin/organizations/{org}/audit-sinks/{id} | 組織の書き出し先を消す |
+//! | POST | /api/admin/organizations/{org}/audit-sinks/{id}/resume | 組織の書き出し先を再開する |
 //!
-//! - そのワークスペースの管理者とサーバー管理者だけ。変更は再認証が要り、監査ログに残る。
-//! - 届くのは、そのワークスペースの記録だけ（作った時点より後のもの。INV-AUD-03）。送るのは `audit_export.rs`。
+//! - ワークスペースのものは、そのワークスペースの管理者とサーバー管理者だけ。組織のものは、その組織の管理者と
+//!   サーバー管理者だけ（ほかの組織は存在しない組織と同じ 404。INV-ORG-01）。変更は再認証が要り、監査ログに残る。
+//! - 届くのは、ワークスペースのものにはそのワークスペースの記録だけ（INV-AUD-03）、組織のものには組織の操作と
+//!   その組織のワークスペースの記録だけ（Q10）。どちらも作った時点より後のもの。送るのは `audit_export.rs`。
 //! - 宛先は記事の Webhook と同じく、登録の時点と送るたびに外部への送信の仕組み（egress）で確かめる。
 
 use axum::Json;
@@ -24,10 +29,14 @@ use crate::access;
 use crate::audit::{self, action};
 use crate::audit_export;
 
-/// ワークスペースあたりの書き出し先の上限。
+/// ワークスペース・組織あたりの書き出し先の上限。
 const MAX_SINKS: i64 = 5;
 /// URL の長さの上限。
 const MAX_URL_CHARS: usize = 2048;
+
+/// 持ち主で絞る条件（$1 がワークスペース、$2 が組織。`Owner::columns`）。
+const OWNED_BY: &str =
+    "workspace_id IS NOT DISTINCT FROM $1 AND organization_id IS NOT DISTINCT FROM $2";
 
 const RFC3339: &str = r#"'YYYY-MM-DD"T"HH24:MI:SS"Z"'"#;
 
@@ -35,13 +44,76 @@ fn parse_id(id: &str) -> Result<Uuid, ApiError> {
     Uuid::parse_str(id).map_err(|_| ApiError::not_found())
 }
 
+/// 書き出し先の持ち主。
+#[derive(Debug, Clone, Copy)]
+enum Owner {
+    Workspace(Uuid),
+    Organization(Uuid),
+}
+
+impl Owner {
+    /// 持ち主の列の値（`workspace_id`, `organization_id`）。どちらか一方だけが入る。
+    /// SQL は列を組み立てず、両方を `IS NOT DISTINCT FROM` で比べる。
+    fn columns(self) -> (Option<Uuid>, Option<Uuid>) {
+        match self {
+            Owner::Workspace(id) => (Some(id), None),
+            Owner::Organization(id) => (None, Some(id)),
+        }
+    }
+    fn id(self) -> Uuid {
+        match self {
+            Owner::Workspace(id) | Owner::Organization(id) => id,
+        }
+    }
+    fn workspace(raw: &str) -> Result<Self, ApiError> {
+        Ok(Owner::Workspace(parse_id(raw)?))
+    }
+    fn organization(raw: &str) -> Result<Self, ApiError> {
+        Ok(Owner::Organization(parse_id(raw)?))
+    }
+
+    /// 書き出し先の操作の監査ログ。ワークスペースのものはワークスペースに、組織のものは組織に残す。
+    async fn record(
+        self,
+        executor: impl sqlx::PgExecutor<'_>,
+        actor: Uuid,
+        what: &str,
+        sink: Uuid,
+    ) -> anyhow::Result<()> {
+        match self {
+            Owner::Workspace(ws) => {
+                audit::record(executor, Some(ws), Some(actor), what, &[sink]).await
+            }
+            Owner::Organization(org) => {
+                audit::record_in_organization(
+                    executor,
+                    org,
+                    Some(actor),
+                    what,
+                    &[org, sink],
+                    false,
+                    None,
+                )
+                .await
+            }
+        }
+    }
+}
+
 async fn admin(
     state: &AppState,
     current: &crate::auth::session::Current,
-    ws: Uuid,
+    owner: Owner,
     change: bool,
 ) -> Result<(), ApiError> {
-    access::workspace_admin(&state.pool, current, ws).await??;
+    match owner {
+        Owner::Workspace(ws) => {
+            access::workspace_admin(&state.pool, current, ws).await??;
+        }
+        Owner::Organization(org) => {
+            access::organization_admin(&state.pool, current, org).await??;
+        }
+    }
     if change && !current.reauth_fresh {
         return Err(ApiError::reauth_required());
     }
@@ -67,6 +139,22 @@ pub async fn list(
     AuthSession(current): AuthSession,
     Path(ws): Path<String>,
 ) -> Result<Json<Vec<Sink>>, ApiError> {
+    list_of(&state, &current, Owner::workspace(&ws)?).await
+}
+
+pub async fn organization_list(
+    State(state): State<AppState>,
+    AuthSession(current): AuthSession,
+    Path(org): Path<String>,
+) -> Result<Json<Vec<Sink>>, ApiError> {
+    list_of(&state, &current, Owner::organization(&org)?).await
+}
+
+async fn list_of(
+    state: &AppState,
+    current: &crate::auth::session::Current,
+    owner: Owner,
+) -> Result<Json<Vec<Sink>>, ApiError> {
     type Row = (
         Uuid,
         String,
@@ -75,15 +163,16 @@ pub async fn list(
         Option<String>,
         Option<String>,
     );
-    let ws = parse_id(&ws)?;
-    admin(&state, &current, ws, false).await?;
+    admin(state, current, owner, false).await?;
+    let (workspace, organization) = owner.columns();
     let rows: Vec<Row> = sqlx::query_as(crate::sql!(
         "SELECT id, url, to_char(created_at AT TIME ZONE 'UTC', {RFC3339}),
                 to_char(failing_since AT TIME ZONE 'UTC', {RFC3339}), last_error,
                 to_char(stopped_at AT TIME ZONE 'UTC', {RFC3339})
-         FROM yomi.audit_sinks WHERE workspace_id = $1 ORDER BY created_at"
+         FROM yomi.audit_sinks WHERE {OWNED_BY} ORDER BY created_at"
     ))
-    .bind(ws)
+    .bind(workspace)
+    .bind(organization)
     .fetch_all(&state.pool)
     .await
     .map_err(anyhow::Error::from)?;
@@ -134,8 +223,25 @@ pub async fn create(
     Path(ws): Path<String>,
     JsonBody(req): JsonBody<Create>,
 ) -> Result<(StatusCode, Json<Created>), ApiError> {
-    let ws = parse_id(&ws)?;
-    admin(&state, &current, ws, true).await?;
+    create_for(&state, &current, Owner::workspace(&ws)?, req).await
+}
+
+pub async fn organization_create(
+    State(state): State<AppState>,
+    AuthSession(current): AuthSession,
+    Path(org): Path<String>,
+    JsonBody(req): JsonBody<Create>,
+) -> Result<(StatusCode, Json<Created>), ApiError> {
+    create_for(&state, &current, Owner::organization(&org)?, req).await
+}
+
+async fn create_for(
+    state: &AppState,
+    current: &crate::auth::session::Current,
+    owner: Owner,
+    req: Create,
+) -> Result<(StatusCode, Json<Created>), ApiError> {
+    admin(state, current, owner, true).await?;
     let url = req.url.trim().to_owned();
     if url.is_empty() || url.chars().count() > MAX_URL_CHARS || url.chars().any(char::is_control) {
         return Err(ApiError::bad_request(format!(
@@ -153,47 +259,50 @@ pub async fn create(
         .map_err(destination_refused)?;
 
     let mut tx = state.pool.begin().await.map_err(anyhow::Error::from)?;
+    // ワークスペースと組織の ID はどちらも UUID なので、同じ鍵の名前でぶつからない
     sqlx::query(
         "SELECT pg_advisory_xact_lock(hashtextextended('yomi:audit-sinks:' || $1::text, 0))",
     )
-    .bind(ws)
+    .bind(owner.id())
     .execute(&mut *tx)
     .await
     .map_err(anyhow::Error::from)?;
-    let count: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM yomi.audit_sinks WHERE workspace_id = $1")
-            .bind(ws)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(anyhow::Error::from)?;
+    let (workspace, organization) = owner.columns();
+    let count: i64 = sqlx::query_scalar(crate::sql!(
+        "SELECT count(*) FROM yomi.audit_sinks WHERE {OWNED_BY}"
+    ))
+    .bind(workspace)
+    .bind(organization)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(anyhow::Error::from)?;
     if count >= MAX_SINKS {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
             "too_many_audit_sinks",
-            format!("A workspace can have at most {MAX_SINKS} audit log destinations."),
+            format!(
+                "A workspace or an organization can have at most {MAX_SINKS} audit log destinations."
+            ),
         ));
     }
     let id = Uuid::new_v4();
     let (secret, sealed) = audit_export::new_secret(&state.keys, id)?;
     sqlx::query(
-        "INSERT INTO yomi.audit_sinks (id, workspace_id, url, secret_enc, created_by) VALUES ($1, $2, $3, $4, $5)",
+        "INSERT INTO yomi.audit_sinks (workspace_id, organization_id, id, url, secret_enc, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6)",
     )
+    .bind(workspace)
+    .bind(organization)
     .bind(id)
-    .bind(ws)
     .bind(&url)
     .bind(sealed)
     .bind(current.user_id)
     .execute(&mut *tx)
     .await
     .map_err(anyhow::Error::from)?;
-    audit::record(
-        &mut *tx,
-        Some(ws),
-        Some(current.user_id),
-        action::AUDIT_SINK_CREATED,
-        &[id],
-    )
-    .await?;
+    owner
+        .record(&mut *tx, current.user_id, action::AUDIT_SINK_CREATED, id)
+        .await?;
     tx.commit().await.map_err(anyhow::Error::from)?;
     Ok((StatusCode::CREATED, Json(Created { id, url, secret })))
 }
@@ -203,12 +312,98 @@ pub async fn delete(
     AuthSession(current): AuthSession,
     Path((ws, id)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
-    let (ws, id) = (parse_id(&ws)?, parse_id(&id)?);
-    admin(&state, &current, ws, true).await?;
+    change(
+        &state,
+        &current,
+        Owner::workspace(&ws)?,
+        &id,
+        Change::Delete,
+    )
+    .await
+}
+
+pub async fn organization_delete(
+    State(state): State<AppState>,
+    AuthSession(current): AuthSession,
+    Path((org, id)): Path<(String, String)>,
+) -> Result<StatusCode, ApiError> {
+    change(
+        &state,
+        &current,
+        Owner::organization(&org)?,
+        &id,
+        Change::Delete,
+    )
+    .await
+}
+
+pub async fn resume(
+    State(state): State<AppState>,
+    AuthSession(current): AuthSession,
+    Path((ws, id)): Path<(String, String)>,
+) -> Result<StatusCode, ApiError> {
+    change(
+        &state,
+        &current,
+        Owner::workspace(&ws)?,
+        &id,
+        Change::Resume,
+    )
+    .await
+}
+
+pub async fn organization_resume(
+    State(state): State<AppState>,
+    AuthSession(current): AuthSession,
+    Path((org, id)): Path<(String, String)>,
+) -> Result<StatusCode, ApiError> {
+    change(
+        &state,
+        &current,
+        Owner::organization(&org)?,
+        &id,
+        Change::Resume,
+    )
+    .await
+}
+
+/// 1つの書き出し先への変更。
+#[derive(Debug, Clone, Copy)]
+enum Change {
+    Delete,
+    /// 停止したものを再開する（続きから送る）。
+    Resume,
+}
+
+async fn change(
+    state: &AppState,
+    current: &crate::auth::session::Current,
+    owner: Owner,
+    id: &str,
+    what: Change,
+) -> Result<StatusCode, ApiError> {
+    let id = parse_id(id)?;
+    admin(state, current, owner, true).await?;
+    let (statement, recorded) = match what {
+        Change::Delete => (
+            crate::sql!("DELETE FROM yomi.audit_sinks WHERE {OWNED_BY} AND id = $3"),
+            action::AUDIT_SINK_DELETED,
+        ),
+        Change::Resume => (
+            crate::sql!(
+                "UPDATE yomi.audit_sinks
+                 SET stopped_at = NULL, failing_since = NULL, last_error = NULL, last_attempt_at = NULL
+                 WHERE {OWNED_BY} AND id = $3"
+            ),
+            action::AUDIT_SINK_RESUMED,
+        ),
+    };
+    let (workspace, organization) = owner.columns();
     let mut tx = state.pool.begin().await.map_err(anyhow::Error::from)?;
-    let done = sqlx::query("DELETE FROM yomi.audit_sinks WHERE id = $1 AND workspace_id = $2")
+    let done = sqlx::query(statement)
+        .bind(workspace)
+        .bind(organization)
         .bind(id)
-        .bind(ws)
         .execute(&mut *tx)
         .await
         .map_err(anyhow::Error::from)?
@@ -217,48 +412,9 @@ pub async fn delete(
     if !done {
         return Err(ApiError::not_found());
     }
-    audit::record(
-        &mut *tx,
-        Some(ws),
-        Some(current.user_id),
-        action::AUDIT_SINK_DELETED,
-        &[id],
-    )
-    .await?;
-    tx.commit().await.map_err(anyhow::Error::from)?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-pub async fn resume(
-    State(state): State<AppState>,
-    AuthSession(current): AuthSession,
-    Path((ws, id)): Path<(String, String)>,
-) -> Result<StatusCode, ApiError> {
-    let (ws, id) = (parse_id(&ws)?, parse_id(&id)?);
-    admin(&state, &current, ws, true).await?;
-    let mut tx = state.pool.begin().await.map_err(anyhow::Error::from)?;
-    let done = sqlx::query(
-        "UPDATE yomi.audit_sinks SET stopped_at = NULL, failing_since = NULL, last_error = NULL, last_attempt_at = NULL
-         WHERE id = $1 AND workspace_id = $2",
-    )
-    .bind(id)
-    .bind(ws)
-    .execute(&mut *tx)
-    .await
-    .map_err(anyhow::Error::from)?
-    .rows_affected()
-        > 0;
-    if !done {
-        return Err(ApiError::not_found());
-    }
-    audit::record(
-        &mut *tx,
-        Some(ws),
-        Some(current.user_id),
-        action::AUDIT_SINK_RESUMED,
-        &[id],
-    )
-    .await?;
+    owner
+        .record(&mut *tx, current.user_id, recorded, id)
+        .await?;
     tx.commit().await.map_err(anyhow::Error::from)?;
     Ok(StatusCode::NO_CONTENT)
 }

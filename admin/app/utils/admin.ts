@@ -92,7 +92,7 @@ export interface AuditEntry {
   createdAt: string;
   /** 管理者に知らせる記録か（計画の15番）。 */
   notify?: boolean;
-  /** 急増の通知の詳細（インスタンス単位の alert.* だけ）。 */
+  /** 急増の通知の詳細（alert.* だけ）。 */
   details?: AlertDetails;
 }
 
@@ -100,7 +100,8 @@ export interface AuditEntry {
 export interface AlertDetails {
   count: number;
   windowSeconds: number;
-  topIps: { ip: string; count: number }[];
+  /** インスタンス単位の通知だけ。組織の単位の通知には IP アドレスを入れない（Q11）。 */
+  topIps?: { ip: string; count: number }[];
   topUsers: { userId: string; email: string | null; count: number }[];
 }
 
