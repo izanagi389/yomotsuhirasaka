@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // ワークスペースの記事の一覧（/w/{ws}/entries）。記事の作成もここから行う。ワークスペースの入り口は「やること」（/w/{ws}）。
-import { Plus, Search } from "@lucide/vue";
+import { Plus, Search, Trash2 } from "@lucide/vue";
 
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -41,6 +41,7 @@ const shown = computed(() => {
     .filter((e) => !q || (titleOf(e) ?? "").toLowerCase().includes(q))
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 });
+const canRestore = computed(() => !!manifest.value && canPublish(workspace.value));
 const canCreate = computed(() => !!manifest.value && canEdit(workspace.value) && schema.value?.state === "ok");
 const counts = computed(() => {
   const all = entries.value ?? [];
@@ -83,8 +84,12 @@ async function create() {
 <template>
   <div class="grid gap-6">
     <PageHeader :title="t('nav.entries')" :description="manifest ? t('entries.count', { n: counts.all }) : workspace?.name">
-      <template v-if="canCreate && counts.all > 0" #actions>
-        <Button :disabled="creating" @click="openCreate">
+      <template v-if="canRestore || (canCreate && counts.all > 0)" #actions>
+        <!-- 削除した記事（復元できる期間のもの）。復元できる管理者と編集者にだけ出す -->
+        <Button v-if="canRestore" variant="outline" as-child>
+          <NuxtLink :to="`/w/${ws}/entries/deleted`"><Trash2 class="size-4" />{{ t("deletedEntries.title") }}</NuxtLink>
+        </Button>
+        <Button v-if="canCreate && counts.all > 0" :disabled="creating" @click="openCreate">
           <Plus class="size-4" />{{ t("entries.new") }}
         </Button>
       </template>

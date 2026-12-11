@@ -111,6 +111,11 @@ async fn switching_templates_maps_renames_and_rewrites_past_versions() {
         .await;
         assert_eq!(res.status, 201, "{}", res.body);
         let page_id: Uuid = parse(&res)["id"].as_str().unwrap().parse().unwrap();
+        // 削除した記事（復元できる期間のうち）。切り替えの後も、新しいコンテンツタイプの記事として戻せる
+        let res = send(&server, "POST", &entries, &root, Some(r#"{"contentType":"post","fields":{"title":"GONE-1","slug":"gone"}}"#)).await;
+        assert_eq!(res.status, 201, "{}", res.body);
+        let gone = format!("{entries}/{}", parse(&res)["id"].as_str().unwrap());
+        assert_eq!(send(&server, "DELETE", &gone, &root, None).await.status, 204);
 
         // 選べるテンプレート
         let options = parse(&get(&server, &format!("/api/admin/workspaces/{ws}/template-options"), &root).await);
@@ -217,6 +222,9 @@ async fn switching_templates_maps_renames_and_rewrites_past_versions() {
         let entry = parse(&get(&server, &path, &root).await);
         assert_eq!(entry["contentType"], "article", "{entry}");
         assert_eq!(entry["fields"]["headline"], "TITLE-2", "{entry}");
+        assert_eq!(send(&server, "POST", &format!("{gone}/restore"), &root, None).await.status, 204);
+        let restored = parse(&get(&server, &gone, &root).await);
+        assert_eq!((restored["contentType"].as_str(), restored["fields"]["headline"].as_str()), (Some("article"), Some("GONE-1")), "{restored}");
         let page_deleted: bool =
             sqlx::query_scalar("SELECT deleted_at IS NOT NULL FROM entries WHERE id = $1")
                 .bind(page_id)

@@ -149,6 +149,30 @@ pub struct Erased {
     pub deleted_files: Vec<String>,
 }
 
+/// 記事の版の本文を消す（`version_id` が None なら記事のすべての版）。版のIDとメタデータは残す。
+/// 版を引用した回答キャッシュと、版と比べた矛盾の検知の結果も消す（どちらも本文の内容を含みうる。Q134）。
+/// 消した版の数を返す。期間を過ぎた削除した記事の中身の削除（`content/restore.rs`）も使う。
+pub(super) async fn scrub_versions(
+    conn: &mut PgConnection,
+    entry_id: Uuid,
+    version_id: Option<Uuid>,
+) -> Result<usize> {
+    let versions: Vec<Uuid> = sqlx::query_scalar(
+        "UPDATE versions SET fields = NULL, rendered = NULL, erased_at = COALESCE(erased_at, now())
+         WHERE entry_id = $1 AND ($2::uuid IS NULL OR id = $2) RETURNING id",
+    )
+    .bind(entry_id)
+    .bind(version_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    // 版の数は記事ごとに上限があるので、1件ずつ消す
+    for id in &versions {
+        crate::answer::cache::forget_version(conn, *id).await?;
+        crate::assist::conflicts::forget_version(conn, *id).await?;
+    }
+    Ok(versions.len())
+}
+
 /// 版の本文を抹消し、指定されたメディアのうち、もうどこでも使われていないものに削除の印を付ける。
 pub async fn erase(
     conn: &mut PgConnection,
@@ -170,21 +194,9 @@ pub async fn erase(
     if current == Some(version_id) {
         return Ok(Err(Refused::Published));
     }
-    let updated = sqlx::query(
-        "UPDATE versions SET fields = NULL, rendered = NULL, erased_at = COALESCE(erased_at, now())
-         WHERE id = $1 AND entry_id = $2",
-    )
-    .bind(version_id)
-    .bind(entry_id)
-    .execute(&mut *conn)
-    .await?;
-    if updated.rows_affected() == 0 {
+    if scrub_versions(conn, entry_id, Some(version_id)).await? == 0 {
         return Ok(Err(Refused::NotFound));
     }
-    // その版を引用した回答キャッシュも消す（Q134）
-    crate::answer::cache::forget_version(conn, version_id).await?;
-    // その版と比べた矛盾の検知の結果も消す（説明に本文の内容が含まれうるため）
-    crate::assist::conflicts::forget_version(conn, version_id).await?;
     let mut ids = delete_media.to_vec();
     ids.sort();
     ids.dedup();

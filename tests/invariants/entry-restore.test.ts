@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import { expect } from "vitest";
 import { inv } from "./support/inv.js";
 import { asSession, driver, type RedirectRule } from "./support/driver.js";
-import { expectRejected, expectSuccess } from "./support/assert.js";
+import { expectRefused, expectRejected, expectSuccess } from "./support/assert.js";
 import { simpleBody } from "./support/body.js";
 import { BASE_TEMPLATE, postType } from "./support/template.js";
 import { lazyWorld, marker, type World, type WorkspaceFixture } from "./support/world.js";
@@ -100,7 +100,7 @@ inv("inv_del_03", "同じURLを別の記事が使っているとき、削除し�
   expect(now.url, "同じスラッグなのにURLが違う（テストの前提）").toBe(old.url);
 
   const res = await yomi.restoreEntryRaw(asSession(a.editorSession), a.id, old.id);
-  expectRejected(res, "同じURLを別の記事が使っているときの復元");
+  expectRefused(res, "同じURLを別の記事が使っているときの復元");
 
   // 削除した記事は戻らず、URLを使っている記事はそのまま配信される
   const entries = await yomi.listEntries(a.editorSession, a.id);

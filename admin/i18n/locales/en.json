@@ -192,7 +192,11 @@
     "reauth_method_not_allowed": "This method cannot be used to confirm your identity.",
     "csrf_already_issued": "Please sign in again.",
     "budget_exceeds_ceiling": "This exceeds the limit set by the server administrator.",
-    "answer_test_rate_limited": "Too many answer tests in a row. Wait about a minute and try again."
+    "answer_test_rate_limited": "Too many answer tests in a row. Wait about a minute and try again.",
+    "restore_period_over": "This entry was deleted too long ago to be restored.",
+    "content_type_missing": "This entry cannot be restored because its content type is not in the current schema.",
+    "translation_exists": "This translation group already has an entry in that language.",
+    "invalid_restore_settings": "The restore period is not valid."
   },
   "editor": {
     "toolbar": "Formatting",
@@ -311,7 +315,7 @@
     "unpublishTitle": "Unpublish this entry",
     "unpublishDescription": "Removes the entry from the public site. The draft and version history are kept.",
     "deleteTitle": "Delete this entry",
-    "deleteDescription": "Deletes the entry and stops publishing it. This cannot be undone from the admin.",
+    "deleteDescription": "Deletes the entry and stops publishing it. For a while after deleting, you can restore it as a draft from “Deleted entries” in the entry list.",
     "backToList": "Entries",
     "backToEdit": "Back to editing",
     "sidePanel": "Entry details",
@@ -1578,5 +1582,22 @@
     "label": "Body editor",
     "block": "Block",
     "classic": "Classic"
+  },
+  "deletedEntries": {
+    "title": "Deleted entries",
+    "help": "Entries can be restored as drafts for {days} days after they are deleted. After that, their contents are removed.",
+    "empty": "There are no entries to restore.",
+    "deletedAt": "Deleted",
+    "restorableUntil": "Restorable until",
+    "restore": "Restore",
+    "restored": "Restored “{title}” as a draft.",
+    "afterRestore": "A restored entry comes back as a draft. It is not shown on the site until you publish it again. An entry cannot be restored while another entry uses its URL."
+  },
+  "restoreSettings": {
+    "title": "Restoring deleted entries",
+    "help": "How many days deleted entries can be restored. After that, their contents (body, draft and versions) are removed and cannot be restored. If you shorten it, entries past the new period are removed soon.",
+    "retentionDays": "Restore period (days, {min}-{max})",
+    "daysInvalid": "Enter a whole number from {min} to {max}.",
+    "saved": "Saved."
   }
 }
