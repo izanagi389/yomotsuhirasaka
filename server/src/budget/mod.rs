@@ -9,6 +9,9 @@
 //!   同時に呼んでも上限を超えない（INV-BUD-01）。呼んだあと、実際の数（使用量。なければ同じ推定）で精算する。
 //! - 精算されなかった確保（呼んでいる途中で落ちたなど）は、使ったものとして残る（上限を超える側に倒れない）。
 //! - 予算が足りずに断ったら、期間ごとに1回、ワークスペースの管理者に知らせる（監査ログの知らせる記録）。
+//! - ワークスペースの上限に加えて、組織の月ごとの上限（`organization`）にも収まるときだけ確保する（INV-ORG-07）。
+
+pub mod organization;
 
 use anyhow::Result;
 use sqlx::PgPool;
@@ -290,6 +293,7 @@ pub async fn usage(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reservation {
     pub workspace_id: Uuid,
+    organization_id: Uuid,
     kind: Kind,
     direction: Direction,
     /// 確保した期間の初日（`YYYY-MM-DD`）。
@@ -326,8 +330,9 @@ pub enum Reserved {
     },
 }
 
-/// 予算から `tokens` を確保する。月と日の両方の上限に収まるときだけ確保する。
-/// 両方の期間の行を締めてから確かめるので、同時に確保しても上限を超えない。
+/// 予算から `tokens` を確保する。月と日の両方の上限と、組織の月の上限に収まるときだけ確保する。
+/// ワークスペースの両方の期間の行と組織の行を締めてから確かめるので、同時に確保しても上限を超えない
+/// （組織の別のワークスペースから同時に確保しても、組織の上限を超えない）。
 pub async fn reserve(
     pool: &PgPool,
     config: &Config,
@@ -372,10 +377,20 @@ pub async fn reserve(
     .bind(&day_start)
     .fetch_all(&mut *tx)
     .await?;
+    // ワークスペースの行のあとに組織の行を締める（どこでも同じ順）。上限のない組織は締めずに、
+    // 確保の最後に足すだけにする（既定の組織のように多くのワークスペースがある組織で、1つの行を待たせないため）
+    let (organization_id, organization_cap) =
+        organization::cap_of_workspace(&mut tx, workspace_id, kind).await?;
+    let organization_used = match organization_cap {
+        Some(_) => organization::lock_usage(&mut tx, organization_id, kind, &month_start).await?,
+        None => 0,
+    };
     let used = |p: &str| rows.iter().find(|(r, _)| r == p).map_or(0, |(_, t)| *t);
     let month_ok = used("month").saturating_add(tokens) <= limit.per_month;
     let day_ok = used("day").saturating_add(tokens) <= limit.per_day;
-    if month_ok && day_ok {
+    let organization_ok =
+        organization_cap.is_none_or(|cap| organization_used.saturating_add(tokens) <= cap);
+    if month_ok && day_ok && organization_ok {
         sqlx::query(
             "UPDATE yomi.budget_usage SET tokens = tokens + $6
              WHERE workspace_id = $1 AND kind = $2 AND direction = $3
@@ -389,9 +404,11 @@ pub async fn reserve(
         .bind(tokens)
         .execute(&mut *tx)
         .await?;
+        organization::add(&mut *tx, organization_id, kind, &month_start, tokens).await?;
         tx.commit().await?;
         return Ok(Reserved::Ok(Reservation {
             workspace_id,
+            organization_id,
             kind,
             direction,
             month_start,
@@ -399,7 +416,12 @@ pub async fn reserve(
             tokens,
         }));
     }
-    // 足りない期間の行に「断った」の印を付ける（初めてなら知らせる）
+    if !organization_ok {
+        organization::refused(&mut tx, organization_id, kind, &month_start).await?;
+    }
+    // 足りない期間の行に「断った」の印を付ける（初めてなら知らせる）。
+    // 組織の上限で断ったときは、ワークスペースの月の行に付ける（ワークスペースの管理者にも月に1回知らせる）
+    let month_short = !month_ok || (day_ok && !organization_ok);
     let marked: Vec<(String,)> = sqlx::query_as(
         "UPDATE yomi.budget_usage SET exhausted_at = now()
          WHERE workspace_id = $1 AND kind = $2 AND direction = $3 AND exhausted_at IS NULL
@@ -411,14 +433,18 @@ pub async fn reserve(
     .bind(direction.as_str())
     .bind(&month_start)
     .bind(&day_start)
-    .bind(!month_ok)
+    .bind(month_short)
     .bind(!day_ok)
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
     Ok(Reserved::Exhausted {
         first: !marked.is_empty(),
-        period: if month_ok { Period::Day } else { Period::Month },
+        period: if month_short {
+            Period::Month
+        } else {
+            Period::Day
+        },
     })
 }
 
@@ -428,6 +454,22 @@ pub async fn settle(pool: &PgPool, reservation: &Reservation, actual: i64) -> Re
     if delta == 0 {
         return Ok(());
     }
+    let mut tx = pool.begin().await?;
+    // 確保と同じ順（月 → 日 → 組織）で締める
+    sqlx::query(
+        "SELECT 1 FROM yomi.budget_usage
+         WHERE workspace_id = $1 AND kind = $2 AND direction = $3
+           AND ((period = 'month' AND period_start = $4::date) OR (period = 'day' AND period_start = $5::date))
+         ORDER BY period DESC
+         FOR UPDATE",
+    )
+    .bind(reservation.workspace_id)
+    .bind(reservation.kind.as_str())
+    .bind(reservation.direction.as_str())
+    .bind(&reservation.month_start)
+    .bind(&reservation.day_start)
+    .execute(&mut *tx)
+    .await?;
     sqlx::query(
         "UPDATE yomi.budget_usage SET tokens = GREATEST(tokens + $6, 0)
          WHERE workspace_id = $1 AND kind = $2 AND direction = $3
@@ -439,8 +481,17 @@ pub async fn settle(pool: &PgPool, reservation: &Reservation, actual: i64) -> Re
     .bind(&reservation.month_start)
     .bind(&reservation.day_start)
     .bind(delta)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    organization::add(
+        &mut *tx,
+        reservation.organization_id,
+        reservation.kind,
+        &reservation.month_start,
+        delta,
+    )
+    .await?;
+    tx.commit().await?;
     Ok(())
 }
 

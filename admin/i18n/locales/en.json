@@ -740,7 +740,10 @@
         "changed": "LLM budget changed",
         "exhausted": "LLM budget exhausted (embeddings)",
         "answer_exhausted": "LLM budget exhausted (visitor answers)",
-        "assist_exhausted": "LLM budget exhausted (editor assist)"
+        "assist_exhausted": "LLM budget exhausted (editor assist)",
+        "organization_exhausted": "Organization LLM cap reached (embeddings)",
+        "organization_answer_exhausted": "Organization LLM cap reached (visitor answers)",
+        "organization_assist_exhausted": "Organization LLM cap reached (editor assist)"
       },
       "answer": {
         "settings_changed": "Answer tone and phrases changed"

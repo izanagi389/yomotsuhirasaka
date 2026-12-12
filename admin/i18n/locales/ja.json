@@ -740,7 +740,10 @@
         "changed": "LLMの予算を変更",
         "exhausted": "LLMの予算切れ（埋め込みの作成）",
         "answer_exhausted": "LLMの予算切れ（訪問者向けの回答）",
-        "assist_exhausted": "LLMの予算切れ（編集者向けの支援）"
+        "assist_exhausted": "LLMの予算切れ（編集者向けの支援）",
+        "organization_exhausted": "LLMの組織の上限に到達（埋め込みの作成）",
+        "organization_answer_exhausted": "LLMの組織の上限に到達（訪問者向けの回答）",
+        "organization_assist_exhausted": "LLMの組織の上限に到達（編集者向けの支援）"
       },
       "answer": {
         "settings_changed": "回答の語り口と定型文を変更"
