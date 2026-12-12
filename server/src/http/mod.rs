@@ -19,6 +19,7 @@ pub mod admin_media;
 pub mod admin_mfa;
 pub mod admin_notifications;
 pub mod admin_oidc;
+pub mod admin_organization_caps;
 pub mod admin_organization_members;
 pub mod admin_organization_templates;
 pub mod admin_organizations;
@@ -456,6 +457,10 @@ pub fn router(state: AppState) -> Router {
             get(admin_organizations::get_organization)
                 .patch(admin_organizations::update_organization)
                 .delete(admin_organizations::delete_organization),
+        )
+        .route(
+            "/organizations/{org}/usage",
+            get(admin_organization_caps::get_usage),
         )
         .route(
             "/organizations/{org}/workspaces",

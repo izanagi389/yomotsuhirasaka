@@ -5,7 +5,7 @@
 //! | GET | /api/admin/organizations | 組織の一覧（サーバー管理者はすべて、組織の管理者は自分が管理する組織） | ログイン中の人 |
 //! | POST | /api/admin/organizations | 組織の作成 | サーバー管理者（多要素認証・再認証） |
 //! | GET | /api/admin/organizations/{org} | 組織の情報 | サーバー管理者・その組織の管理者（多要素認証） |
-//! | PATCH | /api/admin/organizations/{org} | 名前・slug・上限の変更 | サーバー管理者（多要素認証・再認証） |
+//! | PATCH | /api/admin/organizations/{org} | 名前・slug・上限の変更（上限は `admin_organization_caps`） | サーバー管理者（多要素認証・再認証） |
 //! | DELETE | /api/admin/organizations/{org} | 組織の削除（組織のワークスペースもすべて消す） | サーバー管理者（多要素認証・再認証・名前の入力） |
 //! | GET | /api/admin/organizations/{org}/workspaces | 組織のワークスペースの一覧 | サーバー管理者・その組織の管理者（多要素認証） |
 //! | GET | /api/admin/organizations/{org}/members | 組織の所属者の一覧 | 同上 |
@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::AppState;
+use super::admin_organization_caps::{Caps, CapsChange};
 use super::error::ApiError;
 use super::extract::{AuthSession, JsonBody, require_cookie_session};
 use crate::access;
@@ -47,13 +48,6 @@ pub(super) fn require_reauth(current: &Current) -> Result<(), ApiError> {
     }
 }
 
-#[derive(Serialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct Caps {
-    /// ワークスペースの数の上限（null は上限なし）。
-    workspaces: Option<i32>,
-}
-
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OrganizationInfo {
@@ -66,25 +60,46 @@ pub struct OrganizationInfo {
     created_at: String,
 }
 
-type OrganizationRow = (Uuid, String, String, bool, Option<i32>, i64, String);
+type OrganizationRow = (
+    Uuid,
+    String,
+    String,
+    bool,
+    Option<i32>,
+    Option<i64>,
+    Option<i64>,
+    Option<i64>,
+    i64,
+    String,
+);
 
 fn organization_info(
-    (id, slug, name, is_default, max_workspaces, workspace_count, created_at): OrganizationRow,
+    (
+        id,
+        slug,
+        name,
+        is_default,
+        workspaces,
+        answer,
+        assist,
+        embedding,
+        workspace_count,
+        created_at,
+    ): OrganizationRow,
 ) -> OrganizationInfo {
     OrganizationInfo {
         id,
         slug,
         name,
         is_default,
-        caps: Caps {
-            workspaces: max_workspaces,
-        },
+        caps: Caps::from((workspaces, answer, assist, embedding)),
         workspace_count,
         created_at,
     }
 }
 
-const ORGANIZATION_COLUMNS: &str = "o.id, o.slug, o.name, o.is_default, o.max_workspaces,
+const ORGANIZATION_COLUMNS: &str = "o.id, o.slug, o.name, o.is_default,
+    o.max_workspaces, o.answer_tokens_per_month, o.assist_tokens_per_month, o.embedding_tokens_per_month,
     (SELECT count(*) FROM yomi.workspaces w WHERE w.organization_id = o.id),
     to_char(o.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')";
 
@@ -122,33 +137,6 @@ pub async fn list_organizations(
     .await
     .map_err(anyhow::Error::from)?;
     Ok(Json(rows.into_iter().map(organization_info).collect()))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CapsChange {
-    /// ワークスペースの数の上限。null で上限なし。項目がなければ変えない。
-    #[serde(default, deserialize_with = "present")]
-    #[allow(clippy::option_option)] // 「項目なし」と null を区別するため
-    workspaces: Option<Option<i32>>,
-}
-
-/// 項目が「ない」ことと「null」を区別する（ない: None、null: Some(None)）。
-#[allow(clippy::option_option)] // 「項目なし」と null を区別するため
-fn present<'de, D>(d: D) -> Result<Option<Option<i32>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Option::<i32>::deserialize(d).map(Some)
-}
-
-fn check_caps(caps: &CapsChange) -> Result<(), ApiError> {
-    if matches!(caps.workspaces, Some(Some(n)) if n < 0) {
-        return Err(ApiError::bad_request(
-            "`caps.workspaces` must be 0 or more, or null for no limit.",
-        ));
-    }
-    Ok(())
 }
 
 fn check_slug(slug: &str) -> Result<(), ApiError> {
@@ -206,26 +194,23 @@ pub async fn create_organization(
     let name = req.name.trim();
     check_slug(&req.slug)?;
     check_name(name)?;
-    if let Some(caps) = &req.caps {
-        check_caps(caps)?;
-    }
-    let max_workspaces = req.caps.and_then(|c| c.workspaces).flatten();
+    let caps = req.caps.unwrap_or_default();
+    caps.check()?;
     let id = Uuid::new_v4();
     let mut tx = state.pool.begin().await.map_err(anyhow::Error::from)?;
-    let inserted = sqlx::query(
-        "INSERT INTO yomi.organizations (id, slug, name, max_workspaces) VALUES ($1, $2, $3, $4)",
-    )
-    .bind(id)
-    .bind(&req.slug)
-    .bind(name)
-    .bind(max_workspaces)
-    .execute(&mut *tx)
-    .await;
+    let inserted =
+        sqlx::query("INSERT INTO yomi.organizations (id, slug, name) VALUES ($1, $2, $3)")
+            .bind(id)
+            .bind(&req.slug)
+            .bind(name)
+            .execute(&mut *tx)
+            .await;
     match inserted {
         Ok(_) => {}
         Err(e) if is_unique_violation(&e) => return Err(slug_taken()),
         Err(e) => return Err(anyhow::Error::from(e).into()),
     }
+    caps.apply(&mut tx, id).await?;
     audit::record_in_organization(
         &mut *tx,
         id,
@@ -279,22 +264,17 @@ pub async fn update_organization(
     if let Some(name) = name {
         check_name(name)?;
     }
-    if let Some(caps) = &req.caps {
-        check_caps(caps)?;
-    }
-    let workspaces = req.caps.as_ref().and_then(|c| c.workspaces);
+    let caps = req.caps.unwrap_or_default();
+    caps.check()?;
     let mut tx = state.pool.begin().await.map_err(anyhow::Error::from)?;
     let updated = sqlx::query(
         "UPDATE yomi.organizations
-         SET slug = coalesce($2, slug), name = coalesce($3, name),
-             max_workspaces = CASE WHEN $4 THEN $5 ELSE max_workspaces END
+         SET slug = coalesce($2, slug), name = coalesce($3, name)
          WHERE id = $1 AND deleting_at IS NULL",
     )
     .bind(org)
     .bind(req.slug.as_deref())
     .bind(name)
-    .bind(workspaces.is_some())
-    .bind(workspaces.flatten())
     .execute(&mut *tx)
     .await;
     match updated {
@@ -303,14 +283,11 @@ pub async fn update_organization(
         Err(e) if is_unique_violation(&e) => return Err(slug_taken()),
         Err(e) => return Err(anyhow::Error::from(e).into()),
     }
-    let fields: Vec<&str> = [
-        (req.slug.is_some(), "slug"),
-        (name.is_some(), "name"),
-        (workspaces.is_some(), "caps.workspaces"),
-    ]
-    .into_iter()
-    .filter_map(|(changed, field)| changed.then_some(field))
-    .collect();
+    let mut fields: Vec<&str> = [(req.slug.is_some(), "slug"), (name.is_some(), "name")]
+        .into_iter()
+        .filter_map(|(changed, field)| changed.then_some(field))
+        .collect();
+    fields.extend(caps.apply(&mut tx, org).await?);
     audit::record_in_organization(
         &mut *tx,
         org,

@@ -129,6 +129,12 @@ pub mod action {
     pub const ANSWER_BUDGET_EXHAUSTED: &str = "budget.answer_exhausted";
     /// 編集者向けの支援の予算が足りずに支援を断った（M4。期間ごとに1回。ワークスペースの管理者に知らせる）。
     pub const ASSIST_BUDGET_EXHAUSTED: &str = "budget.assist_exhausted";
+    /// 組織の月の上限に達して、埋め込みの作成を断った（組織の記録。月に1回、組織の管理者に知らせる。INV-ORG-07）。
+    pub const ORGANIZATION_BUDGET_EXHAUSTED: &str = "budget.organization_exhausted";
+    /// 組織の月の上限に達して、訪問者向けの回答を断った（組織の記録。月に1回、組織の管理者に知らせる）。
+    pub const ORGANIZATION_ANSWER_BUDGET_EXHAUSTED: &str = "budget.organization_answer_exhausted";
+    /// 組織の月の上限に達して、編集者向けの支援を断った（組織の記録。月に1回、組織の管理者に知らせる）。
+    pub const ORGANIZATION_ASSIST_BUDGET_EXHAUSTED: &str = "budget.organization_assist_exhausted";
     /// 編集者向けのAI支援の有効・無効を変えた（M4。重い権限 manageLlm。詳細は変えた後の値）。
     pub const ASSIST_SETTINGS_CHANGED: &str = "assist.settings_changed";
     /// 回答の語り口と定型文を変えた（M4。重い権限 manageLlm。詳細は変えた項目の名前だけ）。
@@ -219,6 +225,9 @@ pub const NOTIFY: &[&str] = &[
     action::BUDGET_EXHAUSTED,
     action::ANSWER_BUDGET_EXHAUSTED,
     action::ASSIST_BUDGET_EXHAUSTED,
+    action::ORGANIZATION_BUDGET_EXHAUSTED,
+    action::ORGANIZATION_ANSWER_BUDGET_EXHAUSTED,
+    action::ORGANIZATION_ASSIST_BUDGET_EXHAUSTED,
     action::TEMPLATE_SWITCHED,
     action::WORKSPACE_DELETED,
 ];
