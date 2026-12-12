@@ -7,3 +7,4 @@ pub mod serve;
 pub mod storage;
 pub mod store;
 pub mod transform;
+pub mod usage;

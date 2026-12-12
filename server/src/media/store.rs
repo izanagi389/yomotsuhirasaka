@@ -131,6 +131,7 @@ pub async fn lock_uploads(conn: &mut PgConnection) -> Result<()> {
     Ok(())
 }
 
+/// 記録する。同じトランザクションの中で、後に [`usage::record`](super::usage::record) を呼ぶ（容量の控えを合わせるため）。
 #[allow(clippy::too_many_arguments)]
 pub async fn insert(
     conn: &mut PgConnection,
@@ -305,6 +306,7 @@ pub async fn is_live_file(conn: &mut PgConnection, file: &str) -> Result<bool> {
 }
 
 /// 削除の印を付け、ファイルの名前を返す（なければ None）。ファイルはトランザクションの確定の後に消す。
+/// 同じトランザクションの中で、後に [`usage::record`](super::usage::record) を呼ぶ（容量の控えを合わせるため）。
 pub async fn mark_deleted(conn: &mut PgConnection, id: Uuid) -> Result<Option<String>> {
     Ok(sqlx::query_scalar(
         "UPDATE media SET deleted_at = now() WHERE id = $1 AND deleted_at IS NULL RETURNING file",
