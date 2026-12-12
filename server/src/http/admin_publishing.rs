@@ -606,6 +606,9 @@ pub async fn erase(
             ));
         }
     };
+    if !erased.deleted_media_ids.is_empty() {
+        crate::media::usage::record(&mut tx, &db).await?;
+    }
     let entry = webhooks::entry_ref(&mut tx, id).await?;
     let mut targets = vec![id, vid];
     targets.extend(&erased.deleted_media_ids);

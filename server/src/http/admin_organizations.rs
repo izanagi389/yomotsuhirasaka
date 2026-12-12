@@ -69,6 +69,7 @@ type OrganizationRow = (
     Option<i64>,
     Option<i64>,
     Option<i64>,
+    Option<i64>,
     i64,
     String,
 );
@@ -83,6 +84,7 @@ fn organization_info(
         answer,
         assist,
         embedding,
+        media_bytes,
         workspace_count,
         created_at,
     ): OrganizationRow,
@@ -92,14 +94,14 @@ fn organization_info(
         slug,
         name,
         is_default,
-        caps: Caps::from((workspaces, answer, assist, embedding)),
+        caps: Caps::from((workspaces, answer, assist, embedding, media_bytes)),
         workspace_count,
         created_at,
     }
 }
 
 const ORGANIZATION_COLUMNS: &str = "o.id, o.slug, o.name, o.is_default,
-    o.max_workspaces, o.answer_tokens_per_month, o.assist_tokens_per_month, o.embedding_tokens_per_month,
+    o.max_workspaces, o.answer_tokens_per_month, o.assist_tokens_per_month, o.embedding_tokens_per_month, o.media_bytes,
     (SELECT count(*) FROM yomi.workspaces w WHERE w.organization_id = o.id),
     to_char(o.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')";
 

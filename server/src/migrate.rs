@@ -245,6 +245,11 @@ pub const MIGRATIONS: &[(i32, &str, &str)] = &[
         "organization_budget_caps",
         include_str!("../migrations/0050_organization_budget_caps.sql"),
     ),
+    (
+        51,
+        "organization_media_cap",
+        include_str!("../migrations/0051_organization_media_cap.sql"),
+    ),
 ];
 
 /// 共通のスキーマの名前。
@@ -299,6 +304,8 @@ pub const TABLE_PRIVILEGES: &[(&str, &str)] = &[
     ("workspace_budgets", "SELECT, INSERT, UPDATE"),
     ("budget_usage", "SELECT, INSERT, UPDATE"),
     ("organization_budget_usage", "SELECT, INSERT, UPDATE"),
+    // 使っているメディアの容量の控え（メディアの記録を変えるたびに書き直す）
+    ("workspace_media_usage", "SELECT, INSERT, UPDATE"),
     // サーバー管理者が埋め込みモデルの切り替えを開始する（開始のたびに書き直す）
     ("embedding_switch", "SELECT, INSERT, UPDATE"),
     // 関連記事の毎日の一括計算を、ワークスペースごとに1日1回だけ積む

@@ -175,7 +175,7 @@
     "invalid_image": "The image could not be read.",
     "image_too_large": "The image has too many pixels.",
     "file_too_large": "The file is too large.",
-    "media_quota_exceeded": "This would exceed the workspace's media storage limit.",
+    "media_quota_exceeded": "This would exceed the media storage limit of the workspace or its organization.",
     "image_processing_timeout": "Processing the image took too long.",
     "version_is_published": "The published version cannot be erased.",
     "media_in_use": "This media is used by entries.",

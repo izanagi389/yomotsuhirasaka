@@ -178,6 +178,15 @@ async fn erasing_version_bodies() {
         }
         // 抹消した版のメディアは、他の版の候補にもならない
         assert_eq!(parse(&get(&server, &cand_path, &admin).await)["media"], json!([]));
+        // 消したメディアの分は、使っている容量の控え（組織の上限に使う）からも減る
+        let listed = parse(&get(&server, &format!("/api/admin/workspaces/{ws}/media"), &admin).await);
+        let live: i64 = listed.as_array().unwrap().iter().map(|m| m["bytes"].as_i64().unwrap()).sum();
+        let recorded: i64 = sqlx::query_scalar("SELECT bytes FROM yomi.workspace_media_usage WHERE workspace_id = $1")
+            .bind(ws)
+            .fetch_one(&server.pool)
+            .await
+            .unwrap();
+        assert_eq!(recorded, live);
         // もう一度抹消しても同じ
         assert_eq!(send(&server, "POST", &erase(&v1), &admin, Some(&body(&[]))).await.status, 200);
         // 他のロケールの記事は変わらない（INV-LOC-01）
