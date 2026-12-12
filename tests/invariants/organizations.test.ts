@@ -1,4 +1,4 @@
-// 組織の約束: INV-ORG-01〜06, 08, 09（M5、11-permissions-and-audit.md「組織」。07 は organization-budget.test.ts）
+// 組織の約束: INV-ORG-01〜06, 08〜10（M5、11-permissions-and-audit.md「組織」。07 は organization-budget.test.ts）
 //
 // 舞台: テスト環境のCMSに、組織 X・Y を作る。それぞれに組織の管理者（ワークスペースのロールを持たない）と、
 // 組織の中のワークスペース（舞台の A・B と同じ作り。公開記事に一意な目印を持つ）を置く。
@@ -7,7 +7,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { expect } from "vitest";
 import { inv } from "./support/inv.js";
-import { asSession, driver, type Session } from "./support/driver.js";
+import { asBearer, asSession, driver, type Session } from "./support/driver.js";
 import { expectNotLeaked, expectRefused, expectRejected, expectSuccess, expectTextNotLeaked } from "./support/assert.js";
 import { simpleBody } from "./support/body.js";
 import { expectIndistinguishable } from "./support/compare.js";
@@ -16,7 +16,8 @@ import { mailCursor, newMailWithin, waitForToken } from "./support/mail.js";
 import { startReceiver } from "./support/net.js";
 import { startOidcIdp } from "./support/oidc-idp.js";
 import { operationsOf } from "./support/operations.js";
-import { lazyWorld, makeOrganization, makeWorkspace, sleep, uniqueIp, type OrganizationFixture, type World } from "./support/world.js";
+import { cloneTemplate, postType, type TemplateSpec } from "./support/template.js";
+import { lazyWorld, makeOrganization, makeWorkspace, marker, sleep, uniqueIp, type OrganizationFixture, type World } from "./support/world.js";
 
 const world = lazyWorld();
 
@@ -432,4 +433,99 @@ inv(
     }
   },
   240_000,
+);
+
+/** テンプレートの投稿のタイプから要約のフィールドを消す（同じ名前で中身の違うテンプレートを作るため）。 */
+const withoutSummary = (t: TemplateSpec): void => {
+  const post = postType(t);
+  post.fields = post.fields.filter((f) => f.name !== "summary");
+};
+
+inv(
+  "inv_org_10",
+  "組織のテンプレートをデプロイ・閲覧できるのは、その組織の管理者とサーバー管理者だけで、デプロイ用の個人トークンは発行のときに選んだ組織にしかデプロイできない。ワークスペースは、ほかの組織のテンプレートを使えない。ほかの組織のテンプレートや、トークンで選んでいない組織は、存在しないものと同じ応答になる。ある組織でのデプロイは、ほかの組織のワークスペースのスキーマを変えない",
+  async () => {
+    const { w, x, y } = await organizations();
+    const { yomi } = w;
+    const suffix = randomUUID().slice(0, 8);
+    const shared = `inv-org10-${suffix}`; // X と Y の両方に、別々に置く名前
+    const yOnly = `inv-org10-y-${suffix}`; // Y にだけ置く名前
+    const nowhere = randomUUID(); // 存在しない組織
+
+    // 組織の管理者は、自分の組織を選んだトークンで、自分の組織にデプロイできる（対照）
+    const xToken = await yomi.organizationDeployToken(x.adminSession, x.admin, x.id);
+    const yToken = await yomi.organizationDeployToken(y.adminSession, y.admin, y.id);
+    expectSuccess(await yomi.deployOrganizationTemplateRaw(asBearer(xToken), x.id, cloneTemplate(shared)), "X の管理者による X へのデプロイ");
+    expectSuccess(await yomi.deployOrganizationTemplateRaw(asBearer(yToken), y.id, cloneTemplate(shared)), "Y の管理者による Y へのデプロイ");
+    expectSuccess(await yomi.deployOrganizationTemplateRaw(asBearer(yToken), y.id, cloneTemplate(yOnly)), "Y にだけ置くテンプレートのデプロイ");
+
+    // Y のテンプレート shared を使うワークスペースと、要約のある記事
+    await yomi.reauthenticate(w.serverAdminSession, w.serverAdmin);
+    const yWs = await yomi.createWorkspace(w.serverAdminSession, `${shared}-y`, { template: shared, organizationId: y.id });
+    const yWsAdmin = await yomi.createMember(w.serverAdminSession, yWs.id, "admin");
+    const yWsSession = await yomi.login(yWsAdmin);
+    const summary = marker("org10-summary");
+    const entry = await yomi.createEntry(yWsSession, yWs.id, { title: summary, body: simpleBody(summary), fields: { summary } });
+
+    // X のトークンでは Y にデプロイできず、存在しない組織へのデプロイと同じ応答になる
+    const xToY = await yomi.deployOrganizationTemplateRaw(asBearer(xToken), y.id, cloneTemplate(shared, withoutSummary), { allowDestructive: true });
+    expectRefused(xToY, "X の管理者による Y へのデプロイ");
+    expectIndistinguishable(
+      xToY,
+      await yomi.deployOrganizationTemplateRaw(asBearer(xToken), nowhere, cloneTemplate(shared, withoutSummary), { allowDestructive: true }),
+      "Y へのデプロイと、存在しない組織へのデプロイ",
+    );
+
+    // X で同じ名前のテンプレートから要約を消しても、Y のワークスペースのスキーマは変わらない
+    expectSuccess(
+      await yomi.deployOrganizationTemplateRaw(asBearer(xToken), x.id, cloneTemplate(shared, withoutSummary), { allowDestructive: true }),
+      "X の同じ名前のテンプレートから要約を消すデプロイ",
+    );
+    const read = await yomi.getEntryRaw(asSession(yWsSession), yWs.id, entry.id);
+    expectSuccess(read, "Y のワークスペースの記事の取得");
+    const fields = (JSON.parse(read.text) as { fields?: Record<string, unknown> }).fields ?? {};
+    expect(fields["summary"], "X でのデプロイで、Y のワークスペースの要約が消えた").toBe(summary);
+
+    // 閲覧: X の管理者は Y のテンプレートの一覧を読めず、存在しない組織と同じ応答になる
+    const xReadsY = await yomi.organizationTemplatesRaw(asSession(x.adminSession), y.id);
+    expectRefused(xReadsY, "X の管理者による Y のテンプレートの一覧");
+    expectIndistinguishable(xReadsY, await yomi.organizationTemplatesRaw(asSession(x.adminSession), nowhere), "Y の一覧と、存在しない組織の一覧");
+    const xList = await yomi.organizationTemplatesRaw(asSession(x.adminSession), x.id);
+    expectSuccess(xList, "X の管理者による X のテンプレートの一覧");
+    expectNotLeaked(xList, yOnly, "X のテンプレートの一覧");
+    // 対照: Y の管理者には、Y にだけあるテンプレートが見える
+    const yList = await yomi.organizationTemplatesRaw(asSession(y.adminSession), y.id);
+    expectSuccess(yList, "Y の管理者による Y のテンプレートの一覧");
+    expect(yList.text, "Y の一覧に、Y にだけあるテンプレートが出ない").toContain(yOnly);
+
+    // X のワークスペースは、Y にだけあるテンプレートへ切り替えられず、存在しない名前への切り替えと同じ応答になる
+    await yomi.reauthenticate(x.adminSession, x.admin);
+    const before = await yomi.workspaceTemplate(w.serverAdminSession, x.ws.id);
+    const toYOnly = await yomi.switchTemplateRaw(asSession(x.adminSession), x.ws.id, { template: yOnly, allowDestructive: true });
+    expectRefused(toYOnly, "X のワークスペースを Y のテンプレートへ切り替える");
+    expectIndistinguishable(
+      toYOnly,
+      await yomi.switchTemplateRaw(asSession(x.adminSession), x.ws.id, { template: `inv-org10-none-${suffix}`, allowDestructive: true }),
+      "Y のテンプレートへの切り替えと、存在しない名前への切り替え",
+    );
+    expect(await yomi.workspaceTemplate(w.serverAdminSession, x.ws.id), "X のワークスペースのテンプレートが変わった").toBe(before);
+    // 対照: X の管理者は、X のテンプレートへの切り替えを試せる（試行なので、舞台のワークスペースは変えない）
+    expectSuccess(
+      await yomi.switchTemplateRaw(asSession(x.adminSession), x.ws.id, { template: shared, allowDestructive: true, dryRun: true }),
+      "X の管理者による、X のテンプレートへの切り替えの試行",
+    );
+
+    // トークンは、発行のときに選んだ組織にしかデプロイできない（どの組織にもデプロイできるサーバー管理者でも同じ）
+    const rootForX = await yomi.organizationDeployToken(w.serverAdminSession, w.serverAdmin, x.id);
+    const crossed = await yomi.deployOrganizationTemplateRaw(asBearer(rootForX), y.id, cloneTemplate(yOnly));
+    expectRefused(crossed, "X を選んだサーバー管理者のトークンによる Y へのデプロイ");
+    expectIndistinguishable(
+      crossed,
+      await yomi.deployOrganizationTemplateRaw(asBearer(rootForX), nowhere, cloneTemplate(yOnly)),
+      "選んでいない組織へのデプロイと、存在しない組織へのデプロイ",
+    );
+    // 対照: Y を選んだサーバー管理者のトークンなら、Y にデプロイできる
+    const rootForY = await yomi.organizationDeployToken(w.serverAdminSession, w.serverAdmin, y.id);
+    expectSuccess(await yomi.deployOrganizationTemplateRaw(asBearer(rootForY), y.id, cloneTemplate(yOnly)), "Y を選んだサーバー管理者のトークンによる Y へのデプロイ");
+  },
 );

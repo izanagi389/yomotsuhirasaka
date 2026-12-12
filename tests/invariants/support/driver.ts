@@ -1044,6 +1044,17 @@ export interface YomiClient {
   /** デプロイ用のトークン（サーバー管理者・デプロイの範囲・必要な再認証を済ませたもの）。 */
   deployToken(serverAdminSession: Session, creds: Credentials): Promise<string>;
   schemaInfoRaw(auth: Auth, workspaceId: string): Promise<HttpResponse>;
+  /** 組織を1つ選んだデプロイ用のトークン（その組織の管理者かサーバー管理者が、多要素認証で再認証して発行する）。 */
+  organizationDeployToken(session: Session, creds: Credentials, organizationId: string): Promise<string>;
+  /** 組織のテンプレートをデプロイする（2026-12-11、13-security.md「デプロイ」）。 */
+  deployOrganizationTemplateRaw(
+    auth: Auth,
+    organizationId: string,
+    template: TemplateSpec,
+    options?: { allowDestructive?: boolean; allowBrokenQueries?: boolean },
+  ): Promise<HttpResponse>;
+  /** 組織のテンプレートの一覧。 */
+  organizationTemplatesRaw(auth: Auth, organizationId: string): Promise<HttpResponse>;
   /** ワークスペースが使うテンプレートの名前。 */
   workspaceTemplate(session: Session, workspaceId: string): Promise<string>;
   /**

@@ -1329,6 +1329,32 @@ export function connectAdmin(baseUrl: string, todo: (what: string) => never): Yo
       if (typeof token !== "string") throw new SetupError("デプロイの範囲の個人トークンの読み取り", res);
       return token;
     },
+    /** 組織を1つ選んで、デプロイの範囲の個人トークンを発行する（2026-12-11、13-security.md「デプロイ」）。 */
+    async organizationDeployToken(s: Session, creds: Credentials, organizationId: string): Promise<string> {
+      await reauthenticate(s, creds);
+      const res = ensure(
+        "組織を選んだデプロイの範囲の個人トークンの発行",
+        await request("POST", `${ADMIN}/me/tokens`, {
+          auth: session(s),
+          body: { name: "inv-org-deploy", scopes: ["deploy"], workspaceIds: [], organizationId },
+        }),
+      );
+      const { token } = JSON.parse(res.text) as { token?: unknown };
+      if (typeof token !== "string") throw new SetupError("組織を選んだデプロイの範囲の個人トークンの読み取り", res);
+      return token;
+    },
+    deployOrganizationTemplateRaw: (
+      auth: Auth,
+      organizationId: string,
+      template: TemplateSpec,
+      options: { allowDestructive?: boolean; allowBrokenQueries?: boolean } = {},
+    ): Promise<HttpResponse> =>
+      request("POST", `${ADMIN}/organizations/${organizationId}/templates/${encodeURIComponent(template.name)}/deploy`, {
+        auth,
+        body: { manifest: toManifest(template), allowDestructive: options.allowDestructive, allowBrokenQueries: options.allowBrokenQueries },
+      }),
+    organizationTemplatesRaw: (auth: Auth, organizationId: string): Promise<HttpResponse> =>
+      request("GET", `${ADMIN}/organizations/${organizationId}/templates`, { auth }),
     async workspaceTemplate(s: Session, workspaceId: string): Promise<string> {
       const res = ensure("スキーマ情報の取得", await schemaInfoRaw(session(s), workspaceId));
       const { template } = JSON.parse(res.text) as { template?: unknown };
