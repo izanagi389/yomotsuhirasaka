@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // CLI 用の個人トークン（Q91, Q119）。有効な権限は、トークンの範囲と、その時点の本人のロールの重なりだけ。
 // 使えるワークスペースを選んで発行する。秘密の値は発行の応答でだけ受け取り、一度だけ表示する。発行には再認証が要る。
+// デプロイのトークンは組織を1つ選んで発行し、その組織にだけデプロイできる（13-security.md「デプロイ」）。
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -11,6 +12,7 @@ interface TokenSummary {
   displayPrefix: string;
   scopes: string[];
   workspaceIds: string[];
+  organizationId?: string;
   createdAt: string;
   expiresAt: string;
   lastUsedAt: string | null;
@@ -25,11 +27,28 @@ const { data: workspaces } = await useWorkspaces();
 const memberOf = computed(() => (workspaces.value ?? []).filter((w) => w.role !== null));
 const workspaceName = (id: string) => workspaces.value?.find((w) => w.id === id)?.name ?? id;
 
-// デプロイの権限はサーバー管理者だけ
-const scopeOptions = computed(() => (me.value?.isServerAdmin ? ["read", "write", "deploy"] : ["read", "write"]));
+interface OrganizationOption {
+  id: string;
+  name: string;
+}
+// デプロイ先に選べる組織（サーバー管理者はすべて、ほかの人は自分が管理者の組織）。
+// 多要素認証を設定していないサーバー管理者は一覧を取れない（mfa_required）。そのときだけ空として扱い、ほかの失敗は画面に出す
+const { data: organizations, error: organizationsError } = await useAsyncData("me:token-organizations", () =>
+  api.get<OrganizationOption[]>("/organizations").catch((e: unknown) => {
+    if (e instanceof ApiError && e.code === "mfa_required") return [];
+    throw e;
+  }),
+);
+const organizationName = (id: string) => organizations.value?.find((o) => o.id === id)?.name ?? id;
+const organizationId = ref(organizations.value?.[0]?.id ?? "");
+
+// デプロイの権限は、サーバー管理者と、多要素認証を設定した組織の管理者だけ（サーバーも確かめる）
+const canDeploy = computed(() => !!me.value?.isServerAdmin || (!!me.value?.mfaEnabled && (organizations.value ?? []).length > 0));
+const scopeOptions = computed(() => (canDeploy.value ? ["read", "write", "deploy"] : ["read", "write"]));
 const name = ref("");
 const scopes = ref<string[]>(["read"]);
 const chosen = ref<string[]>([]);
+const deploying = computed(() => scopes.value.includes("deploy"));
 const days = ref(90);
 const busy = ref(false);
 const actionError = ref<unknown>(null);
@@ -55,6 +74,7 @@ async function create() {
       name: name.value.trim() || undefined,
       scopes: scopes.value,
       workspaceIds: chosen.value,
+      organizationId: deploying.value && organizationId.value ? organizationId.value : undefined,
       expiresAt,
     });
     name.value = "";
@@ -107,6 +127,18 @@ async function revoke() {
           {{ t(`account.tokens.scope.${s}`) }}
         </label>
       </fieldset>
+      <div v-if="deploying && (organizations ?? []).length === 1" class="grid gap-2">
+        <span class="font-medium">{{ t("account.tokens.organization") }}</span>
+        <p>{{ organizations?.[0]?.name }}</p>
+        <p class="text-xs text-muted-foreground">{{ t("account.tokens.organizationHelp") }}</p>
+      </div>
+      <div v-else-if="deploying && (organizations ?? []).length > 1" class="grid gap-2">
+        <Label for="token-organization">{{ t("account.tokens.organization") }}</Label>
+        <select id="token-organization" v-model="organizationId" class="h-9 w-fit rounded-md border bg-background px-2" aria-describedby="token-organization-help">
+          <option v-for="o in organizations ?? []" :key="o.id" :value="o.id">{{ o.name }}</option>
+        </select>
+        <p id="token-organization-help" class="text-xs text-muted-foreground">{{ t("account.tokens.organizationHelp") }}</p>
+      </div>
       <fieldset class="grid gap-1">
         <legend class="mb-1 font-medium">{{ t("account.tokens.workspaces") }}</legend>
         <p v-if="memberOf.length === 0" class="text-muted-foreground">{{ t("account.tokens.noMemberships") }}</p>
@@ -117,7 +149,7 @@ async function revoke() {
       </fieldset>
       <Button type="submit" class="w-fit" :disabled="busy || scopes.length === 0 || days < 1 || days > 365">{{ t("account.tokens.create") }}</Button>
     </form>
-    <FormError :error="error ?? actionError" />
+    <FormError :error="error ?? organizationsError ?? actionError" />
     <SecretOnce v-if="created" :value="created.token" :label="t('account.tokens.created', { name: created.name })" @dismiss="created = null" />
 
     <p v-if="tokens && tokens.length === 0" class="text-muted-foreground">{{ t("account.tokens.none") }}</p>
@@ -126,7 +158,8 @@ async function revoke() {
         <span class="font-medium">{{ k.name }}</span>
         <code class="text-xs text-muted-foreground">{{ k.displayPrefix }}…</code>
         <span>{{ k.scopes.map((s) => t(`account.tokens.scope.${s}`)).join(", ") }}</span>
-        <span class="text-muted-foreground">{{ k.workspaceIds.map(workspaceName).join(", ") || t("account.tokens.noWorkspaces") }}</span>
+        <span v-if="k.organizationId" class="text-muted-foreground">{{ t("account.tokens.organizationOf", { name: organizationName(k.organizationId) }) }}</span>
+        <span v-else class="text-muted-foreground">{{ k.workspaceIds.map(workspaceName).join(", ") || t("account.tokens.noWorkspaces") }}</span>
         <span class="text-muted-foreground">{{ t("apiKeys.expiresAt", { at: formatDateTime(k.expiresAt, locale) }) }}</span>
         <Button size="sm" variant="outline" class="ml-auto text-destructive hover:text-destructive" @click="revoking = k">{{ t("apiKeys.revoke") }}</Button>
       </li>

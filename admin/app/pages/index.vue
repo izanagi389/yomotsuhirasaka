@@ -31,6 +31,9 @@ const choice = ref("");
 const otherName = ref("");
 const deployed = computed(() => templates.value.filter((o) => o.deployedAt !== null));
 const onlyTemplate = computed(() => (deployed.value.length === 1 ? deployed.value[0] : undefined));
+// デプロイ済みのテンプレートがなければ、サーバーは作成を断る（no_template）。先にデプロイするよう案内する
+const templatesLoaded = ref(false);
+const noTemplate = computed(() => templatesLoaded.value && deployed.value.length === 0);
 const template = computed(() => {
   if (onlyTemplate.value) return onlyTemplate.value.name;
   return choice.value === OTHER ? otherName.value.trim() : choice.value;
@@ -44,9 +47,11 @@ watch(createOpen, async (open) => {
   createError.value = null;
   // 前回の一覧で固定の表示や既定の選択を決めないよう、取り直す間は空にして作成を止める
   templates.value = [];
+  templatesLoaded.value = false;
   loadingTemplates.value = true;
   try {
     templates.value = await api.get<TemplateOption[]>("/templates");
+    templatesLoaded.value = true;
   } catch (e) {
     createError.value = e;
   } finally {
@@ -104,7 +109,7 @@ async function create() {
       <DialogContent>
         <DialogHeader>
           <DialogTitle>{{ t("workspaces.new") }}</DialogTitle>
-          <DialogDescription>{{ t(onlyTemplate ? "workspaces.newDescriptionFixed" : "workspaces.newDescription") }}</DialogDescription>
+          <DialogDescription>{{ t(onlyTemplate || noTemplate ? "workspaces.newDescriptionFixed" : "workspaces.newDescription") }}</DialogDescription>
         </DialogHeader>
         <form class="grid gap-4" @submit.prevent="create">
           <div class="grid gap-2">
@@ -115,6 +120,10 @@ async function create() {
             <span class="text-sm font-medium">{{ t("workspaces.template") }}</span>
             <p class="text-sm">{{ onlyTemplate.name }}</p>
             <p class="text-xs text-muted-foreground">{{ t("workspaces.templateFixedHelp") }}</p>
+          </div>
+          <div v-else-if="noTemplate" class="grid gap-2 rounded-md border border-warning/50 bg-warning/10 p-3 text-sm" data-testid="ws-no-template">
+            <p>{{ t("workspaces.noTemplate") }}</p>
+            <NuxtLink to="/server?tab=templates" class="w-fit underline underline-offset-4" @click="createOpen = false">{{ t("workspaces.noTemplateLink") }}</NuxtLink>
           </div>
           <div v-else-if="!loadingTemplates" class="grid gap-2">
             <Label for="ws-template">{{ t("workspaces.template") }}</Label>
@@ -130,7 +139,7 @@ async function create() {
           <FormError :error="createError" />
           <DialogFooter>
             <Button type="button" variant="outline" @click="createOpen = false">{{ t("common.cancel") }}</Button>
-            <Button type="submit" :disabled="busy || loadingTemplates || !name.trim() || blockedByMfa">{{ t("entries.create") }}</Button>
+            <Button type="submit" :disabled="busy || loadingTemplates || !name.trim() || blockedByMfa || noTemplate">{{ t("entries.create") }}</Button>
           </DialogFooter>
         </form>
       </DialogContent>
