@@ -20,6 +20,7 @@ pub mod admin_mfa;
 pub mod admin_notifications;
 pub mod admin_oidc;
 pub mod admin_organization_members;
+pub mod admin_organization_templates;
 pub mod admin_organizations;
 pub mod admin_previews;
 pub mod admin_publishing;
@@ -102,6 +103,7 @@ struct RequestLimits {
 /// 処理時間の上限をかけない経路（デプロイと取り込みは長くかかり、途中で切ると移行が中断する）。
 fn long_running(path: &str) -> bool {
     path.starts_with("/api/admin/templates/")
+        || path.ends_with("/deploy")
         || path.ends_with("/imports")
         || path.ends_with("/template")
 }
@@ -765,6 +767,22 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/bundled-templates/{name}/deploy",
             post(admin_templates::deploy_bundled_template),
+        )
+        .route(
+            "/organizations/{org}/templates/{name}/deploy",
+            post(admin_organization_templates::deploy),
+        )
+        .route(
+            "/organizations/{org}/templates",
+            get(admin_organization_templates::list),
+        )
+        .route(
+            "/organizations/{org}/bundled-templates",
+            get(admin_organization_templates::bundled),
+        )
+        .route(
+            "/organizations/{org}/bundled-templates/{name}/deploy",
+            post(admin_organization_templates::deploy_bundled),
         )
         .route(
             "/workspaces/{ws}/members",

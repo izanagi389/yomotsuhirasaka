@@ -526,24 +526,25 @@ async fn load(
     lock_row: bool,
 ) -> Result<std::result::Result<Loaded, Rejected>> {
     let sql = if lock_row {
-        "SELECT template, schema_state FROM yomi.workspaces WHERE id = $1 FOR UPDATE"
+        "SELECT organization_id, template, schema_state FROM yomi.workspaces WHERE id = $1 FOR UPDATE"
     } else {
-        "SELECT template, schema_state FROM yomi.workspaces WHERE id = $1"
+        "SELECT organization_id, template, schema_state FROM yomi.workspaces WHERE id = $1"
     };
-    let (from, state): (String, String) = sqlx::query_as(sql)
+    let (organization_id, from, state): (uuid::Uuid, String, String) = sqlx::query_as(sql)
         .bind(workspace_id)
         .fetch_one(&mut *conn)
         .await?;
     if from == template {
         return Ok(Err(Rejected::SameTemplate));
     }
-    let Some(deployed) = super::deploy::load(&mut *conn, template).await? else {
+    // 切り替え先に選べるのは、ワークスペースの組織のテンプレートだけ。ほかの組織のものは、ないものと同じ（INV-ORG-10）
+    let Some(deployed) = super::deploy::load(&mut *conn, organization_id, template).await? else {
         return Ok(Err(Rejected::NotDeployed));
     };
     // 適用済みのワークスペースのスキーマは、いまのテンプレートの最新のマニフェストと同じ
     let old = if state == "ok" {
         Some(
-            super::deploy::load(&mut *conn, &from)
+            super::deploy::load(&mut *conn, organization_id, &from)
                 .await?
                 .ok_or_else(|| anyhow::anyhow!("the applied template is missing"))?
                 .manifest,

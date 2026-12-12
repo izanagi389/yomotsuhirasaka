@@ -381,3 +381,82 @@ async fn the_last_organization_admin_cannot_be_removed() {
     })
     .await;
 }
+
+/// 組織にデプロイ済みのテンプレートが1つもなければ、ワークスペースを作れない（`no_template`、2026-12-11）。
+#[tokio::test]
+async fn a_workspace_needs_a_template_deployed_to_its_organization() {
+    with_scratch(|app, migration| async move {
+        let server = start(config(&app, &migration)).await;
+        let (_, root) = user(&server, "root@example.test", true, true).await;
+        let x = create_org(&server, &root, "x", "{}").await;
+        // 準備で置いた目印のテンプレートを消し、テンプレートのない組織にする
+        sqlx::query("DELETE FROM yomi.templates WHERE organization_id = $1")
+            .bind(x)
+            .execute(&server.state.migration)
+            .await
+            .unwrap();
+        let res = create_ws_in(&server, &root, x, "empty").await;
+        assert_eq!(
+            (res.status, res.json_str("error").as_deref()),
+            (409, Some("no_template")),
+            "{}",
+            res.body
+        );
+        // 対照: テンプレートがあれば作れる
+        seed_template(&server.state.migration, x).await;
+        let res = create_ws_in(&server, &root, x, "ok").await;
+        assert_eq!(res.status, 201, "{}", res.body);
+    })
+    .await;
+}
+
+/// 組織の管理者は、ロールがなくてもテンプレートの切り替えの画面を扱えるが、記事の中身を含む書き出しは、
+/// 自分にロールを付けるまで行えない（INV-ORG-05）。
+#[tokio::test]
+async fn organization_admins_need_a_role_to_export_switch_data() {
+    with_scratch(|app, migration| async move {
+        let server = start(config(&app, &migration)).await;
+        let (_, root) = user(&server, "root@example.test", true, true).await;
+        let x = create_org(&server, &root, "x", "{}").await;
+        let (a_id, a) = join_org(&server, &root, x, "a@example.test").await;
+        let res = send(
+            &server,
+            "PUT",
+            &format!("/api/admin/organizations/{x}/admins/{a_id}"),
+            &root,
+            None,
+        )
+        .await;
+        assert_eq!(res.status, 204, "{}", res.body);
+        let res = create_ws_in(&server, &root, x, "w").await;
+        assert_eq!(res.status, 201, "{}", res.body);
+        let ws = res.json_str("id").unwrap();
+
+        // 切り替え先の一覧は、ロールがなくても見られる
+        let res = get(
+            &server,
+            &format!("/api/admin/workspaces/{ws}/template-options"),
+            &a,
+        )
+        .await;
+        assert_eq!(res.status, 200, "{}", res.body);
+        // 書き出しは、ロールがなければ記事の操作と同じく404
+        let export = format!("/api/admin/workspaces/{ws}/template/export");
+        let body = r#"{"template":"test-seed"}"#;
+        let res = send(&server, "POST", &export, &a, Some(body)).await;
+        assert_eq!(res.status, 404, "{}", res.body);
+        // 自分にロールを付ければ、権限の検査を通る（同じテンプレートへの切り替えなので same_template で止まる）
+        let res = send(
+            &server,
+            "PUT",
+            &format!("/api/admin/organizations/{x}/workspaces/{ws}/members/me"),
+            &a,
+            Some(r#"{"role":"admin"}"#),
+        )
+        .await;
+        assert_eq!(res.status, 204, "{}", res.body);
+        let res = send(&server, "POST", &export, &a, Some(body)).await;
+        assert_ne!(res.status, 404, "{}", res.body);
+    })
+    .await;
+}

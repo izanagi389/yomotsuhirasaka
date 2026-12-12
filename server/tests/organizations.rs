@@ -367,3 +367,80 @@ async fn upgrade_puts_existing_audit_records_into_their_organizations() {
     })
     .await;
 }
+
+/// 組織のテンプレートを入れる前の最後の移行の版。
+const BEFORE_ORGANIZATION_TEMPLATES: i32 = 48;
+
+/// 移行（0049）で、今あるテンプレートは既定の組織の持ち物になり、既定の組織以外のワークスペースが使うものは
+/// その組織ごとに複製される。デプロイの範囲のトークンは既定の組織を選んだものになる（2026-12-11、持ち主の判断）。
+#[tokio::test]
+async fn upgrade_gives_each_organization_its_own_copy_of_the_templates_it_uses() {
+    with_scratch(|_app, migration_cfg| async move {
+        let migration = db::migration_pool(&migration_cfg).await.unwrap();
+        migrate_upto(&migration, BEFORE_ORGANIZATION_TEMPLATES).await;
+        let default = organizations::default_id(&migration).await.unwrap();
+        let other = Uuid::new_v4();
+        sqlx::query("INSERT INTO yomi.organizations (id, slug, name) VALUES ($1, 'other', 'Other')")
+            .bind(other)
+            .execute(&migration)
+            .await
+            .unwrap();
+        for name in ["blog", "unused"] {
+            sqlx::query(
+                "INSERT INTO yomi.templates (name, manifest) VALUES ($1, jsonb_build_object('name', $1::text))",
+            )
+            .bind(name)
+            .execute(&migration)
+            .await
+            .unwrap();
+        }
+        // どちらの組織にも blog を使うワークスペースがある（insert_workspace_row は blog を使う）
+        insert_workspace_row(&migration, Some(default)).await;
+        insert_workspace_row(&migration, Some(other)).await;
+        let user = insert_user(&migration, "root@example.com", true).await;
+        for scope in ["deploy", "read"] {
+            sqlx::query(
+                "INSERT INTO yomi.personal_tokens (id, user_id, name, token_hash, display_prefix, scopes, workspace_ids, expires_at)
+                 VALUES ($1, $2, $3, $4, 'yomi_', ARRAY[$3], '{}', now() + interval '1 day')",
+            )
+            .bind(Uuid::new_v4())
+            .bind(user)
+            .bind(scope)
+            .bind(scope.as_bytes())
+            .execute(&migration)
+            .await
+            .unwrap();
+        }
+
+        migrate::run(&migration).await.unwrap();
+
+        let templates: Vec<(Uuid, String, String)> = sqlx::query_as(
+            "SELECT organization_id, name, manifest->>'name' FROM yomi.templates ORDER BY name, organization_id = $1 DESC",
+        )
+        .bind(default)
+        .fetch_all(&migration)
+        .await
+        .unwrap();
+        // 複製は中身（マニフェスト）も同じ
+        assert_eq!(
+            templates,
+            vec![
+                (default, "blog".to_owned(), "blog".to_owned()),
+                (other, "blog".to_owned(), "blog".to_owned()),
+                (default, "unused".to_owned(), "unused".to_owned()),
+            ]
+        );
+        let tokens: Vec<(String, Option<Uuid>)> = sqlx::query_as(
+            "SELECT name, organization_id FROM yomi.personal_tokens ORDER BY name",
+        )
+        .fetch_all(&migration)
+        .await
+        .unwrap();
+        assert_eq!(
+            tokens,
+            vec![("deploy".to_owned(), Some(default)), ("read".to_owned(), None)]
+        );
+        migration.close().await;
+    })
+    .await;
+}

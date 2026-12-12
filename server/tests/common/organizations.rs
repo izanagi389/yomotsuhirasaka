@@ -30,7 +30,9 @@ pub async fn create_org(server: &Server, root: &Login, slug: &str, caps: &str) -
     )
     .await;
     assert_eq!(res.status, 201, "{}", res.body);
-    res.json_str("id").unwrap().parse().unwrap()
+    let id: Uuid = res.json_str("id").unwrap().parse().unwrap();
+    seed_template(&server.state.migration, id).await;
+    id
 }
 
 /// 組織に招待し、新しい利用者として承諾させ、TOTPを設定してログインした状態にする。

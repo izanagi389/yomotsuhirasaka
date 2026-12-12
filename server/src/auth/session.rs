@@ -62,6 +62,8 @@ pub struct TokenGrant {
     pub token_id: Uuid,
     pub scopes: Vec<String>,
     pub workspaces: Vec<Uuid>,
+    /// デプロイの範囲のトークンが発行のときに選んだ組織（それ以外のトークンでは None。13-security.md「デプロイ」）。
+    pub organization_id: Option<Uuid>,
 }
 
 impl TokenGrant {

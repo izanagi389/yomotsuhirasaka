@@ -186,10 +186,13 @@ async fn dry_run_reports_without_changing_anything() {
         assert!(c["deployedAt"].is_null());
         assert_eq!(c["problems"], json!([]));
         let versions = || async {
-            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM yomi.templates")
-                .fetch_one(&server.pool)
-                .await
-                .unwrap()
+            sqlx::query_scalar::<_, i64>(
+                // 準備で置いた目印のテンプレート（common::server::seed_template）は数えない
+                "SELECT count(*) FROM yomi.templates WHERE name <> 'test-seed'",
+            )
+            .fetch_one(&server.pool)
+            .await
+            .unwrap()
         };
         assert_eq!(versions().await, 0);
 

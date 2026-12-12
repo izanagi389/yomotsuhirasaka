@@ -2,17 +2,18 @@
 //!
 //! | メソッド | パス | 内容 |
 //! |---|---|---|
-//! | POST | /api/admin/templates/{name}/deploy | テンプレートをデプロイする（デプロイの範囲の個人トークンだけ）。`dryRun` なら検査だけ |
+//! | POST | /api/admin/templates/{name}/deploy | トークンで選んだ組織にテンプレートをデプロイする（デプロイの範囲の個人トークンだけ）。`dryRun` なら検査だけ |
 //! | GET | /api/admin/workspaces/{ws}/schema | ワークスペースに適用済みのスキーマ（`devNote` は除く） |
-//! | GET | /api/admin/bundled-templates | 同梱のテンプレートの一覧と、デプロイ済みの版との違い（サーバー管理者） |
-//! | POST | /api/admin/bundled-templates/{name}/deploy | 同梱のテンプレートをデプロイする（サーバー管理者のセッションと再認証）。`dryRun` なら検査だけ |
-//! | POST | /api/admin/workspaces/{ws}/template | テンプレートを切り替える（サーバー管理者と、権限を付与された管理者。再認証）。`dryRun` なら計画だけ |
+//! | GET | /api/admin/bundled-templates | 既定の組織での同梱のテンプレートの一覧と、デプロイ済みの版との違い（サーバー管理者） |
+//! | POST | /api/admin/bundled-templates/{name}/deploy | 既定の組織に同梱のテンプレートをデプロイする（サーバー管理者のセッションと再認証）。`dryRun` なら検査だけ |
+//! | POST | /api/admin/workspaces/{ws}/template | テンプレートを切り替える（サーバー管理者・組織の管理者・権限を付与された管理者。再認証）。`dryRun` なら計画だけ |
 //! | POST | /api/admin/workspaces/{ws}/template/export | 切り替えで消えるデータを JSON で書き出す（再認証） |
 //! | GET | /api/admin/workspaces/{ws}/template-options | 切り替え先に選べるテンプレート |
-//! | GET | /api/admin/templates | テンプレートの一覧（ワークスペースの作成で選ぶため。サーバー管理者） |
+//! | GET | /api/admin/templates | 既定の組織のテンプレートの一覧（ワークスペースの作成で選ぶため。サーバー管理者） |
 //!
-//! デプロイはサーバー管理者だけが、デプロイの範囲を持つ個人トークンで行う（13-security.md「デプロイ」、Q102）。
-//! デプロイの範囲のトークンは、サーバー管理者が多要素認証で再認証してから発行する。
+//! 組織を指定する経路は `admin_organization_templates`。テンプレートは組織の持ち物で、デプロイできるのは
+//! その組織の管理者とサーバー管理者だけ（11-permissions-and-audit.md「組織のテンプレート」、13-security.md「デプロイ」、Q102）。
+//! デプロイの範囲のトークンは、多要素認証で再認証してから、組織を1つ選んで発行する。
 
 use axum::Json;
 use axum::extract::{FromRequestParts, Path, State};
@@ -29,14 +30,20 @@ use crate::auth::{personal_tokens, session};
 use crate::schema::deploy::{self, Outcome, Rejected};
 use crate::schema::manifest::{Manifest, valid_template_name};
 
-/// デプロイの範囲を持つ、サーバー管理者の個人トークン。Cookieのセッションでは受け付けない。
-pub struct DeployToken(pub session::Current);
+/// デプロイの範囲を持つ個人トークン。Cookieのセッションでは受け付けない。
+/// トークンは発行のときに組織を1つ選び、その組織にだけデプロイできる。使うたびに、本人がいまもその組織の管理者か
+/// サーバー管理者であることを確かめる（原則3、13-security.md「デプロイ」）。
+pub struct DeployToken {
+    pub current: session::Current,
+    /// トークンで選んだ組織。
+    pub organization_id: Uuid,
+}
 
 fn deploy_forbidden() -> ApiError {
     ApiError::new(
         StatusCode::FORBIDDEN,
         "deploy_forbidden",
-        "Deploying requires a personal access token with the deploy scope of a server administrator with multi-factor authentication.",
+        "Deploying requires a personal access token with the deploy scope of an administrator of the organization or a server administrator with multi-factor authentication.",
     )
 }
 
@@ -56,23 +63,30 @@ impl FromRequestParts<AppState> for DeployToken {
         let current = personal_tokens::resolve(&state.pool, presented)
             .await?
             .ok_or_else(ApiError::unauthenticated)?;
-        let allowed = current
+        let organization_id = current
             .grant
             .as_ref()
-            .is_some_and(|g| g.has_scope("deploy"))
-            && current.is_server_admin
-            && current.mfa_enabled;
-        if !allowed {
+            .filter(|g| g.has_scope("deploy"))
+            .and_then(|g| g.organization_id)
+            .filter(|_| current.mfa_enabled)
+            .ok_or_else(deploy_forbidden)?;
+        let admin = current.is_server_admin
+            || crate::organizations::is_admin(&state.pool, organization_id, current.user_id)
+                .await?;
+        if !admin {
             return Err(deploy_forbidden());
         }
-        Ok(Self(current))
+        Ok(Self {
+            current,
+            organization_id,
+        })
     }
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DeployRequest {
-    manifest: Manifest,
+    pub(super) manifest: Manifest,
     /// 破壊的な変更（フィールドの削除など）を許す（Q53）。
     #[serde(default)]
     allow_destructive: bool,
@@ -99,31 +113,36 @@ fn report(items: impl Iterator<Item = String>) -> String {
     items.take(MAX_REPORTED).collect::<Vec<_>>().join("; ")
 }
 
+/// トークンで選んだ組織にデプロイする（組織を書かない経路。今の CLI が呼ぶ。2026-12-11、持ち主の判断）。
 pub async fn deploy_template(
     State(state): State<AppState>,
-    DeployToken(current): DeployToken,
+    token: DeployToken,
     Path(name): Path<String>,
     JsonBody(req): JsonBody<DeployRequest>,
 ) -> Result<Json<DeployResponse>, ApiError> {
-    if !valid_template_name(&name) {
-        return Err(ApiError::bad_request(
-            "The template name must be 1 to 64 characters of a-z, 0-9 and -.",
-        ));
-    }
+    valid_target(&name)?;
     let flags = req.flags();
-    run_deploy(&state, &name, req.manifest, flags, current.user_id).await
+    run_deploy(
+        &state,
+        token.organization_id,
+        &name,
+        req.manifest,
+        flags,
+        token.current.user_id,
+    )
+    .await
 }
 
 /// デプロイの指定（マニフェスト以外）。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct DeployFlags {
-    allow_destructive: bool,
-    allow_broken_queries: bool,
-    dry_run: bool,
+    pub(super) allow_destructive: bool,
+    pub(super) allow_broken_queries: bool,
+    pub(super) dry_run: bool,
 }
 
 impl DeployRequest {
-    fn flags(&self) -> DeployFlags {
+    pub(super) fn flags(&self) -> DeployFlags {
         DeployFlags {
             allow_destructive: self.allow_destructive,
             allow_broken_queries: self.allow_broken_queries,
@@ -132,14 +151,20 @@ impl DeployRequest {
     }
 }
 
-/// デプロイ（トークンの経路と、同梱のテンプレートの経路で共通）。検査はどちらも同じに行う。
-async fn run_deploy(
+/// 組織のテンプレートのデプロイ（トークンの経路と、同梱のテンプレートの経路で共通）。検査はどちらも同じに行う。
+pub(super) async fn run_deploy(
     state: &AppState,
+    organization_id: Uuid,
     name: &str,
     manifest: Manifest,
     req: DeployFlags,
     actor: Uuid,
 ) -> Result<Json<DeployResponse>, ApiError> {
+    // 削除を始めた組織にはデプロイしない（ワークスペースを消している途中に移行させない）。存在しない組織と同じ404
+    let active = crate::organizations::is_active(&state.pool, organization_id).await?;
+    if !active {
+        return Err(ApiError::not_found());
+    }
     let queries = deploy::QueryCheck {
         allow_broken: req.allow_broken_queries,
         limits: crate::delivery::schema::QueryLimits {
@@ -149,13 +174,21 @@ async fn run_deploy(
         unused_days: state.config.delivery.query_check_unused_days,
     };
     if req.dry_run {
-        let checked =
-            deploy::check(&state.scripts, &state.migration, name, &manifest, queries).await?;
+        let checked = deploy::check(
+            &state.scripts,
+            &state.migration,
+            organization_id,
+            name,
+            &manifest,
+            queries,
+        )
+        .await?;
         return Ok(Json(DeployResponse::Checked(checked)));
     }
     match deploy::deploy(
         &state.scripts,
         &state.migration,
+        organization_id,
         name,
         manifest,
         req.allow_destructive,
@@ -249,14 +282,15 @@ pub async fn schema_info(
     let id = Uuid::parse_str(&ws).map_err(|_| ApiError::not_found())?;
     // 組織の管理者も見られる（記事の中身ではない。Q9）
     access::administration(&state.pool, &current, id).await??;
-    let (template, schema_state): (String, String) =
-        sqlx::query_as("SELECT template, schema_state FROM yomi.workspaces WHERE id = $1")
-            .bind(id)
-            .fetch_one(&state.pool)
-            .await
-            .map_err(anyhow::Error::from)?;
+    let (organization_id, template, schema_state): (Uuid, String, String) = sqlx::query_as(
+        "SELECT organization_id, template, schema_state FROM yomi.workspaces WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_one(&state.pool)
+    .await
+    .map_err(anyhow::Error::from)?;
     let deployed = if schema_state == "ok" {
-        deploy::load(&state.pool, &template).await?
+        deploy::load(&state.pool, organization_id, &template).await?
     } else {
         None
     };
@@ -289,23 +323,34 @@ fn server_admin_session(current: &session::Current) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// 同梱のテンプレートの一覧（サーバー管理者）。
+/// 既定の組織での同梱のテンプレートの一覧（サーバー管理者）。
 pub async fn bundled_templates(
     State(state): State<AppState>,
     AuthSession(current): AuthSession,
 ) -> Result<Json<Vec<BundledTemplate>>, ApiError> {
     server_admin_session(&current)?;
+    let organization_id = crate::organizations::default_id(&state.pool).await?;
+    bundled_in(&state, organization_id).await
+}
+
+/// 組織での同梱のテンプレートの一覧。
+pub(super) async fn bundled_in(
+    state: &AppState,
+    organization_id: Uuid,
+) -> Result<Json<Vec<BundledTemplate>>, ApiError> {
     // 読むだけなので普段用の接続を使う（移行用の接続は、デプロイとワークスペースの作成だけに使う。Q179）
     let mut conn = state.pool.acquire().await.map_err(anyhow::Error::from)?;
     let mut out = Vec::new();
     for name in crate::schema::bundled::names() {
-        let deployed = deploy::load(&mut *conn, name).await?;
-        let workspaces: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM yomi.workspaces WHERE template = $1")
-                .bind(name)
-                .fetch_one(&mut *conn)
-                .await
-                .map_err(anyhow::Error::from)?;
+        let deployed = deploy::load(&mut *conn, organization_id, name).await?;
+        let workspaces: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM yomi.workspaces WHERE organization_id = $1 AND template = $2",
+        )
+        .bind(organization_id)
+        .bind(name)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(anyhow::Error::from)?;
         out.push(BundledTemplate {
             name,
             up_to_date: deployed
@@ -334,8 +379,7 @@ pub struct BundledDeployRequest {
     dry_run: bool,
 }
 
-/// 同梱のテンプレートをデプロイする（サーバー管理者のセッションと、多要素認証での再認証）。
-/// 送れるのはサイトのオリジンと指定（試行・破壊的な変更・壊れるクエリ）だけで、マニフェストはサーバーに埋め込んだものを使う。
+/// 既定の組織に同梱のテンプレートをデプロイする（サーバー管理者のセッションと、多要素認証での再認証）。
 pub async fn deploy_bundled_template(
     State(state): State<AppState>,
     AuthSession(current): AuthSession,
@@ -343,6 +387,19 @@ pub async fn deploy_bundled_template(
     JsonBody(req): JsonBody<BundledDeployRequest>,
 ) -> Result<Json<DeployResponse>, ApiError> {
     server_admin_session(&current)?;
+    let organization_id = crate::organizations::default_id(&state.pool).await?;
+    deploy_bundled_in(&state, &current, organization_id, &name, req).await
+}
+
+/// 組織に同梱のテンプレートをデプロイする（呼ぶ前に、セッションと立場を確かめておくこと）。
+/// 送れるのはサイトのオリジンと指定（試行・破壊的な変更・壊れるクエリ）だけで、マニフェストはサーバーに埋め込んだものを使う。
+pub(super) async fn deploy_bundled_in(
+    state: &AppState,
+    current: &session::Current,
+    organization_id: Uuid,
+    name: &str,
+    req: BundledDeployRequest,
+) -> Result<Json<DeployResponse>, ApiError> {
     if !crate::schema::bundled::names().any(|n| n == name) {
         return Err(ApiError::not_found());
     }
@@ -352,7 +409,7 @@ pub async fn deploy_bundled_template(
         )
     })?;
     let manifest =
-        crate::schema::bundled::manifest_for(&name, &origin).ok_or_else(ApiError::not_found)?;
+        crate::schema::bundled::manifest_for(name, &origin).ok_or_else(ApiError::not_found)?;
     let flags = DeployFlags {
         allow_destructive: req.allow_destructive,
         allow_broken_queries: req.allow_broken_queries,
@@ -362,19 +419,33 @@ pub async fn deploy_bundled_template(
     if !flags.dry_run && !current.reauth_fresh {
         return Err(ApiError::reauth_required());
     }
-    run_deploy(&state, &name, manifest, flags, current.user_id).await
+    run_deploy(
+        state,
+        organization_id,
+        name,
+        manifest,
+        flags,
+        current.user_id,
+    )
+    .await
 }
 
 // ---- テンプレートの切り替え（02-schema-and-delivery-api.md「テンプレートの切り替え」、INV-SCH-08・09） ----
 
-/// 切り替えられる人: サーバー管理者と、重い権限「テンプレートの切り替え」を付与されたワークスペースの管理者（INV-SCH-09）。
-/// Cookie のセッションだけ（個人トークンでは行えない）。管理者とサーバー管理者の多要素認証は `member` が求める。
+/// 切り替えられる人: サーバー管理者、そのワークスペースの組織の管理者（2026-12-11）、重い権限「テンプレートの切り替え」を
+/// 付与されたワークスペースの管理者（INV-SCH-09）。Cookie のセッションだけ（個人トークンでは行えない）。
+/// 多要素認証は `administration` が求める。
 async fn switcher(state: &AppState, current: &session::Current, ws: Uuid) -> Result<(), ApiError> {
     require_cookie_session(current)?;
-    let access = access::member(&state.pool, current, ws).await??;
-    let granted_admin =
-        access.role == Some(access::Role::Admin) && access.has(access::Permission::SwitchTemplate);
-    if !(access::acts_as_server_admin(current) || granted_admin) {
+    let access = access::administration(&state.pool, current, ws).await??;
+    let admin_role = access.role == Some(access::Role::Admin);
+    let granted_admin = admin_role && access.has(access::Permission::SwitchTemplate);
+    // 管理者のロールを持つ人は `administration` が組織の管理者かどうかを見ないので、ここで確かめる
+    let organization_admin = access.organization_admin
+        || (admin_role
+            && crate::organizations::is_admin_of_workspace(&state.pool, ws, current.user_id)
+                .await?);
+    if !(access::acts_as_server_admin(current) || organization_admin || granted_admin) {
         return Err(access::Denied::Forbidden.into());
     }
     Ok(())
@@ -397,7 +468,7 @@ pub struct SwitchRequest {
     dry_run: bool,
 }
 
-fn valid_target(name: &str) -> Result<(), ApiError> {
+pub(super) fn valid_target(name: &str) -> Result<(), ApiError> {
     if valid_template_name(name) {
         Ok(())
     } else {
@@ -519,6 +590,7 @@ pub struct SwitchExportRequest {
 }
 
 /// 切り替えで消えるデータを書き出す（JSON）。記事の本文を含むので、再認証が要る。何も変えない。
+/// 記事の中身に触れるので、組織の管理者でも、自分にワークスペースのロールを付けていなければ行えない（INV-ORG-05）。
 pub async fn switch_template_export(
     State(state): State<AppState>,
     AuthSession(current): AuthSession,
@@ -527,6 +599,8 @@ pub async fn switch_template_export(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let id = Uuid::parse_str(&ws).map_err(|_| ApiError::not_found())?;
     switcher(&state, &current, id).await?;
+    // ロールのない組織の管理者は、記事の操作と同じく404（`member` はロールかサーバー管理者を求める）
+    access::member(&state.pool, &current, id).await??;
     valid_target(&req.template)?;
     if !current.reauth_fresh {
         return Err(ApiError::reauth_required());
@@ -557,17 +631,22 @@ pub struct TemplateOption {
     bundled: bool,
 }
 
-async fn deployed_templates(state: &AppState) -> Result<Vec<(String, String)>, ApiError> {
-    Ok(deploy::list(&state.pool).await?)
-}
-
-/// テンプレートの一覧（ワークスペースの作成で選ぶため。サーバー管理者）。デプロイ済みのものと、まだデプロイしていない同梱のもの。
+/// 既定の組織のテンプレートの一覧（ワークスペースの作成で選ぶため。サーバー管理者）。
 pub async fn list_templates(
     State(state): State<AppState>,
     AuthSession(current): AuthSession,
 ) -> Result<Json<Vec<TemplateOption>>, ApiError> {
     server_admin_session(&current)?;
-    let mut out: Vec<TemplateOption> = deployed_templates(&state)
+    let organization_id = crate::organizations::default_id(&state.pool).await?;
+    templates_in(&state, organization_id).await
+}
+
+/// 組織のテンプレートの一覧。デプロイ済みのものと、まだデプロイしていない同梱のもの。
+pub(super) async fn templates_in(
+    state: &AppState,
+    organization_id: Uuid,
+) -> Result<Json<Vec<TemplateOption>>, ApiError> {
+    let mut out: Vec<TemplateOption> = deploy::list(&state.pool, organization_id)
         .await?
         .into_iter()
         .map(|(name, deployed_at)| TemplateOption {
@@ -597,14 +676,15 @@ pub async fn template_options(
 ) -> Result<Json<Vec<TemplateOption>>, ApiError> {
     let id = Uuid::parse_str(&ws).map_err(|_| ApiError::not_found())?;
     switcher(&state, &current, id).await?;
-    let current_template: String =
-        sqlx::query_scalar("SELECT template FROM yomi.workspaces WHERE id = $1")
+    let (organization_id, current_template): (Uuid, String) =
+        sqlx::query_as("SELECT organization_id, template FROM yomi.workspaces WHERE id = $1")
             .bind(id)
             .fetch_one(&state.pool)
             .await
             .map_err(anyhow::Error::from)?;
+    // 選べるのは、ワークスペースの組織のテンプレートだけ（INV-ORG-10）
     Ok(Json(
-        deployed_templates(&state)
+        deploy::list(&state.pool, organization_id)
             .await?
             .into_iter()
             .filter(|(name, _)| *name != current_template)
