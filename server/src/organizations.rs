@@ -64,6 +64,16 @@ pub async fn adopt_first_default_admin(
     Ok(true)
 }
 
+/// 組織があり、削除を始めていないか。
+pub async fn is_active(executor: impl PgExecutor<'_>, organization_id: Uuid) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM yomi.organizations WHERE id = $1 AND deleting_at IS NULL)",
+    )
+    .bind(organization_id)
+    .fetch_one(executor)
+    .await?)
+}
+
 /// 組織の管理者か。
 pub async fn is_admin(
     executor: impl PgExecutor<'_>,

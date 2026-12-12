@@ -119,10 +119,11 @@ async fn switching_templates_maps_renames_and_rewrites_past_versions() {
 
         // 選べるテンプレート
         let options = parse(&get(&server, &format!("/api/admin/workspaces/{ws}/template-options"), &root).await);
-        let names: Vec<&str> = options.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+        // 準備で置いた目印のテンプレート（common::server::seed_template）は除いて比べる
+        let names: Vec<&str> = options.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).filter(|n| *n != "test-seed").collect();
         assert_eq!(names, vec!["tpl-b"]);
         let all = parse(&get(&server, "/api/admin/templates", &root).await);
-        let names: Vec<&str> = all.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+        let names: Vec<&str> = all.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).filter(|n| *n != "test-seed").collect();
         assert_eq!(names, vec!["blog", "docs", "news", "tpl-a", "tpl-b"]);
         assert!(all[0]["deployedAt"].is_null() && all[0]["bundled"] == true, "{all}");
 

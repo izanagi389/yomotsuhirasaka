@@ -52,8 +52,11 @@ async fn emergency_cli() {
             &server.pool,
             user_id,
             "cli",
-            &["read".to_owned()],
-            &[a],
+            personal_tokens::Scope {
+                scopes: &["read".to_owned()],
+                workspaces: &[a],
+                organization_id: None,
+            },
             "2999-01-01T00:00:00Z",
         )
         .await

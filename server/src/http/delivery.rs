@@ -222,6 +222,7 @@ async fn schema_for(state: &AppState, ws: Uuid) -> Result<Arc<Schema>, ApiError>
         complexity: state.config.delivery.max_complexity,
     };
     Ok(state.graphql.get_or_build(
+        applied.organization_id,
         &applied.template,
         &applied.deployed_at,
         &applied.manifest,

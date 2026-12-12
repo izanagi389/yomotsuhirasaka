@@ -19,7 +19,9 @@ use super::extract::{AuthSession, JsonBody, require_cookie_session};
 use crate::access;
 use crate::audit::{self, action};
 use crate::auth::personal_tokens::{self, ExpiryError, SCOPES};
+use crate::auth::session;
 use crate::mail::notify::Event;
+use crate::organizations;
 
 /// 有効期限を指定しないときの日数。
 const DEFAULT_LIFETIME_DAYS: i32 = 90;
@@ -44,6 +46,8 @@ pub struct CreateToken {
     workspace_ids: Vec<Uuid>,
     /// RFC 3339 の時刻。省略すると90日後。最長365日。
     expires_at: Option<String>,
+    /// デプロイの範囲のトークンでデプロイできる組織（デプロイの範囲だけ。省略すると既定の組織。13-security.md「デプロイ」）。
+    organization_id: Option<Uuid>,
 }
 
 #[derive(Serialize)]
@@ -55,6 +59,8 @@ pub struct Created {
     name: String,
     scopes: Vec<String>,
     workspace_ids: Vec<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    organization_id: Option<Uuid>,
     expires_at: String,
 }
 
@@ -95,16 +101,10 @@ pub async fn create(
     if scopes.is_empty() {
         return Err(ApiError::bad_request("`scopes` must not be empty."));
     }
-    // デプロイの範囲は、サーバー管理者だけが付けられる（Q119）
-    if scopes.iter().any(|s| s == "deploy") && !current.is_server_admin {
-        return Err(ApiError::new(
-            StatusCode::FORBIDDEN,
-            "deploy_scope_forbidden",
-            "Only server administrators can create tokens with the deploy scope.",
-        ));
-    }
-    // デプロイの範囲は、ほかの範囲と混ぜられない（漏れたときの影響を分ける）
     let deploy = scopes.iter().any(|s| s == "deploy");
+    let organization_id =
+        deploy_organization(&state, &current, deploy, req.organization_id).await?;
+    // デプロイの範囲は、ほかの範囲と混ぜられない（漏れたときの影響を分ける）
     if deploy && scopes.len() > 1 {
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -165,8 +165,11 @@ pub async fn create(
         &mut *tx,
         current.user_id,
         &name,
-        &scopes,
-        &workspaces,
+        personal_tokens::Scope {
+            scopes: &scopes,
+            workspaces: &workspaces,
+            organization_id,
+        },
         &expires_at,
     )
     .await?;
@@ -188,9 +191,52 @@ pub async fn create(
             name,
             scopes,
             workspace_ids: workspaces,
+            organization_id,
             expires_at: issued.expires_at,
         }),
     ))
+}
+
+fn deploy_scope_forbidden() -> ApiError {
+    ApiError::new(
+        StatusCode::FORBIDDEN,
+        "deploy_scope_forbidden",
+        "Only server administrators and the administrators of the organization can create tokens with the deploy scope.",
+    )
+}
+
+/// デプロイの範囲のトークンが選ぶ組織（デプロイの範囲でなければ None）。
+/// 付けられるのは、サーバー管理者と、その組織の管理者だけ（Q119、2026-12-11）。組織の管理者でなければ、
+/// その組織があってもなくても同じ拒否にする（ほかの組織の存在を知らせない。INV-ORG-01）。
+async fn deploy_organization(
+    state: &AppState,
+    current: &session::Current,
+    deploy: bool,
+    requested: Option<Uuid>,
+) -> Result<Option<Uuid>, ApiError> {
+    if !deploy {
+        return match requested {
+            Some(_) => Err(ApiError::bad_request(
+                "`organizationId` can be set only for a token with the deploy scope.",
+            )),
+            None => Ok(None),
+        };
+    }
+    let organization_id = match requested {
+        Some(id) => id,
+        // 省略したときは既定の組織（組織を1つしか使わない導入では、今までと同じに使える）
+        None => organizations::default_id(&state.pool).await?,
+    };
+    // 削除を始めた組織には発行しない。組織の管理者には、使うときと同じく多要素認証を求める（13-security.md「デプロイ」）
+    let active = crate::organizations::is_active(&state.pool, organization_id).await?;
+    let allowed = active
+        && (current.is_server_admin
+            || (current.mfa_enabled
+                && organizations::is_admin(&state.pool, organization_id, current.user_id).await?));
+    if !allowed {
+        return Err(deploy_scope_forbidden());
+    }
+    Ok(Some(organization_id))
 }
 
 pub async fn revoke(

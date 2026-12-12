@@ -79,16 +79,19 @@ pub struct Deployed {
     pub deployed_at: String,
 }
 
-/// デプロイ済みのテンプレート（まだデプロイしていなければ None）。
+/// 組織のデプロイ済みのテンプレート（まだデプロイしていなければ None）。
+/// テンプレートは組織の持ち物で、名前は組織の中でだけ重ならない（11-permissions-and-audit.md「組織のテンプレート」）。
 pub async fn load<'e>(
     executor: impl sqlx::PgExecutor<'e>,
+    organization_id: Uuid,
     template: &str,
 ) -> Result<Option<Deployed>> {
     // デプロイした日時は、マイクロ秒までの UTC の文字列にする（利用者に見せ、配信のスキーマのキャッシュのキーにも使う）
     let row: Option<(String, String)> = sqlx::query_as(
         r#"SELECT manifest::text, to_char(deployed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
-           FROM yomi.templates WHERE name = $1"#,
+           FROM yomi.templates WHERE organization_id = $1 AND name = $2"#,
     )
+    .bind(organization_id)
     .bind(template)
     .fetch_optional(executor)
     .await?;
@@ -101,12 +104,16 @@ pub async fn load<'e>(
     .transpose()
 }
 
-/// デプロイ済みのテンプレートの名前と、デプロイした日時（名前の順）。
-pub async fn list<'e>(executor: impl sqlx::PgExecutor<'e>) -> Result<Vec<(String, String)>> {
+/// 組織のデプロイ済みのテンプレートの名前と、デプロイした日時（名前の順）。
+pub async fn list<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    organization_id: Uuid,
+) -> Result<Vec<(String, String)>> {
     Ok(sqlx::query_as(
         r#"SELECT name, to_char(deployed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
-           FROM yomi.templates ORDER BY name"#,
+           FROM yomi.templates WHERE organization_id = $1 ORDER BY name"#,
     )
+    .bind(organization_id)
     .fetch_all(executor)
     .await?)
 }
@@ -151,6 +158,7 @@ pub async fn validate(engine: &crate::script::Engine, m: &Manifest) -> Vec<Strin
 pub async fn check(
     engine: &crate::script::Engine,
     migration: &PgPool,
+    organization_id: Uuid,
     template: &str,
     manifest: &Manifest,
     queries: QueryCheck,
@@ -165,9 +173,9 @@ pub async fn check(
         workspaces: 0,
     };
     let mut conn = migration.acquire().await?;
-    let deployed = load(&mut *conn, template).await?;
+    let deployed = load(&mut *conn, organization_id, template).await?;
     out.deployed_at = deployed.as_ref().map(|d| d.deployed_at.clone());
-    let ids = workspaces_on(&mut conn, template, false).await?;
+    let ids = workspaces_on(&mut conn, organization_id, template, false).await?;
     out.workspaces = ids.len();
     if !out.problems.is_empty() {
         return Ok(out);
@@ -187,6 +195,7 @@ pub async fn check(
 pub async fn deploy(
     engine: &crate::script::Engine,
     migration: &PgPool,
+    organization_id: Uuid,
     template: &str,
     manifest: Manifest,
     allow_destructive: bool,
@@ -200,7 +209,11 @@ pub async fn deploy(
     let template = template.to_owned();
     with_deploy_lock(migration, move |conn| {
         Box::pin(async move {
-            deploy_locked(conn, &template, manifest, allow_destructive, queries, actor).await
+            let target = Target {
+                organization_id,
+                template: &template,
+            };
+            deploy_locked(conn, target, manifest, allow_destructive, queries, actor).await
         })
     })
     .await
@@ -242,15 +255,25 @@ pub(crate) async fn with_deploy_lock<T: Send + 'static>(
     .await?
 }
 
+/// デプロイするテンプレート（組織と名前）。
+#[derive(Clone, Copy)]
+struct Target<'a> {
+    organization_id: Uuid,
+    template: &'a str,
+}
+
 async fn deploy_locked(
     conn: &mut PgConnection,
-    template: &str,
+    Target {
+        organization_id,
+        template,
+    }: Target<'_>,
     manifest: Manifest,
     allow_destructive: bool,
     queries: QueryCheck,
     actor: Uuid,
 ) -> Result<Result<Outcome, Rejected>> {
-    let deployed = load(&mut *conn, template).await?;
+    let deployed = load(&mut *conn, organization_id, template).await?;
     let old = deployed.as_ref().map(|d| &d.manifest);
     let breaking = breaking_changes(old, &manifest);
     if !breaking.is_empty() && !allow_destructive {
@@ -258,7 +281,7 @@ async fn deploy_locked(
     }
     let unchanged = old.is_some_and(|m| *m == manifest);
     // 同じ内容なら、まだ適用していないワークスペースにだけ適用する
-    let targets = workspaces_on(conn, template, unchanged).await?;
+    let targets = workspaces_on(conn, organization_id, template, unchanged).await?;
     if !queries.allow_broken && !unchanged {
         let broken = broken_queries(conn, &targets, &manifest, queries).await?;
         if !broken.is_empty() {
@@ -270,11 +293,12 @@ async fn deploy_locked(
     let mut tx = sqlx::Connection::begin(&mut *conn).await?;
     if !unchanged {
         sqlx::query(
-            "INSERT INTO yomi.templates (name, manifest, deployed_by, deployed_at)
-             VALUES ($1, $2::jsonb, $3, now())
-             ON CONFLICT (name) DO UPDATE
+            "INSERT INTO yomi.templates (organization_id, name, manifest, deployed_by, deployed_at)
+             VALUES ($1, $2, $3::jsonb, $4, now())
+             ON CONFLICT (organization_id, name) DO UPDATE
              SET manifest = EXCLUDED.manifest, deployed_by = EXCLUDED.deployed_by, deployed_at = EXCLUDED.deployed_at",
         )
+        .bind(organization_id)
         .bind(template)
         .bind(serde_json::to_string(&manifest)?)
         .bind(actor)
@@ -309,17 +333,20 @@ async fn deploy_locked(
         )
         .await?;
     }
-    audit::record(
+    // デプロイは組織の監査ログに残す（ワークスペースごとの記録は上の SCHEMA_MIGRATED）
+    audit::record_in_organization(
         &mut *tx,
-        None,
+        organization_id,
         Some(actor),
         audit::action::TEMPLATE_DEPLOYED,
         &[],
+        false,
+        None,
     )
     .await?;
     tx.commit().await?;
 
-    let deployed_at = load(&mut *conn, template)
+    let deployed_at = load(&mut *conn, organization_id, template)
         .await?
         .context("the template just deployed is missing")?
         .deployed_at;
@@ -332,17 +359,20 @@ async fn deploy_locked(
     }))
 }
 
-/// テンプレートを使うワークスペース（`only_unapplied` なら、まだ適用していないものだけ）。作った順。
+/// 組織のテンプレートを使うワークスペース（`only_unapplied` なら、まだ適用していないものだけ）。作った順。
+/// ほかの組織の同じ名前のテンプレートを使うワークスペースは含めない（INV-ORG-10）。
 async fn workspaces_on(
     conn: &mut PgConnection,
+    organization_id: Uuid,
     template: &str,
     only_unapplied: bool,
 ) -> Result<Vec<Uuid>> {
     Ok(sqlx::query_scalar(
         "SELECT id FROM yomi.workspaces
-         WHERE template = $1 AND (NOT $2 OR schema_state = 'none')
+         WHERE organization_id = $1 AND template = $2 AND (NOT $3 OR schema_state = 'none')
          ORDER BY created_at, id",
     )
+    .bind(organization_id)
     .bind(template)
     .bind(only_unapplied)
     .fetch_all(&mut *conn)
@@ -442,7 +472,13 @@ pub async fn apply_to_new_workspace(
     let template = template.to_owned();
     with_deploy_lock(migration, move |conn| {
         Box::pin(async move {
-            let Some(deployed) = load(&mut *conn, &template).await? else {
+            // ワークスペースの組織のテンプレートだけを使う（INV-ORG-10）
+            let organization_id: Uuid =
+                sqlx::query_scalar("SELECT organization_id FROM yomi.workspaces WHERE id = $1")
+                    .bind(workspace_id)
+                    .fetch_one(&mut *conn)
+                    .await?;
+            let Some(deployed) = load(&mut *conn, organization_id, &template).await? else {
                 return Ok(());
             };
             let mut tx = sqlx::Connection::begin(&mut *conn).await?;

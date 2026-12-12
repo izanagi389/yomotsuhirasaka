@@ -304,6 +304,17 @@ pub async fn create_workspace(
             "`template` must be 1 to 64 characters of a-z, 0-9 and -.",
         ));
     }
+    // ワークスペースが使えるのは、自分の組織のテンプレートだけ。組織にまだ1つもなければ作れない（2026-12-11）
+    if crate::schema::deploy::list(&state.pool, organization_id)
+        .await?
+        .is_empty()
+    {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "no_template",
+            "The organization has no deployed template yet. Deploy a template to the organization first.",
+        ));
+    }
     let id = Uuid::new_v4();
     let db = match workspace_db::provision(
         &state.migration,

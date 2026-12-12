@@ -298,6 +298,12 @@ export async function createAnswerWorld(
     server: started,
     async workspace(label, options = {}) {
       await yomi.reauthenticate(sa, instance.serverAdmin);
+      if (options.organizationId !== undefined) {
+        // テンプレートは組織の持ち物なので、その組織にもデプロイしておく（同じ内容なら何も変わらない）
+        const orgToken = await yomi.organizationDeployToken(sa, instance.serverAdmin, options.organizationId);
+        const deployed = await yomi.deployOrganizationTemplateRaw(asBearer(orgToken), options.organizationId, template);
+        if (deployed.status < 200 || deployed.status >= 300) throw new Error(`${template.name} を組織にデプロイできない（${deployed.status}）: ${deployed.text}`);
+      }
       const { id } = await yomi.createWorkspace(sa, `inv-${label}-${randomUUID().slice(0, 8)}`, {
         template: template.name,
         ...(options.organizationId !== undefined ? { organizationId: options.organizationId } : {}),

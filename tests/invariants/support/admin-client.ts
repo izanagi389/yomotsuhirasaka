@@ -279,6 +279,16 @@ export function connectAdmin(baseUrl: string, todo: (what: string) => never): Yo
       extras,
       body: { manifest: toManifest(template), allowDestructive: options.allowDestructive, allowBrokenQueries: options.allowBrokenQueries },
     });
+  const deployOrganizationTemplateRaw = (
+    auth: Auth,
+    organizationId: string,
+    template: TemplateSpec,
+    options: { allowDestructive?: boolean; allowBrokenQueries?: boolean } = {},
+  ): Promise<HttpResponse> =>
+    request("POST", `${ADMIN}/organizations/${organizationId}/templates/${encodeURIComponent(template.name)}/deploy`, {
+      auth,
+      body: { manifest: toManifest(template), allowDestructive: options.allowDestructive, allowBrokenQueries: options.allowBrokenQueries },
+    });
   // --- 記事（BASE_TEMPLATE の最初のコンテンツタイプを使う） ---
   const CONTENT_TYPE = BASE_TEMPLATE.contentTypes[0]!.name;
   const entriesPath = (workspaceId: string) => `${ADMIN}/workspaces/${workspaceId}/entries`;
@@ -1348,11 +1358,7 @@ export function connectAdmin(baseUrl: string, todo: (what: string) => never): Yo
       organizationId: string,
       template: TemplateSpec,
       options: { allowDestructive?: boolean; allowBrokenQueries?: boolean } = {},
-    ): Promise<HttpResponse> =>
-      request("POST", `${ADMIN}/organizations/${organizationId}/templates/${encodeURIComponent(template.name)}/deploy`, {
-        auth,
-        body: { manifest: toManifest(template), allowDestructive: options.allowDestructive, allowBrokenQueries: options.allowBrokenQueries },
-      }),
+    ): Promise<HttpResponse> => deployOrganizationTemplateRaw(auth, organizationId, template, options),
     organizationTemplatesRaw: (auth: Auth, organizationId: string): Promise<HttpResponse> =>
       request("GET", `${ADMIN}/organizations/${organizationId}/templates`, { auth }),
     async workspaceTemplate(s: Session, workspaceId: string): Promise<string> {
@@ -1507,7 +1513,20 @@ export function connectAdmin(baseUrl: string, todo: (what: string) => never): Yo
     },
     async createOrganization(s: Session, name: string, options: { caps?: OrganizationCaps } = {}): Promise<Organization> {
       const res = ensure("組織の作成", await implemented.createOrganizationRaw(session(s), name, options));
-      return organizationOf(res);
+      const org = organizationOf(res);
+      // テンプレートは組織の持ち物なので、組織の中にワークスペースを作れるよう、BASE_TEMPLATE をその組織にもデプロイする
+      // （組織の作成の直前に再認証しているので、そのままデプロイの範囲のトークンを発行できる）
+      const issued = ensure(
+        "組織を選んだデプロイの範囲の個人トークンの発行",
+        await request("POST", `${ADMIN}/me/tokens`, {
+          auth: session(s),
+          body: { name: "inv-org-deploy", scopes: ["deploy"], workspaceIds: [], organizationId: org.id },
+        }),
+      );
+      const { token } = JSON.parse(issued.text) as { token?: unknown };
+      if (typeof token !== "string") throw new SetupError("組織を選んだデプロイの範囲の個人トークンの読み取り", issued);
+      ensure("組織への BASE_TEMPLATE のデプロイ", await deployOrganizationTemplateRaw({ kind: "bearer", token }, org.id, BASE_TEMPLATE));
+      return org;
     },
     deleteOrganizationRaw(auth: Auth, organizationId: string, options: { confirmName?: string }): Promise<HttpResponse> {
       return request("DELETE", `${ADMIN}/organizations/${organizationId}`, { auth, body: options });

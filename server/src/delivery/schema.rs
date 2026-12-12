@@ -75,30 +75,32 @@ pub fn build(
     )?)
 }
 
-/// （テンプレート, デプロイした日時）ごとのスキーマ。デプロイし直すと日時が変わるので、新しいスキーマを組み立てる。
+/// （組織, テンプレート, デプロイした日時）ごとのスキーマ。デプロイし直すと日時が変わるので、新しいスキーマを組み立てる。
+/// テンプレートの名前は組織の中でだけ重ならないので、組織もキーに含める（INV-ORG-10）。
 #[derive(Default)]
 pub struct Cache {
-    schemas: RwLock<HashMap<(String, String), Arc<Schema>>>,
+    schemas: RwLock<HashMap<(Uuid, String, String), Arc<Schema>>>,
 }
 
 impl Cache {
     /// 持っていればそれを、なければ組み立てて返す。
     pub fn get_or_build(
         &self,
+        organization_id: Uuid,
         template: &str,
         deployed_at: &str,
         manifest: &Manifest,
         introspection: bool,
         limits: QueryLimits,
     ) -> anyhow::Result<Arc<Schema>> {
-        let key = (template.to_owned(), deployed_at.to_owned());
+        let key = (organization_id, template.to_owned(), deployed_at.to_owned());
         if let Some(s) = self.schemas.read().expect("schema cache lock").get(&key) {
             return Ok(s.clone());
         }
         let schema = Arc::new(build(manifest, introspection, limits)?);
         let mut schemas = self.schemas.write().expect("schema cache lock");
         // 同じテンプレートの古いデプロイのスキーマは、もう使わない（適用済みのワークスペースはすべて最新のものを使う）
-        schemas.retain(|(t, _), _| t != template);
+        schemas.retain(|(o, t, _), _| *o != organization_id || t != template);
         schemas.insert(key, schema.clone());
         Ok(schema)
     }

@@ -6,6 +6,7 @@ use std::net::SocketAddr;
 use sqlx::PgPool;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use totp_rs::{Builder, Secret};
+use uuid::Uuid;
 use yomi_server::auth::{password, users};
 use yomi_server::config::{self, AuthConfig, Config, DatabaseConfig, LimitsConfig, SessionConfig};
 use yomi_server::{db, http, keys};
@@ -72,6 +73,12 @@ pub async fn start(config: Config) -> Server {
     yomi_server::prepare::database(&migration, &app_role, &config)
         .await
         .unwrap();
+    let default_org: Uuid =
+        sqlx::query_scalar("SELECT id FROM yomi.organizations WHERE is_default")
+            .fetch_one(&migration)
+            .await
+            .unwrap();
+    seed_template(&migration, default_org).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     // 鍵のファイルを指定していればそれを使う（鍵の入れ替えのテスト）。なければその場で作る
@@ -474,4 +481,19 @@ pub async fn upload(
         headers: res.headers,
         body: String::from_utf8_lossy(&res.body).into_owned(),
     }
+}
+
+/// テストで作るワークスペースのために、組織に目印のテンプレートを1つ置く。
+/// 組織にデプロイ済みのテンプレートがないとワークスペースを作れない（`no_template`、2026-12-11）ので、
+/// デプロイを確かめないテストのための準備。名前の違うワークスペースには適用されない。
+pub async fn seed_template(migration: &sqlx::PgPool, organization_id: Uuid) {
+    sqlx::query(
+        "INSERT INTO yomi.templates (organization_id, name, manifest)
+         VALUES ($1, 'test-seed', $2::jsonb) ON CONFLICT DO NOTHING",
+    )
+    .bind(organization_id)
+    .bind(super::content::blog_manifest())
+    .execute(migration)
+    .await
+    .unwrap();
 }

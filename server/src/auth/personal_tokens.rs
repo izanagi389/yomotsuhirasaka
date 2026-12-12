@@ -89,21 +89,28 @@ pub async fn check_expiry<'e>(
     }
 }
 
+/// 発行するトークンの範囲。
+pub struct Scope<'a> {
+    pub scopes: &'a [String],
+    pub workspaces: &'a [Uuid],
+    /// デプロイの範囲のトークンだけが選ぶ組織。
+    pub organization_id: Option<Uuid>,
+}
+
 /// トークンを発行する。有効期限は [`check_expiry`] で確かめておくこと。
 pub async fn issue<'e>(
     executor: impl PgExecutor<'e>,
     user_id: Uuid,
     name: &str,
-    scopes: &[String],
-    workspaces: &[Uuid],
+    scope: Scope<'_>,
     expires_at: &str,
 ) -> Result<Issued> {
     let secret = format!("{PREFIX}{}", token::generate());
     let id = Uuid::new_v4();
     let display_prefix: String = secret.chars().take(PREFIX.len() + 4).collect();
     let expires_at: String = sqlx::query_scalar(crate::sql!(
-        "INSERT INTO yomi.personal_tokens (id, user_id, name, token_hash, display_prefix, scopes, workspace_ids, expires_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz)
+        "INSERT INTO yomi.personal_tokens (id, user_id, name, token_hash, display_prefix, scopes, workspace_ids, organization_id, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::timestamptz)
          RETURNING to_char(expires_at AT TIME ZONE 'UTC', {RFC3339})"
     ))
     .bind(id)
@@ -111,8 +118,9 @@ pub async fn issue<'e>(
     .bind(name)
     .bind(token::digest(&secret))
     .bind(&display_prefix)
-    .bind(scopes)
-    .bind(workspaces)
+    .bind(scope.scopes)
+    .bind(scope.workspaces)
+    .bind(scope.organization_id)
     .bind(expires_at)
     .fetch_one(executor)
     .await?;
@@ -132,6 +140,9 @@ pub struct Summary {
     pub display_prefix: String,
     pub scopes: Vec<String>,
     pub workspace_ids: Vec<Uuid>,
+    /// デプロイの範囲のトークンが選んだ組織。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub organization_id: Option<Uuid>,
     pub created_at: String,
     pub expires_at: String,
     pub last_used_at: Option<String>,
@@ -143,6 +154,7 @@ type SummaryRow = (
     String,
     Vec<String>,
     Vec<Uuid>,
+    Option<Uuid>,
     String,
     String,
     Option<String>,
@@ -151,7 +163,7 @@ type SummaryRow = (
 /// 本人の有効なトークンの一覧。
 pub async fn list(pool: &PgPool, user_id: Uuid) -> Result<Vec<Summary>> {
     let rows: Vec<SummaryRow> = sqlx::query_as(crate::sql!(
-        "SELECT id, name, display_prefix, scopes, workspace_ids,
+        "SELECT id, name, display_prefix, scopes, workspace_ids, organization_id,
                 to_char(created_at AT TIME ZONE 'UTC', {RFC3339}),
                 to_char(expires_at AT TIME ZONE 'UTC', {RFC3339}),
                 to_char(last_used_at AT TIME ZONE 'UTC', {RFC3339})
@@ -171,6 +183,7 @@ pub async fn list(pool: &PgPool, user_id: Uuid) -> Result<Vec<Summary>> {
                 display_prefix,
                 scopes,
                 workspace_ids,
+                organization_id,
                 created_at,
                 expires_at,
                 last_used_at,
@@ -180,6 +193,7 @@ pub async fn list(pool: &PgPool, user_id: Uuid) -> Result<Vec<Summary>> {
                 display_prefix,
                 scopes,
                 workspace_ids,
+                organization_id,
                 created_at,
                 expires_at,
                 last_used_at,
@@ -216,6 +230,7 @@ type ResolvedRow = (
     Uuid,
     Vec<String>,
     Vec<Uuid>,
+    Option<Uuid>,
     bool,
     Uuid,
     String,
@@ -231,7 +246,7 @@ pub async fn resolve(pool: &PgPool, presented: &str) -> Result<Option<Current>> 
     }
     let row: Option<ResolvedRow> = sqlx::query_as(
         crate::sql!(
-        "SELECT t.id, t.scopes, t.workspace_ids,
+        "SELECT t.id, t.scopes, t.workspace_ids, t.organization_id,
                 t.last_used_at IS NULL OR t.last_used_at < now() - make_interval(secs => $2),
                 u.id, u.email, u.is_server_admin, {}, u.locale
          FROM yomi.personal_tokens t JOIN yomi.users u ON u.id = t.user_id
@@ -247,6 +262,7 @@ pub async fn resolve(pool: &PgPool, presented: &str) -> Result<Option<Current>> 
         token_id,
         scopes,
         workspaces,
+        organization_id,
         stale,
         user_id,
         email,
@@ -273,6 +289,7 @@ pub async fn resolve(pool: &PgPool, presented: &str) -> Result<Option<Current>> 
             token_id,
             scopes,
             workspaces,
+            organization_id,
         },
     )))
 }
