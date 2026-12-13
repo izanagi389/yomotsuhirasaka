@@ -854,6 +854,14 @@ export interface YomiClient {
   deleteOrganizationRaw(auth: Auth, organizationId: string, options: { confirmName?: string }): Promise<HttpResponse>;
   /** 組織の上限を変える（サーバー管理者。書いた項目だけを変える）。成功しなければ失敗する。 */
   setOrganizationCaps(serverAdminSession: Session, organizationId: string, caps: OrganizationCaps): Promise<void>;
+  /** 組織が LLM の接続設定を上書きしてよいかを決める（サーバー管理者。既定は不許可）。成功しなければ失敗する。 */
+  setOrganizationLlmOverride(serverAdminSession: Session, organizationId: string, allowed: boolean): Promise<void>;
+  /**
+   * 組織の LLM の接続設定の上書きを保存する・読む（組織の管理者。保存には再認証が要る。応答をそのまま返す）。
+   * body はそのまま送る（setWorkspaceLlmRaw と同じ）。
+   */
+  setOrganizationLlmRaw(auth: Auth, organizationId: string, body: WorkspaceLlm | Record<string, unknown>): Promise<HttpResponse>;
+  getOrganizationLlmRaw(auth: Auth, organizationId: string): Promise<HttpResponse>;
   /**
    * 組織の管理者を新しく作る。新しい利用者を組織に招待して本人が承諾し、多要素認証（TOTP）を設定してから、
    * 組織の管理者にする（session はサーバー管理者か、その組織の管理者）。

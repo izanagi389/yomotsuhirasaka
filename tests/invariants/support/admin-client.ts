@@ -1534,6 +1534,15 @@ export function connectAdmin(baseUrl: string, todo: (what: string) => never): Yo
     async setOrganizationCaps(s: Session, organizationId: string, caps: OrganizationCaps): Promise<void> {
       ensure("組織の上限の変更", await request("PATCH", `${ADMIN}/organizations/${organizationId}`, { auth: session(s), body: { caps } }));
     },
+    async setOrganizationLlmOverride(s: Session, organizationId: string, allowed: boolean): Promise<void> {
+      ensure(
+        "組織の LLM の接続設定の上書きの許可",
+        await request("PATCH", `${ADMIN}/organizations/${organizationId}`, { auth: session(s), body: { llmOverride: allowed } }),
+      );
+    },
+    setOrganizationLlmRaw: (auth: Auth, organizationId: string, body: WorkspaceLlm | Record<string, unknown>) =>
+      request("PUT", `${ADMIN}/organizations/${organizationId}/llm`, { auth, body }),
+    getOrganizationLlmRaw: (auth: Auth, organizationId: string) => request("GET", `${ADMIN}/organizations/${organizationId}/llm`, { auth }),
     async createOrganizationAdmin(s: Session, organizationId: string): Promise<Member> {
       const email = `org-admin-${randomUUID().slice(0, 12)}@inv.test`;
       const token = await tokenOfInvitation(email, () =>
