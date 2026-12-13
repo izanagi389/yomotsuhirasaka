@@ -1,5 +1,6 @@
 //! HTTPの受け付け: ルーティング、共通の応答ヘッダー、アプリの状態。
 
+pub mod admin_allocation;
 pub mod admin_answer_settings;
 pub mod admin_answer_test;
 pub mod admin_api_keys;

@@ -7,7 +7,7 @@
 //! | GET | /api/admin/workspaces/{ws}/media/{id} | メディアと、使っている記事 |
 //! | DELETE | /api/admin/workspaces/{ws}/media/{id} | 削除（記事で使っていれば 409。`?force=true` で削除する） |
 //! | GET | /api/admin/workspaces/{ws}/limits | 容量の上限と使用量 |
-//! | PUT | /api/admin/workspaces/{ws}/limits | 容量の上限と、埋め込みの作成の予算の天井を変える（サーバー管理者・再認証。書いた項目だけを変える） |
+//! | PUT | /api/admin/workspaces/{ws}/limits | 容量の上限と、予算の天井を変える（サーバー管理者と、決まった範囲で組織の管理者。再認証。書いた項目だけを変える。`admin_allocation`） |
 //!
 //! - アップロードは管理者・編集者・執筆者とサーバー管理者。削除は管理者・編集者とサーバー管理者（記事の削除と同じ。Q200）。
 //! - 画像は中身で形式を判定し、検査してエンコードし直したものだけを保存する（`media::process`）。
@@ -29,12 +29,15 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
 
 use super::AppState;
+use super::admin_allocation::{self, BudgetChange};
 use super::admin_entries::{db, editor, parse, reader};
 use super::error::ApiError;
 use super::extract::{AuthSession, JsonBody};
 use crate::access::{self, Access, Role};
 use crate::audit::{self, action};
 use crate::auth::session::Current;
+use crate::budget::{Direction, Kind};
+use crate::config::Config;
 use crate::content::applied_schema;
 use crate::media::process::{self, Rejected};
 use crate::media::removal;
@@ -106,17 +109,24 @@ async fn deleter(state: &AppState, current: &Current, ws: Uuid) -> Result<Access
     Ok(access)
 }
 
+/// 容量の上限の、設定の既定値（バイト）。
+pub(super) fn default_quota(config: &Config) -> i64 {
+    i64::try_from(config.media.default_workspace_quota_bytes).unwrap_or(i64::MAX)
+}
+
 /// ワークスペースの容量の上限（バイト）。
-async fn quota(state: &AppState, ws: Uuid) -> Result<i64, ApiError> {
+pub(super) async fn quota(
+    executor: impl sqlx::PgExecutor<'_>,
+    config: &Config,
+    ws: Uuid,
+) -> Result<i64, ApiError> {
     let set: Option<Option<i64>> =
         sqlx::query_scalar("SELECT media_bytes FROM yomi.workspace_limits WHERE workspace_id = $1")
             .bind(ws)
-            .fetch_optional(&state.pool)
+            .fetch_optional(executor)
             .await
             .map_err(anyhow::Error::from)?;
-    let default =
-        i64::try_from(state.config.media.default_workspace_quota_bytes).unwrap_or(i64::MAX);
-    Ok(set.flatten().unwrap_or(default))
+    Ok(set.flatten().unwrap_or_else(|| default_quota(config)))
 }
 
 fn rejected(r: Rejected) -> ApiError {
@@ -164,7 +174,7 @@ pub async fn upload(
         return Err(rejected(Rejected::UnsupportedFormat));
     }
     let db = db(&state, ws).await?;
-    let quota = quota(&state, ws).await?;
+    let quota = quota(&state.pool, &state.config, ws).await?;
     // 処理の前に、元のファイルの大きさで明らかに超えるものを断る
     {
         let mut tx = workspace_db::begin(&state.pool, &db).await?;
@@ -417,7 +427,7 @@ async fn limits_of(state: &AppState, ws: Uuid) -> Result<Limits, ApiError> {
     let used = store::used_bytes(&mut tx).await?;
     tx.commit().await.map_err(anyhow::Error::from)?;
     Ok(Limits {
-        media_bytes: quota(state, ws).await?,
+        media_bytes: quota(&state.pool, &state.config, ws).await?,
         media_bytes_used: used,
         llm_override: crate::workspace_llm::allowed(&state.pool, ws).await?,
     })
@@ -429,7 +439,8 @@ pub async fn get_limits(
     Path(ws): Path<String>,
 ) -> Result<Json<Limits>, ApiError> {
     let ws = parse(&ws)?;
-    reader(&state, &current, ws).await?;
+    // 所属者のほか、天井を割り振る組織の管理者も、ロールなしで見られる（容量の数だけで、記事の中身は含まない）
+    access::administration(&state.pool, &current, ws).await??;
     Ok(Json(limits_of(&state, ws).await?))
 }
 
@@ -478,6 +489,76 @@ where
     Option::<i64>::deserialize(d).map(Some)
 }
 
+impl SetLimits {
+    /// 予算の天井の変更（組織の管理者の範囲の検査に使う）。
+    fn budgets(&self) -> [BudgetChange; 5] {
+        let change = |kind, direction, per_month, per_day| BudgetChange {
+            kind,
+            direction,
+            per_month,
+            per_day,
+        };
+        [
+            change(
+                Kind::Embedding,
+                Direction::Input,
+                self.embedding_tokens_per_month,
+                self.embedding_tokens_per_day,
+            ),
+            change(
+                Kind::VisitorAnswers,
+                Direction::Input,
+                self.answer_input_tokens_per_month,
+                self.answer_input_tokens_per_day,
+            ),
+            change(
+                Kind::VisitorAnswers,
+                Direction::Output,
+                self.answer_output_tokens_per_month,
+                self.answer_output_tokens_per_day,
+            ),
+            change(
+                Kind::EditorAssist,
+                Direction::Input,
+                self.assist_input_tokens_per_month,
+                self.assist_input_tokens_per_day,
+            ),
+            change(
+                Kind::EditorAssist,
+                Direction::Output,
+                self.assist_output_tokens_per_month,
+                self.assist_output_tokens_per_day,
+            ),
+        ]
+    }
+}
+
+/// 天井を変えられる人。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LimitsSetter {
+    /// どの値にもできる。
+    ServerAdmin,
+    /// 決まった範囲でだけ変えられる（`admin_allocation`）。LLM の接続設定の上書きを許すかは変えられない。
+    OrganizationAdmin,
+}
+
+/// 天井を変えられる人か（多要素認証も求める）。ワークスペースがない・見えないときは 404。
+async fn limits_setter(
+    state: &AppState,
+    current: &Current,
+    ws: Uuid,
+) -> Result<LimitsSetter, ApiError> {
+    let access = access::administration(&state.pool, current, ws).await??;
+    if access::acts_as_server_admin(current) {
+        access::server_admin(current)?;
+        return Ok(LimitsSetter::ServerAdmin);
+    }
+    if access::acts_as_organization_admin(&state.pool, current, &access).await? {
+        return Ok(LimitsSetter::OrganizationAdmin);
+    }
+    Err(access::Denied::Forbidden.into())
+}
+
 pub async fn set_limits(
     State(state): State<AppState>,
     AuthSession(current): AuthSession,
@@ -485,12 +566,13 @@ pub async fn set_limits(
     JsonBody(req): JsonBody<SetLimits>,
 ) -> Result<Json<Limits>, ApiError> {
     let ws = parse(&ws)?;
-    access::server_admin(&current)?;
+    let setter = limits_setter(&state, &current, ws).await?;
+    if setter == LimitsSetter::OrganizationAdmin && req.llm_override.is_some() {
+        return Err(access::Denied::Forbidden.into());
+    }
     if !current.reauth_fresh {
         return Err(ApiError::reauth_required());
     }
-    // ワークスペースがあることを確かめる（なければ 404）
-    reader(&state, &current, ws).await?;
     if req.media_bytes.flatten().is_some_and(|b| b < 0) {
         return Err(ApiError::bad_request("`mediaBytes` must not be negative."));
     }
@@ -566,6 +648,11 @@ pub async fn set_limits(
     .execute(&mut *tx)
     .await
     .map_err(anyhow::Error::from)?;
+    if setter == LimitsSetter::OrganizationAdmin {
+        // 上の文で天井の行を締めてから、今の天井と比べる（同時の変更で、範囲を超えて上げられないようにする）
+        admin_allocation::check(&mut tx, &state.config, ws, req.media_bytes, &req.budgets())
+            .await?;
+    }
     if let Some(allow) = req.llm_override {
         sqlx::query("UPDATE yomi.workspace_limits SET llm_override = $2 WHERE workspace_id = $1")
             .bind(ws)
@@ -614,16 +701,17 @@ pub async fn set_limits(
         }
     }
     if answer.iter().any(|(_, v)| v.is_some()) {
-        crate::budget::resumed(&mut *tx, ws, crate::budget::Kind::VisitorAnswers).await?;
+        crate::budget::resumed(&mut *tx, ws, Kind::VisitorAnswers).await?;
     }
     if assist.iter().any(|(_, v)| v.is_some()) {
-        crate::budget::resumed(&mut *tx, ws, crate::budget::Kind::EditorAssist).await?;
+        crate::budget::resumed(&mut *tx, ws, Kind::EditorAssist).await?;
     }
     let embedding =
         req.embedding_tokens_per_month.is_some() || req.embedding_tokens_per_day.is_some();
     if embedding {
-        crate::budget::resumed(&mut *tx, ws, crate::budget::Kind::Embedding).await?;
+        crate::budget::resumed(&mut *tx, ws, Kind::Embedding).await?;
     }
+    // ワークスペースの記録は、組織の監査ログにも入る
     audit::record(
         &mut *tx,
         Some(ws),

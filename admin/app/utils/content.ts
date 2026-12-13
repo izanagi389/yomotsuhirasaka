@@ -566,7 +566,7 @@ export interface BudgetPart {
   /** ワークスペースが決めた上限（null は上限なし＝天井）。 */
   tokensPerMonth: number | null;
   tokensPerDay: number | null;
-  /** サーバー管理者の天井。 */
+  /** 天井。 */
   ceilingTokensPerMonth: number;
   ceilingTokensPerDay: number;
   /** 効く上限（ワークスペースの上限と天井の小さいほう）。 */

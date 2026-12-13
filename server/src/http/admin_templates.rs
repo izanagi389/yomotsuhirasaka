@@ -438,13 +438,10 @@ pub(super) async fn deploy_bundled_in(
 async fn switcher(state: &AppState, current: &session::Current, ws: Uuid) -> Result<(), ApiError> {
     require_cookie_session(current)?;
     let access = access::administration(&state.pool, current, ws).await??;
-    let admin_role = access.role == Some(access::Role::Admin);
-    let granted_admin = admin_role && access.has(access::Permission::SwitchTemplate);
-    // 管理者のロールを持つ人は `administration` が組織の管理者かどうかを見ないので、ここで確かめる
-    let organization_admin = access.organization_admin
-        || (admin_role
-            && crate::organizations::is_admin_of_workspace(&state.pool, ws, current.user_id)
-                .await?);
+    let granted_admin =
+        access.role == Some(access::Role::Admin) && access.has(access::Permission::SwitchTemplate);
+    let organization_admin =
+        access::acts_as_organization_admin(&state.pool, current, &access).await?;
     if !(access::acts_as_server_admin(current) || organization_admin || granted_admin) {
         return Err(access::Denied::Forbidden.into());
     }

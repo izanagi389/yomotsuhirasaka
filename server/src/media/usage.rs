@@ -32,6 +32,20 @@ pub async fn fits_organization(
     .await?)
 }
 
+/// ワークスペースの組織の、容量の合計の上限（None は上限なし）。
+pub async fn cap_of_workspace(
+    executor: impl PgExecutor<'_>,
+    workspace_id: Uuid,
+) -> Result<Option<i64>> {
+    Ok(sqlx::query_scalar(
+        "SELECT o.media_bytes FROM yomi.workspaces w
+         JOIN yomi.organizations o ON o.id = w.organization_id WHERE w.id = $1",
+    )
+    .bind(workspace_id)
+    .fetch_one(executor)
+    .await?)
+}
+
 /// 組織の容量に `adding` バイトを加えてよいかを、記録するトランザクションの中で確かめる。組織のほかのアップロードの記録を、
 /// このトランザクションの終わりまで待たせる（同時にアップロードしても上限を超えないため）。上限のない組織でも待たせるのは、
 /// 上限を決めた瞬間に記録の途中だったアップロードを、数え漏らさないため。

@@ -2,7 +2,7 @@
 //! 「訪問者向けの回答」と「編集者向けの支援」（どちらも入力・出力別。M4）。
 //!
 //! - 上限は2段。サーバー管理者がワークスペースごとの天井（`workspace_limits`。なければ設定ファイルの既定値、それもなければ 0）を
-//!   決め、ワークスペースは重い権限（manageLlm）で、その範囲の上限（`workspace_budgets`）を決める。
+//!   決め（組織の管理者も、決まった範囲で変えられる。`admin_allocation`）、ワークスペースは重い権限（manageLlm）で、その範囲の上限（`workspace_budgets`）を決める。
 //! - 効く上限は、使う瞬間に「ワークスペースの上限と天井の小さいほう」（保存した値をそのまま信用しない。原則3）。
 //! - 期間は UTC の暦の月・日。月と日の両方の上限に収まるときだけ呼ぶ。
 //! - **呼ぶ前に、多めの見積もり（1文字＝1トークン）を確保する。** 足りなければ呼ばない。確保は行を締めた1つのトランザクションで行い、
@@ -80,7 +80,7 @@ pub struct Pair {
 /// ワークスペースの予算の設定。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
-    /// サーバー管理者の天井。
+    /// 天井（サーバー管理者か、範囲の中で組織の管理者が決める）。
     pub ceiling: Pair,
     /// ワークスペースが決めた上限（None は上限なし＝天井）。
     pub month: Option<i64>,
@@ -105,76 +105,78 @@ fn to_i64(v: Option<u64>) -> i64 {
     v.map_or(0, |v| i64::try_from(v).unwrap_or(i64::MAX))
 }
 
-/// サーバー管理者の天井（ワークスペースごとの値、なければ設定ファイルの既定値、それもなければ 0）。
+/// 設定ファイルの天井の既定値（なければ 0）。天井のない組み合わせ（埋め込みの出力など）は 0。
+pub fn default_ceiling(config: &Config, kind: Kind, direction: Direction) -> Pair {
+    let Some(l) = config.llm.as_ref() else {
+        return Pair::default();
+    };
+    let (month, day) = match (kind.limit_kind(), direction) {
+        (Kind::Embedding | Kind::VisitorEmbedding, Direction::Input) => (
+            l.default_workspace_embedding_tokens_per_month,
+            l.default_workspace_embedding_tokens_per_day,
+        ),
+        (Kind::VisitorAnswers, Direction::Input) => (
+            l.default_workspace_answer_input_tokens_per_month,
+            l.default_workspace_answer_input_tokens_per_day,
+        ),
+        (Kind::VisitorAnswers, Direction::Output) => (
+            l.default_workspace_answer_output_tokens_per_month,
+            l.default_workspace_answer_output_tokens_per_day,
+        ),
+        (Kind::EditorAssist, Direction::Input) => (
+            l.default_workspace_assist_input_tokens_per_month,
+            l.default_workspace_assist_input_tokens_per_day,
+        ),
+        (Kind::EditorAssist, Direction::Output) => (
+            l.default_workspace_assist_output_tokens_per_month,
+            l.default_workspace_assist_output_tokens_per_day,
+        ),
+        (Kind::Embedding | Kind::VisitorEmbedding, Direction::Output) => (None, None),
+    };
+    Pair {
+        per_month: to_i64(month),
+        per_day: to_i64(day),
+    }
+}
+
+/// ワークスペースの天井（サーバー管理者か組織の管理者が決めた値、なければ設定ファイルの既定値、それもなければ 0）。
 /// 天井のない組み合わせ（埋め込みの出力など）は 0。
 pub async fn ceiling(
-    pool: &PgPool,
+    executor: impl sqlx::PgExecutor<'_>,
     config: &Config,
     workspace_id: Uuid,
     kind: Kind,
     direction: Direction,
 ) -> Result<Pair> {
-    use crate::config::LlmConfig as L;
-    type Default = fn(&L) -> (Option<u64>, Option<u64>);
-    let (sql, defaults): (&str, Default) = match (kind.limit_kind(), direction) {
-        (Kind::Embedding | Kind::VisitorEmbedding, Direction::Input) => (
-            "SELECT embedding_tokens_per_month, embedding_tokens_per_day FROM yomi.workspace_limits WHERE workspace_id = $1",
-            |l| {
-                (
-                    l.default_workspace_embedding_tokens_per_month,
-                    l.default_workspace_embedding_tokens_per_day,
-                )
-            },
-        ),
-        (Kind::VisitorAnswers, Direction::Input) => (
-            "SELECT answer_input_tokens_per_month, answer_input_tokens_per_day FROM yomi.workspace_limits WHERE workspace_id = $1",
-            |l| {
-                (
-                    l.default_workspace_answer_input_tokens_per_month,
-                    l.default_workspace_answer_input_tokens_per_day,
-                )
-            },
-        ),
-        (Kind::VisitorAnswers, Direction::Output) => (
-            "SELECT answer_output_tokens_per_month, answer_output_tokens_per_day FROM yomi.workspace_limits WHERE workspace_id = $1",
-            |l| {
-                (
-                    l.default_workspace_answer_output_tokens_per_month,
-                    l.default_workspace_answer_output_tokens_per_day,
-                )
-            },
-        ),
-        (Kind::EditorAssist, Direction::Input) => (
-            "SELECT assist_input_tokens_per_month, assist_input_tokens_per_day FROM yomi.workspace_limits WHERE workspace_id = $1",
-            |l| {
-                (
-                    l.default_workspace_assist_input_tokens_per_month,
-                    l.default_workspace_assist_input_tokens_per_day,
-                )
-            },
-        ),
-        (Kind::EditorAssist, Direction::Output) => (
-            "SELECT assist_output_tokens_per_month, assist_output_tokens_per_day FROM yomi.workspace_limits WHERE workspace_id = $1",
-            |l| {
-                (
-                    l.default_workspace_assist_output_tokens_per_month,
-                    l.default_workspace_assist_output_tokens_per_day,
-                )
-            },
-        ),
+    let sql = match (kind.limit_kind(), direction) {
+        (Kind::Embedding | Kind::VisitorEmbedding, Direction::Input) => {
+            "SELECT embedding_tokens_per_month, embedding_tokens_per_day FROM yomi.workspace_limits WHERE workspace_id = $1"
+        }
+        (Kind::VisitorAnswers, Direction::Input) => {
+            "SELECT answer_input_tokens_per_month, answer_input_tokens_per_day FROM yomi.workspace_limits WHERE workspace_id = $1"
+        }
+        (Kind::VisitorAnswers, Direction::Output) => {
+            "SELECT answer_output_tokens_per_month, answer_output_tokens_per_day FROM yomi.workspace_limits WHERE workspace_id = $1"
+        }
+        (Kind::EditorAssist, Direction::Input) => {
+            "SELECT assist_input_tokens_per_month, assist_input_tokens_per_day FROM yomi.workspace_limits WHERE workspace_id = $1"
+        }
+        (Kind::EditorAssist, Direction::Output) => {
+            "SELECT assist_output_tokens_per_month, assist_output_tokens_per_day FROM yomi.workspace_limits WHERE workspace_id = $1"
+        }
         (Kind::Embedding | Kind::VisitorEmbedding, Direction::Output) => {
             return Ok(Pair::default());
         }
     };
     let set: Option<(Option<i64>, Option<i64>)> = sqlx::query_as(sql)
         .bind(workspace_id)
-        .fetch_optional(pool)
+        .fetch_optional(executor)
         .await?;
     let (month, day) = set.unwrap_or((None, None));
-    let (default_month, default_day) = config.llm.as_ref().map_or((None, None), defaults);
+    let default = default_ceiling(config, kind, direction);
     Ok(Pair {
-        per_month: month.unwrap_or_else(|| to_i64(default_month)),
-        per_day: day.unwrap_or_else(|| to_i64(default_day)),
+        per_month: month.unwrap_or(default.per_month),
+        per_day: day.unwrap_or(default.per_day),
     })
 }
 

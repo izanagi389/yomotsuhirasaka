@@ -194,7 +194,8 @@
     "idp_unreachable": "The identity provider could not be reached or is not configured correctly.",
     "reauth_method_not_allowed": "This method cannot be used to confirm your identity.",
     "csrf_already_issued": "Please sign in again.",
-    "budget_exceeds_ceiling": "This exceeds the limit set by the server administrator.",
+    "budget_exceeds_ceiling": "This exceeds the ceiling set for this workspace.",
+    "ceiling_exceeds_allocation": "You can't raise it this far. Stay within the organization's limit (or the server default if there is none), or ask a server administrator.",
     "answer_test_rate_limited": "Too many answer tests in a row. Wait about a minute and try again.",
     "restore_period_over": "This entry was deleted too long ago to be restored.",
     "content_type_missing": "This entry cannot be restored because its content type is not in the current schema.",
@@ -1124,7 +1125,7 @@
     "cost": "Estimated cost this month: {cost} ({price} per million tokens, the price set on the server)",
     "utc": "Months and days follow the UTC calendar.",
     "limitsTitle": "Limits for this workspace",
-    "limitsHelp": "You can set limits within the ceiling set by the server administrator. With \"No limit\", the ceiling applies as is.",
+    "limitsHelp": "You can set limits within the ceiling set by a server or organization administrator. With \"No limit\", the ceiling applies as is.",
     "limit": {
       "month": "Monthly limit (tokens)",
       "day": "Daily limit (tokens)"

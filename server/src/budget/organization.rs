@@ -15,7 +15,7 @@ use super::Kind;
 use crate::audit;
 
 /// ワークスペースの組織と、その組織の `kind` の月ごとの上限（None は上限なし）。
-pub(super) async fn cap_of_workspace(
+pub async fn cap_of_workspace(
     conn: &mut PgConnection,
     workspace_id: Uuid,
     kind: Kind,

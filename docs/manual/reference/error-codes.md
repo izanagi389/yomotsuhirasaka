@@ -167,6 +167,7 @@
 | コード | 状態 | 意味 |
 |---|---|---|
 | `budget_exceeds_ceiling` | 400 | 天井を超えています |
+| `ceiling_exceeds_allocation` | 400 | 組織の管理者が上げられる範囲を超えています。組織の上限（なければ設定ファイルの既定値）まで上げられます。それより上げるには、サーバー管理者に頼みます |
 | `llm_override_not_allowed` | 403 | このワークスペースには、LLMの接続設定の上書きが許されていません |
 | `invalid_llm_settings` | 422 | LLMの接続設定が正しくありません |
 | `unknown_llm_endpoint` | 422 | サーバー管理者が許可した接続先から選びます |
