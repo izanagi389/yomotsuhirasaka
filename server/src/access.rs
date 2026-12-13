@@ -341,6 +341,22 @@ pub async fn administration(
     }))
 }
 
+/// そのワークスペースの組織の管理者として操作しているか。`access` は `administration` で得たもの。
+/// 管理者のロールを持つ人は `administration` が組織の管理者かどうかを見ないので、ここで確かめる。個人トークンではこの立場は取れない。
+pub async fn acts_as_organization_admin(
+    pool: &PgPool,
+    current: &Current,
+    access: &Access,
+) -> Result<bool> {
+    if access.organization_admin {
+        return Ok(true);
+    }
+    Ok(access.role == Some(Role::Admin)
+        && !current.via_token()
+        && crate::organizations::is_admin_of_workspace(pool, access.workspace_id, current.user_id)
+            .await?)
+}
+
 impl Access {
     /// ワークスペースを管理する立場か（管理者のロール・組織の管理者・サーバー管理者）。
     pub fn administers(&self) -> bool {

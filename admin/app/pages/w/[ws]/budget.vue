@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // LLMの予算（10-llm-and-budget.md「予算」）。「埋め込みの作成」と、「訪問者向けの回答」「編集者向けの支援」（M4。入力・出力別）。
 // 重い権限 manageLlm を持つ人とサーバー管理者が使う。1つの予算の使用量・上限・天井のフォームは BudgetPartForm。
-// - 天井はサーバー管理者だけが変えられる（PUT /workspaces/{ws}/limits）。ほかの人には見るだけ
+// - 天井のフォームは、今はサーバー管理者にだけ出す（PUT /workspaces/{ws}/limits）。組織の管理者も API では範囲の中で変えられる
 // 権限・天井の範囲・再認証の判断はサーバーが行う。期間は UTC の暦の月・日で区切る。
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import BudgetPartForm from "~/components/admin/BudgetPartForm.vue";

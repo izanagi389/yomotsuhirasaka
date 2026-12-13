@@ -10,7 +10,7 @@
 //! | GET | /api/admin/workspaces/{ws}/budgets/assist | 編集者向けの支援の予算（回答と同じ形） | 同上 |
 //! | PUT | /api/admin/workspaces/{ws}/budgets/assist | 同じく、ワークスペースの上限を変える | 同上（再認証） |
 //!
-//! - 天井はサーバー管理者が `PUT /api/admin/workspaces/{ws}/limits` で決める。
+//! - 天井はサーバー管理者と、決まった範囲で組織の管理者が `PUT /api/admin/workspaces/{ws}/limits` で決める。
 //! - 変更は監査ログに残す（値は書かない）。
 //! - 単価を設定していれば（`[llm] embedding_price_per_million_tokens`、回答は `chat_input/output_price_per_million_tokens`）、
 //!   今月の使用量の費用も返す（Q138）。支援も回答と同じチャットのモデルと単価を使う。
@@ -37,7 +37,7 @@ pub struct PartView {
     /// ワークスペースが決めた上限（null は上限なし＝天井）。
     tokens_per_month: Option<i64>,
     tokens_per_day: Option<i64>,
-    /// サーバー管理者の天井。
+    /// 天井。
     ceiling_tokens_per_month: i64,
     ceiling_tokens_per_day: i64,
     /// 効く上限（ワークスペースの上限と天井の小さいほう）。
@@ -200,7 +200,7 @@ async fn check_budget(
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
             "budget_exceeds_ceiling",
-            "The budget exceeds the limit set by the server administrator.",
+            "The budget exceeds the ceiling set for this workspace.",
         ));
     }
     Ok(())
