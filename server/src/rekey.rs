@@ -11,6 +11,7 @@
 //! - `yomi.webhooks.secret_enc`, `yomi.webhooks.previous_secret_enc`（Webhookの署名用の秘密）
 //! - `yomi.audit_sinks.secret_enc`（監査ログの書き出し先の署名用の秘密）
 //! - `yomi.workspace_llm.api_key`（ワークスペースの LLM の接続設定の上書きの APIキー。M4）
+//! - `yomi.organization_llm.api_key`（組織の LLM の接続設定の上書きの APIキー。M5）
 //!
 //! 暗号化し直さないもの: `yomi.oidc_logins.pkce_verifier`（SSOのログインの途中の値。10分で失効する）。
 //! 古い版の鍵を外した時点で途中だったSSOのログインは、やり直しになる。
@@ -22,6 +23,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::keys::{KeyRing, version_of};
+use crate::llm_settings::Owner;
 
 /// 1つのトランザクションで暗号化し直す行の数。
 const BATCH: usize = 200;
@@ -51,7 +53,9 @@ pub async fn versions_in_use(pool: &PgPool) -> Result<BTreeMap<u32, u64>> {
              UNION ALL
              SELECT substring(secret_enc FROM 1 FOR 4) FROM yomi.audit_sinks
              UNION ALL
-             SELECT substring(api_key FROM 1 FOR 4) FROM yomi.workspace_llm
+             SELECT substring(api_key FROM 1 FOR 4) FROM yomi.workspace_llm WHERE api_key IS NOT NULL
+             UNION ALL
+             SELECT substring(api_key FROM 1 FOR 4) FROM yomi.organization_llm WHERE api_key IS NOT NULL
          ) s GROUP BY v",
     )
     .fetch_all(pool)
@@ -80,44 +84,52 @@ pub async fn reencrypt_all(pool: &PgPool, keys: &KeyRing) -> Result<Outcome> {
     }
     reencrypt_audit_sinks(pool, keys, &active, &mut outcome).await?;
     reencrypt_hook_secrets(pool, keys, &active, &mut outcome).await?;
-    reencrypt_workspace_llm(pool, keys, &active, &mut outcome).await?;
+    for owner in [Owner::Workspace, Owner::Organization] {
+        reencrypt_llm_keys(pool, keys, &active, owner, &mut outcome).await?;
+    }
     Ok(outcome)
 }
 
-async fn reencrypt_workspace_llm(
+/// LLM の接続設定の上書きの APIキー（`owner` で、ワークスペースのものか組織のものかを選ぶ）。
+async fn reencrypt_llm_keys(
     pool: &PgPool,
     keys: &KeyRing,
     active: &[u8],
+    owner: fn(Uuid) -> Owner,
     outcome: &mut Outcome,
 ) -> Result<()> {
-    let ids: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT workspace_id FROM yomi.workspace_llm WHERE substring(api_key FROM 1 FOR 4) <> $1",
-    )
+    // テーブルと列の名前は、持ち主の種類だけで決まる
+    let (table, id) = owner(Uuid::nil()).table()?;
+    let ids: Vec<Uuid> = sqlx::query_scalar(crate::sql!(
+        "SELECT {id} FROM yomi.{table} WHERE api_key IS NOT NULL AND substring(api_key FROM 1 FOR 4) <> $1"
+    ))
     .bind(active)
     .fetch_all(pool)
     .await?;
     for chunk in ids.chunks(BATCH) {
         let mut tx = pool.begin().await?;
-        let rows: Vec<(Uuid, Vec<u8>)> = sqlx::query_as(
-            "SELECT workspace_id, api_key FROM yomi.workspace_llm
-             WHERE workspace_id = ANY($1) AND substring(api_key FROM 1 FOR 4) <> $2
-             FOR UPDATE",
-        )
+        let rows: Vec<(Uuid, Vec<u8>)> = sqlx::query_as(crate::sql!(
+            "SELECT {id}, api_key FROM yomi.{table}
+             WHERE {id} = ANY($1) AND api_key IS NOT NULL AND substring(api_key FROM 1 FOR 4) <> $2
+             FOR UPDATE"
+        ))
         .bind(chunk)
         .bind(active)
         .fetch_all(&mut *tx)
         .await?;
-        for (ws, sealed) in rows {
-            let aad = crate::workspace_llm::key_aad(ws);
+        for (owner_id, sealed) in rows {
+            let aad = owner(owner_id).key_aad();
             let Ok(plain) = keys.decrypt(&sealed, &aad) else {
                 outcome.failed += 1;
                 continue;
             };
-            sqlx::query("UPDATE yomi.workspace_llm SET api_key = $2 WHERE workspace_id = $1")
-                .bind(ws)
-                .bind(keys.encrypt(&plain, &aad)?)
-                .execute(&mut *tx)
-                .await?;
+            sqlx::query(crate::sql!(
+                "UPDATE yomi.{table} SET api_key = $2 WHERE {id} = $1"
+            ))
+            .bind(owner_id)
+            .bind(keys.encrypt(&plain, &aad)?)
+            .execute(&mut *tx)
+            .await?;
             outcome.reencrypted += 1;
         }
         tx.commit().await?;

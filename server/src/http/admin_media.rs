@@ -639,6 +639,9 @@ pub async fn set_limits(
         ));
     }
     let mut tx = state.pool.begin().await.map_err(anyhow::Error::from)?;
+    if req.llm_override.is_some() {
+        crate::workspace_llm::lock_permission(&mut tx, ws).await?;
+    }
     sqlx::query(
         "INSERT INTO yomi.workspace_limits (workspace_id, updated_by) VALUES ($1, $2)
          ON CONFLICT (workspace_id) DO UPDATE SET updated_by = $2, updated_at = now()",

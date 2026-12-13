@@ -68,7 +68,7 @@ pub struct BudgetView {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AnswerBudgetView {
-    /// チャットのモデルの設定（`[llm] chat_model`）があるか。なければ回答も支援もしない。
+    /// チャットのモデルの設定（`[llm] chat_model` か上書き）があるか。なければ回答も支援もしない。
     chat_configured: bool,
     input: PartView,
     output: PartView,
@@ -118,14 +118,12 @@ async fn view(state: &AppState, ws: Uuid) -> Result<BudgetView, ApiError> {
 
 /// 入力・出力別の予算（回答と支援）。
 async fn answer_view(state: &AppState, ws: Uuid, kind: Kind) -> Result<AnswerBudgetView, ApiError> {
-    let llm = state.config.llm.as_ref();
-    // 単価は、ワークスペースの上書きが効いていれば上書きのもの（Q26）
-    let (input_price, output_price) =
-        crate::workspace_llm::chat_prices(&state.pool, &state.config, ws).await?;
+    // モデルと単価は、上書き（ワークスペース・組織）が効いていれば上書きのもの（Q26）
+    let terms = crate::workspace_llm::chat_terms(&state.pool, &state.config, ws).await?;
     Ok(AnswerBudgetView {
-        chat_configured: llm.is_some_and(|l| l.chat_model.is_some()),
-        input: part(state, ws, kind, Direction::Input, input_price).await?,
-        output: part(state, ws, kind, Direction::Output, output_price).await?,
+        chat_configured: terms.configured,
+        input: part(state, ws, kind, Direction::Input, terms.input_price).await?,
+        output: part(state, ws, kind, Direction::Output, terms.output_price).await?,
     })
 }
 

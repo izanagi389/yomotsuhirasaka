@@ -1,41 +1,30 @@
-//! ワークスペースの LLM の接続設定の上書き（10-llm-and-budget.md「接続設定の単位」、Q26、INV-LLM-01, 02）。
+//! ワークスペースで使う LLM の接続設定（10-llm-and-budget.md「接続設定の単位」、Q26、INV-LLM-01, 02、INV-ORG-11）。
 //!
-//! - 上書きを許すかどうかは、サーバー管理者がワークスペースごとに決める（`workspace_limits.llm_override`。既定は許さない）。
-//!   許可を取り消したら、上書きの設定（キーを含む）を消し、インスタンスの設定に戻る。
-//! - 接続先は、サーバーの設定の許可の一覧（`[[llm.allowed_endpoints]]`）の名前で選ぶ。URL は受け付けない（SSRF対策）。
+//! - 設定は、ワークスペースの上書き → 組織の上書き → インスタンスの設定の順に、項目ごとに引き継ぐ（`llm_tiers`）。
+//!   保存の形と、接続先・APIキーの扱いは `llm_settings`、組織の上書きは `organization_llm`。
+//! - ワークスペースの上書きを許すかどうかは、サーバー管理者がワークスペースごとに決める（`workspace_limits.llm_override`。
+//!   既定は許さない）。許可を取り消したら、上書きの設定（キーを含む）を消し、上の段の設定に戻る。組織の管理者は、組織の
+//!   ワークスペースの上書きをまとめて禁止できる。
+//! - チャット（回答の生成）と画像を読むモデル（代替テキストの案。2026-11-17）は、[`effective`] の接続先・キー・モデルで呼ぶ。
 //!   送信は外部への送信の共通の仕組みを通る（IPアドレスの固定・内部の宛先の遮断）。
-//! - APIキーは暗号化の鍵で暗号化して持つ（AAD はワークスペースIDと用途。別の行に付け替えても復号できない）。
-//!   管理APIは「設定済みか」と「設定した日時」だけを返し、キーそのものは返さない。ログ・監査ログ・エラーにも出さない。
-//! - チャット（回答の生成）は、上書きの接続先・キー・モデル・単価で行う（[`effective`]）。画像を読むモデル（代替テキストの案。
-//!   2026-11-17）も、上書きの接続先・キーで、上書きのモデル（なければインスタンスの設定のモデル）を使う。
-//! - 埋め込みは、上書きでモデルを選んだときだけ、上書きの接続先・キーで作る（[`embedding`]）。モデルはサーバーの設定の
+//! - 埋め込みは、ワークスペースがモデルを選んだときだけ、引き継いだ接続先・キーで作る（[`embedding`]）。モデルはサーバーの設定の
 //!   許可の一覧（`[[llm.allowed_embedding_models]]`）の中から選ぶ。モデルを変えたら、すべてのチャンクの埋め込みを作り直す
 //!   ので、manageLlm を持つ人が見積もりを見てから開始する（[`start_embedding_switch`]）。そろうまでは前のモデルで検索を
 //!   続ける（`search::switch`。INV-EMB-01 と同じ考え方）。次元数が合わなければ、切り替えを止めて理由を記録する。
-//! - 許可の一覧から名前が消えた接続先やモデルの上書きは使わず、インスタンスの設定で動く。
+//! - 許可の一覧から名前が消えた接続先やモデルの上書きは使わず、上の段の設定で動く。
 
-use anyhow::{Result, anyhow};
-use serde::{Deserialize, Serialize};
+use anyhow::Result;
+use serde::Serialize;
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::config::{Config, LlmConfig, NextEmbeddingConfig};
 use crate::keys::KeyRing;
+use crate::llm_settings::{self, Change, Owner, Rejected, Settings};
+use crate::llm_tiers::Tiers;
 use crate::search::switch::{self, ModelId};
 
-const RFC3339: &str = r#"'YYYY-MM-DD"T"HH24:MI:SS"Z"'"#;
-/// APIキーとモデル名の長さの上限（文字）。
-const MAX_KEY_CHARS: usize = 1000;
-const MAX_MODEL_CHARS: usize = 200;
-
-/// APIキーの暗号化の AAD（ワークスペースと用途にひも付ける）。
-pub fn key_aad(workspace: Uuid) -> Vec<u8> {
-    let mut aad = b"workspace-llm-key:".to_vec();
-    aad.extend_from_slice(workspace.as_bytes());
-    aad
-}
-
-/// サーバー管理者がワークスペースに上書きを許しているか。
+/// サーバー管理者がワークスペースに上書きを許しているか（組織の管理者による禁止は含まない）。
 pub async fn allowed(pool: &PgPool, workspace: Uuid) -> Result<bool> {
     Ok(
         sqlx::query_scalar(
@@ -48,16 +37,6 @@ pub async fn allowed(pool: &PgPool, workspace: Uuid) -> Result<bool> {
     )
 }
 
-type Row = (
-    String,
-    Vec<u8>,
-    String,
-    Option<String>,
-    Option<f64>,
-    Option<f64>,
-    Option<String>,
-);
-
 /// ワークスペースで使う LLM の設定（上書きがあれば、インスタンスの設定に重ねたもの）と、接続先の名前（インスタンスなら空）。
 /// インスタンスに LLM の設定がなければ None。
 pub async fn effective(
@@ -69,43 +48,27 @@ pub async fn effective(
     let Some(base) = config.llm.as_ref() else {
         return Ok(None);
     };
-    let instance = Ok(Some((base.current(), String::new())));
-    if !allowed(pool, workspace).await? {
-        return instance;
+    let tiers = Tiers::load(pool, base, workspace).await?;
+    for owner in tiers.skipped() {
+        tracing::warn!(
+            ?owner,
+            "the LLM endpoint of an override is no longer allowed; using the settings above it"
+        );
     }
-    let row: Option<Row> = sqlx::query_as(crate::sql!(
-        "SELECT endpoint, api_key, to_char(api_key_updated_at AT TIME ZONE 'UTC', {RFC3339}),
-                chat_model, chat_input_price, chat_output_price, vision_model
-         FROM yomi.workspace_llm WHERE workspace_id = $1"
-    ))
-    .bind(workspace)
-    .fetch_optional(pool)
-    .await?;
-    let Some((endpoint, sealed, _, chat_model, input_price, output_price, vision_model)) = row
-    else {
-        return instance;
-    };
-    let Some(allowed) = base.allowed_endpoints.iter().find(|e| e.name == endpoint) else {
-        tracing::warn!(workspace = %workspace, "the workspace LLM endpoint is no longer allowed; using the instance settings");
-        return instance;
-    };
-    let key = keys
-        .decrypt(&sealed, &key_aad(workspace))
-        .map_err(|_| anyhow!("the workspace LLM API key could not be decrypted"))?;
-    let key =
-        String::from_utf8(key).map_err(|_| anyhow!("the workspace LLM API key is not text"))?;
-    // 埋め込みはインスタンスの設定のまま（チャットだけを上書きする）。単価は上書きに書いたものだけを使う
+    let connection = tiers.connection(base, keys)?;
+    let (input_price, output_price) = tiers.chat_prices(base);
+    // 埋め込みのモデルはインスタンスの設定のまま（埋め込みは [`embedding`] の設定で作る）
     Ok(Some((
         LlmConfig {
-            base_url: allowed.base_url.clone(),
-            api_key: key,
-            chat_model: chat_model.or_else(|| base.chat_model.clone()),
-            vision_model: vision_model.or_else(|| base.vision_model.clone()),
+            base_url: connection.base_url,
+            api_key: connection.api_key,
+            chat_model: tiers.chat_model(base),
+            vision_model: tiers.vision_model(base),
             chat_input_price_per_million_tokens: input_price,
             chat_output_price_per_million_tokens: output_price,
             ..base.current()
         },
-        endpoint,
+        connection.endpoint,
     )))
 }
 
@@ -142,35 +105,24 @@ pub async fn embedding(
     started.extend(own.map(|(m, d)| (m, u32::try_from(d).unwrap_or(0))));
     let mut llm = base.clone();
     let mut overridden = false;
-    if allowed(pool, workspace).await? {
-        let row: Option<(String, Vec<u8>, Option<String>)> = sqlx::query_as(
-            "SELECT endpoint, api_key, embedding_model FROM yomi.workspace_llm WHERE workspace_id = $1",
-        )
-        .bind(workspace)
-        .fetch_optional(pool)
-        .await?;
-        if let Some((endpoint, sealed, Some(model))) = row
-            && let Some(url) = base.allowed_endpoints.iter().find(|e| e.name == endpoint)
-            && let Some(m) = base
-                .allowed_embedding_models
-                .iter()
-                .find(|m| m.model == model)
-        {
-            let key = keys
-                .decrypt(&sealed, &key_aad(workspace))
-                .map_err(|_| anyhow!("the workspace LLM API key could not be decrypted"))?;
-            let key = String::from_utf8(key)
-                .map_err(|_| anyhow!("the workspace LLM API key is not text"))?;
-            // ワークスペースのモデルを「切り替え先」にする（インスタンスの切り替え先より優先する）
-            llm.next_embedding = Some(NextEmbeddingConfig {
-                model: m.model.clone(),
-                dimensions: m.dimensions,
-                base_url: Some(url.base_url.clone()),
-                api_key: Some(key),
-                embedding_price_per_million_tokens: m.embedding_price_per_million_tokens,
-            });
-            overridden = true;
-        }
+    let tiers = Tiers::load(pool, base, workspace).await?;
+    if let Some(chosen) = tiers.workspace().and_then(|t| t.embedding_model.as_ref())
+        && let Some(m) = base
+            .allowed_embedding_models
+            .iter()
+            .find(|m| &m.model == chosen)
+    {
+        // ワークスペースのモデルを「切り替え先」にする（インスタンスの切り替え先より優先する）。
+        // 接続先を自分で決めていなければ、上の段の接続先とキーで作る
+        let connection = tiers.connection(base, keys)?;
+        llm.next_embedding = Some(NextEmbeddingConfig {
+            model: m.model.clone(),
+            dimensions: m.dimensions,
+            base_url: Some(connection.base_url),
+            api_key: Some(connection.api_key),
+            embedding_price_per_million_tokens: m.embedding_price_per_million_tokens,
+        });
+        overridden = true;
     }
     Ok(Some(EmbeddingSetup {
         llm,
@@ -247,36 +199,26 @@ pub async fn embedding_switch_failure(pool: &PgPool, workspace: Uuid) -> Result<
     .await?)
 }
 
-/// 回答の単価（100万トークンあたり、入力・出力）。上書きが効いていれば上書きに書いたもの（なければ費用を出さない）、
-/// なければインスタンスの設定（キーは復号しない）。
-pub async fn chat_prices(
-    pool: &PgPool,
-    config: &Config,
-    workspace: Uuid,
-) -> Result<(Option<f64>, Option<f64>)> {
+/// ワークスペースのチャットの設定のうち、予算の画面に出すもの（キーは復号しない）。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ChatTerms {
+    /// チャットのモデルが、どれかの段で決まっているか。
+    pub configured: bool,
+    /// 単価（100万トークンあたり）。なければ費用を出さない。
+    pub input_price: Option<f64>,
+    pub output_price: Option<f64>,
+}
+
+pub async fn chat_terms(pool: &PgPool, config: &Config, workspace: Uuid) -> Result<ChatTerms> {
     let Some(base) = config.llm.as_ref() else {
-        return Ok((None, None));
+        return Ok(ChatTerms::default());
     };
-    let instance = (
-        base.chat_input_price_per_million_tokens,
-        base.chat_output_price_per_million_tokens,
-    );
-    if !allowed(pool, workspace).await? {
-        return Ok(instance);
-    }
-    let row: Option<(String, Option<f64>, Option<f64>)> = sqlx::query_as(
-        "SELECT endpoint, chat_input_price, chat_output_price FROM yomi.workspace_llm WHERE workspace_id = $1",
-    )
-    .bind(workspace)
-    .fetch_optional(pool)
-    .await?;
-    Ok(match row {
-        Some((endpoint, input, output))
-            if base.allowed_endpoints.iter().any(|e| e.name == endpoint) =>
-        {
-            (input, output)
-        }
-        _ => instance,
+    let tiers = Tiers::load(pool, base, workspace).await?;
+    let (input_price, output_price) = tiers.chat_prices(base);
+    Ok(ChatTerms {
+        configured: tiers.chat_model(base).is_some(),
+        input_price,
+        output_price,
     })
 }
 
@@ -286,149 +228,117 @@ pub async fn chat_prices(
 pub struct View {
     /// サーバー管理者が上書きを許しているか。
     pub allowed: bool,
+    /// 組織の管理者が、組織のワークスペースの上書きを禁止しているか（禁止の間は、許されていても上書きできない）。
+    pub forbidden_by_organization: bool,
     /// 選べる接続先の名前（サーバーの設定の許可の一覧）。
     pub endpoints: Vec<String>,
     /// 選べる埋め込みのモデルの名前（サーバーの設定の許可の一覧）。
     pub embedding_models: Vec<String>,
-    /// 今の上書き（なければ null。インスタンスの設定で動く）。
+    /// 今の上書き（なければ null。上の段の設定で動く）。
     pub settings: Option<Settings>,
+    /// 上書きしていない項目を引き継ぐ、上の段。
+    pub inherited: Inherited,
 }
 
+/// 引き継ぐ段。組織の設定なら、接続先とモデルの名前を見せる。キーについては何も見せない（設定済みかどうかも、日時も）。
+/// インスタンスの設定なら、その事実だけを見せる（10-llm-and-budget.md「接続設定の単位」の「見え方」）。
 #[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Settings {
-    pub endpoint: String,
-    pub chat_model: Option<String>,
-    pub chat_input_price: Option<f64>,
-    pub chat_output_price: Option<f64>,
-    /// 埋め込みのモデル（なければインスタンスの設定のモデル）。
-    pub embedding_model: Option<String>,
-    /// 画像を読むモデル（なければインスタンスの設定のモデル）。
-    pub vision_model: Option<String>,
-    pub api_key_set: bool,
-    pub api_key_updated_at: String,
+#[serde(
+    tag = "source",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum Inherited {
+    /// 組織が決めていない項目は null（インスタンスの設定を使う）。
+    Organization {
+        endpoint: Option<String>,
+        chat_model: Option<String>,
+        vision_model: Option<String>,
+    },
+    Instance,
 }
-
-type ViewRow = (
-    String,
-    Vec<u8>,
-    String,
-    Option<String>,
-    Option<f64>,
-    Option<f64>,
-    Option<String>,
-    Option<String>,
-);
 
 pub async fn view(pool: &PgPool, config: &Config, workspace: Uuid) -> Result<View> {
-    let endpoints = config
-        .llm
-        .iter()
-        .flat_map(|l| l.allowed_endpoints.iter().map(|e| e.name.clone()))
-        .collect();
     let embedding_models = config
         .llm
         .iter()
         .flat_map(|l| l.allowed_embedding_models.iter().map(|m| m.model.clone()))
         .collect();
-    let row: Option<ViewRow> = sqlx::query_as(crate::sql!(
-        "SELECT endpoint, api_key, to_char(api_key_updated_at AT TIME ZONE 'UTC', {RFC3339}),
-                chat_model, chat_input_price, chat_output_price, embedding_model, vision_model
-         FROM yomi.workspace_llm WHERE workspace_id = $1"
-    ))
-    .bind(workspace)
-    .fetch_optional(pool)
-    .await?;
+    let tiers = match config.llm.as_ref() {
+        Some(base) => Some(Tiers::load(pool, base, workspace).await?),
+        None => None,
+    };
+    let inherited = match tiers.as_ref().and_then(Tiers::organization) {
+        Some(t) => Inherited::Organization {
+            endpoint: t.endpoint().map(str::to_owned),
+            chat_model: t.chat_model.clone(),
+            vision_model: t.vision_model.clone(),
+        },
+        None => Inherited::Instance,
+    };
     Ok(View {
         allowed: allowed(pool, workspace).await?,
-        endpoints,
+        forbidden_by_organization: forbidden(pool, workspace).await?,
+        endpoints: llm_settings::endpoint_names(config),
         embedding_models,
-        settings: row.map(
-            |(
-                endpoint,
-                sealed,
-                updated,
-                chat_model,
-                input,
-                output,
-                embedding_model,
-                vision_model,
-            )| Settings {
-                endpoint,
-                chat_model,
-                chat_input_price: input,
-                chat_output_price: output,
-                embedding_model,
-                vision_model,
-                api_key_set: !sealed.is_empty(),
-                api_key_updated_at: updated,
-            },
-        ),
+        settings: llm_settings::read(pool, Owner::Workspace(workspace)).await?,
+        inherited,
     })
 }
 
-/// 管理APIの変更。接続先は名前だけ（URL の項目はない。知らない項目は受け付けない）。
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Change {
-    pub endpoint: String,
-    /// 新しいキー（なければ、保存してあるキーを使い続ける。初めての設定では必須）。
-    #[serde(default)]
-    pub api_key: Option<String>,
-    #[serde(default)]
-    pub chat_model: Option<String>,
-    #[serde(default)]
-    pub chat_input_price: Option<f64>,
-    #[serde(default)]
-    pub chat_output_price: Option<f64>,
-    /// 埋め込みのモデル（許可の一覧の名前）。項目がなければ変えない。null でインスタンスの設定のモデルに戻す。
-    #[serde(default, deserialize_with = "present")]
-    pub embedding_model: Option<Option<String>>,
-    /// 画像を読むモデル（代替テキストの案。なければインスタンスの設定のモデル）。チャットのモデルと同じく、送った値に置き換える。
-    #[serde(default)]
-    pub vision_model: Option<String>,
+/// 組織の管理者が、このワークスペースの組織の上書きを禁止しているか。
+async fn forbidden(pool: &PgPool, workspace: Uuid) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT o.workspace_llm_forbidden
+         FROM yomi.workspaces w JOIN yomi.organizations o ON o.id = w.organization_id
+         WHERE w.id = $1",
+    )
+    .bind(workspace)
+    .fetch_optional(pool)
+    .await?
+    .unwrap_or(false))
 }
 
-/// 項目が「ない」ことと「null」を区別する（ない: None、null: Some(None)）。
-#[allow(clippy::option_option)] // 「項目なし」と null を区別するため
-fn present<'de, D>(d: D) -> Result<Option<Option<String>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Option::<String>::deserialize(d).map(Some)
+/// 上書きの許可の変更と、上書きの保存を、ワークスペースごとに1つずつ行うためのロック（トランザクションの間）。
+/// 許可の取り消しと同時に保存して、消したはずのキーが残るのを防ぐ。
+/// `workspace_limits` の行のロックにはしない: ワークスペースの削除（`workspace_db::destroy`）は、`workspaces` の行の後に
+/// `workspace_limits` の行をロックするので、保存（外部キーの確認で `workspaces` の行を後からロックする）と逆順になる。
+pub async fn lock_permission(conn: &mut sqlx::PgConnection, workspace: Uuid) -> Result<()> {
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtextextended('yomi:workspace-llm:' || $1::text, 0))",
+    )
+    .bind(workspace)
+    .execute(conn)
+    .await?;
+    Ok(())
 }
 
-impl Change {
-    /// 変えた項目の名前（監査ログに残す。キーの値は残さない）。
-    pub fn fields(&self) -> Vec<&'static str> {
-        let mut out = vec!["endpoint"];
-        for (set, name) in [
-            (self.api_key.is_some(), "apiKey"),
-            (self.chat_model.is_some(), "chatModel"),
-            (self.chat_input_price.is_some(), "chatInputPrice"),
-            (self.chat_output_price.is_some(), "chatOutputPrice"),
-            (self.embedding_model.is_some(), "embeddingModel"),
-            (self.vision_model.is_some(), "visionModel"),
-        ] {
-            if set {
-                out.push(name);
-            }
-        }
-        out
+/// 上書きしてよいかを、許可と禁止が変わらないようにロックしてから確かめる。
+async fn lock_allowed(
+    tx: &mut sqlx::PgConnection,
+    workspace: Uuid,
+) -> Result<Result<(), Rejected>> {
+    lock_permission(&mut *tx, workspace).await?;
+    let allowed: Option<bool> = sqlx::query_scalar(
+        "SELECT llm_override FROM yomi.workspace_limits WHERE workspace_id = $1",
+    )
+    .bind(workspace)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if !allowed.unwrap_or(false) {
+        return Ok(Err(Rejected::NotAllowed));
     }
-}
-
-/// 変更が拒否された理由。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Rejected {
-    /// サーバー管理者が上書きを許していない。
-    NotAllowed,
-    /// 許可の一覧にない接続先。
-    UnknownEndpoint,
-    /// 許可の一覧にない埋め込みのモデル。
-    UnknownEmbeddingModel,
-    /// 値の誤り（説明。キーの値は含めない）。
-    Invalid(String),
+    let forbidden: Option<bool> = sqlx::query_scalar(
+        "SELECT o.workspace_llm_forbidden FROM yomi.organizations o
+         WHERE o.id = (SELECT organization_id FROM yomi.workspaces WHERE id = $1) FOR SHARE",
+    )
+    .bind(workspace)
+    .fetch_optional(&mut *tx)
+    .await?;
+    Ok(match forbidden {
+        Some(false) => Ok(()),
+        Some(true) | None => Err(Rejected::ForbiddenByOrganization),
+    })
 }
 
 /// 上書きを保存する（なければ作る）。
@@ -440,126 +350,15 @@ pub async fn save(
     user: Uuid,
     change: &Change,
 ) -> Result<Result<(), Rejected>> {
-    if !allowed(pool, workspace).await? {
-        return Ok(Err(Rejected::NotAllowed));
-    }
-    let known = config
-        .llm
-        .iter()
-        .flat_map(|l| l.allowed_endpoints.iter())
-        .any(|e| e.name == change.endpoint);
-    if !known {
-        return Ok(Err(Rejected::UnknownEndpoint));
-    }
-    if let Some(k) = &change.api_key
-        && (k.trim().is_empty()
-            || k.chars().count() > MAX_KEY_CHARS
-            || k.chars().any(char::is_control))
-    {
-        return Ok(Err(Rejected::Invalid(format!(
-            "`apiKey` must be 1 to {MAX_KEY_CHARS} characters without control characters"
-        ))));
-    }
-    for (name, model) in [
-        ("chatModel", &change.chat_model),
-        ("visionModel", &change.vision_model),
-    ] {
-        if let Some(m) = model
-            && (m.trim().is_empty()
-                || m.chars().count() > MAX_MODEL_CHARS
-                || m.chars().any(char::is_control))
-        {
-            return Ok(Err(Rejected::Invalid(format!(
-                "`{name}` must be 1 to {MAX_MODEL_CHARS} characters without control characters"
-            ))));
-        }
-    }
-    if [change.chat_input_price, change.chat_output_price]
-        .iter()
-        .flatten()
-        .any(|p| !p.is_finite() || *p < 0.0)
-    {
-        return Ok(Err(Rejected::Invalid(
-            "`chatInputPrice` and `chatOutputPrice` must be non-negative numbers".to_owned(),
-        )));
-    }
-    // 埋め込みのモデル（変えるときだけ。名前から次元数を引く）
-    let embedding: Option<Option<(String, i32)>> = match &change.embedding_model {
-        None => None,
-        Some(None) => Some(None),
-        Some(Some(name)) => {
-            let Some(m) = config
-                .llm
-                .iter()
-                .flat_map(|l| l.allowed_embedding_models.iter())
-                .find(|m| &m.model == name)
-            else {
-                return Ok(Err(Rejected::UnknownEmbeddingModel));
-            };
-            Some(Some((
-                m.model.clone(),
-                i32::try_from(m.dimensions).unwrap_or(i32::MAX),
-            )))
-        }
-    };
-    let sealed = match &change.api_key {
-        Some(k) => Some(keys.encrypt(k.as_bytes(), &key_aad(workspace))?),
-        None => None,
-    };
     let mut tx = pool.begin().await?;
-    let current: Option<String> = sqlx::query_scalar(
-        "SELECT endpoint FROM yomi.workspace_llm WHERE workspace_id = $1 FOR UPDATE",
-    )
-    .bind(workspace)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let exists = current.is_some();
-    if !exists && sealed.is_none() {
-        return Ok(Err(Rejected::Invalid(
-            "`apiKey` is required the first time".to_owned(),
-        )));
+    if let Err(rejected) = lock_allowed(&mut tx, workspace).await? {
+        return Ok(Err(rejected));
     }
-    // 保存済みのキーを、入れ直しなしで別の接続先へ送らない
-    if sealed.is_none() && current.is_some_and(|e| e != change.endpoint) {
-        return Ok(Err(Rejected::Invalid(
-            "`apiKey` is required when the endpoint changes".to_owned(),
-        )));
-    }
-    // 新しい行には、キーが必ずある（上で確かめた）。既にある行は、キーを送らなければ保存してあるキーを使い続ける
-    let sql = if exists {
-        "UPDATE yomi.workspace_llm SET
-           endpoint = $2,
-           api_key = COALESCE($3, api_key),
-           api_key_updated_at = CASE WHEN $3 IS NULL THEN api_key_updated_at ELSE now() END,
-           chat_model = $4, chat_input_price = $5, chat_output_price = $6, vision_model = $11,
-           embedding_model = CASE WHEN $8 THEN $9 ELSE embedding_model END,
-           embedding_dimensions = CASE WHEN $8 THEN $10 ELSE embedding_dimensions END,
-           updated_by = $7, updated_at = now()
-         WHERE workspace_id = $1"
-    } else {
-        "INSERT INTO yomi.workspace_llm (workspace_id, endpoint, api_key, chat_model, chat_input_price, chat_output_price, updated_by,
-                                        embedding_model, embedding_dimensions, vision_model)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, CASE WHEN $8 THEN $9 END, CASE WHEN $8 THEN $10 END, $11)"
+    let owner = Owner::Workspace(workspace);
+    let fields = match llm_settings::store(&mut tx, keys, config, owner, user, change).await? {
+        Ok(fields) => fields,
+        Err(rejected) => return Ok(Err(rejected)),
     };
-    let (set_embedding, embedding_model, embedding_dimensions) = match embedding {
-        None => (false, None, None),
-        Some(None) => (true, None, None),
-        Some(Some((m, d))) => (true, Some(m), Some(d)),
-    };
-    sqlx::query(sql)
-        .bind(workspace)
-        .bind(&change.endpoint)
-        .bind(sealed.as_deref())
-        .bind(change.chat_model.as_deref().map(str::trim))
-        .bind(change.chat_input_price)
-        .bind(change.chat_output_price)
-        .bind(user)
-        .bind(set_embedding)
-        .bind(embedding_model)
-        .bind(embedding_dimensions)
-        .bind(change.vision_model.as_deref().map(str::trim))
-        .execute(&mut *tx)
-        .await?;
     crate::audit::record_full(
         &mut *tx,
         Some(workspace),
@@ -567,43 +366,21 @@ pub async fn save(
         crate::audit::action::LLM_OVERRIDE_CHANGED,
         &[],
         false,
-        Some(&serde_json::json!({ "fields": change.fields() })),
+        Some(&serde_json::json!({ "fields": fields })),
     )
     .await?;
     tx.commit().await?;
     Ok(Ok(()))
 }
 
-/// 上書きをやめる（インスタンスの設定に戻す。キーも消す）。消したものがなければ false。
+/// 上書きをやめる（上の段の設定に戻す。キーも消す）。消したものがなければ false。
 pub async fn remove<'e>(executor: impl sqlx::PgExecutor<'e>, workspace: Uuid) -> Result<bool> {
-    Ok(
-        sqlx::query("DELETE FROM yomi.workspace_llm WHERE workspace_id = $1")
-            .bind(workspace)
-            .execute(executor)
-            .await?
-            .rows_affected()
-            > 0,
-    )
+    llm_settings::remove(executor, Owner::Workspace(workspace)).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn changes_have_no_url_field_and_audit_names_only() {
-        let c: Change =
-            serde_json::from_str(r#"{"endpoint":"mock","apiKey":"sk-secret","chatModel":"m"}"#)
-                .unwrap();
-        assert_eq!(c.fields(), vec!["endpoint", "apiKey", "chatModel"]);
-        // URL を直接渡す項目はない
-        assert!(
-            serde_json::from_str::<Change>(
-                r#"{"endpoint":"mock","baseUrl":"http://169.254.169.254"}"#
-            )
-            .is_err()
-        );
-    }
 
     #[test]
     fn workspaces_start_only_their_own_or_back_to_the_instance_model() {
@@ -654,12 +431,5 @@ mod tests {
         };
         assert!(workspace_may_start(&own, &id("next", 16)));
         assert!(!workspace_may_start(&own, &id("other", 4)));
-    }
-
-    #[test]
-    fn keys_are_bound_to_the_workspace() {
-        let a = Uuid::new_v4();
-        assert_ne!(key_aad(a), key_aad(Uuid::new_v4()));
-        assert!(key_aad(a).starts_with(b"workspace-llm-key:"));
     }
 }

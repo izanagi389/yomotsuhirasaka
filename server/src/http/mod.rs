@@ -21,6 +21,7 @@ pub mod admin_mfa;
 pub mod admin_notifications;
 pub mod admin_oidc;
 pub mod admin_organization_caps;
+pub mod admin_organization_llm;
 pub mod admin_organization_members;
 pub mod admin_organization_templates;
 pub mod admin_organizations;
@@ -462,6 +463,16 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/organizations/{org}/usage",
             get(admin_organization_caps::get_usage),
+        )
+        .route(
+            "/organizations/{org}/llm",
+            get(admin_organization_llm::get)
+                .put(admin_organization_llm::put)
+                .delete(admin_organization_llm::delete),
+        )
+        .route(
+            "/organizations/{org}/llm/workspace-overrides",
+            put(admin_organization_llm::put_workspace_overrides),
         )
         .route(
             "/organizations/{org}/workspaces",

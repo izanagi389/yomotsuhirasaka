@@ -168,7 +168,8 @@
 |---|---|---|
 | `budget_exceeds_ceiling` | 400 | 天井を超えています |
 | `ceiling_exceeds_allocation` | 400 | 組織の管理者が上げられる範囲を超えています。組織の上限（なければ設定ファイルの既定値）まで上げられます。それより上げるには、サーバー管理者に頼みます |
-| `llm_override_not_allowed` | 403 | このワークスペースには、LLMの接続設定の上書きが許されていません |
+| `llm_override_not_allowed` | 403 | このワークスペース（または組織）には、LLMの接続設定の上書きが許されていません。許すかどうかはサーバー管理者が決めます |
+| `llm_override_forbidden_by_organization` | 403 | 組織の管理者が、組織のワークスペースの上書きを禁止しています |
 | `invalid_llm_settings` | 422 | LLMの接続設定が正しくありません |
 | `unknown_llm_endpoint` | 422 | サーバー管理者が許可した接続先から選びます |
 | `unknown_embedding_model` | 422 | サーバー管理者が許可したモデルから選びます |
