@@ -175,7 +175,7 @@
     "invalid_image": "画像を読み込めませんでした。",
     "image_too_large": "画像の画素数が大きすぎます。",
     "file_too_large": "ファイルが大きすぎます。",
-    "media_quota_exceeded": "ワークスペースのメディアの容量の上限を超えます。",
+    "media_quota_exceeded": "ワークスペースか組織の、メディアの容量の上限を超えます。",
     "image_processing_timeout": "画像の処理に時間がかかりすぎました。",
     "version_is_published": "公開中の版は抹消できません。",
     "media_in_use": "このメディアは記事で使われています。",

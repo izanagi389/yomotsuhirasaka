@@ -2,7 +2,7 @@
 //!
 //! | メソッド | パス | 内容 | 誰が |
 //! |---|---|---|---|
-//! | GET | /api/admin/organizations/{org}/usage | 今月の予算ごとの使用量と上限 | サーバー管理者・その組織の管理者（多要素認証） |
+//! | GET | /api/admin/organizations/{org}/usage | 今月の予算ごとの使用量、使っているメディアの容量、それぞれの上限 | サーバー管理者・その組織の管理者（多要素認証） |
 //!
 //! 上限の変更は、組織の作成（POST）と変更（PATCH）の `caps` で行う（サーバー管理者だけ）。
 //! - 予算の上限は月ごとで、入力と出力を合わせて数える（2026-12-12 の持ち主の判断）。null は上限なし。
@@ -30,18 +30,27 @@ pub struct Caps {
     pub answer_tokens_per_month: Option<i64>,
     pub assist_tokens_per_month: Option<i64>,
     pub embedding_tokens_per_month: Option<i64>,
+    /// メディアの容量の合計の上限（バイト）。
+    pub media_bytes: Option<i64>,
 }
 
-/// 組織の上限の列の値（ワークスペースの数、回答、支援、埋め込みの順）。
-pub type CapsRow = (Option<i32>, Option<i64>, Option<i64>, Option<i64>);
+/// 組織の上限の列の値（ワークスペースの数、回答、支援、埋め込み、メディアの順）。
+pub type CapsRow = (
+    Option<i32>,
+    Option<i64>,
+    Option<i64>,
+    Option<i64>,
+    Option<i64>,
+);
 
 impl From<CapsRow> for Caps {
-    fn from((workspaces, answer, assist, embedding): CapsRow) -> Self {
+    fn from((workspaces, answer, assist, embedding, media_bytes): CapsRow) -> Self {
         Self {
             workspaces,
             answer_tokens_per_month: answer,
             assist_tokens_per_month: assist,
             embedding_tokens_per_month: embedding,
+            media_bytes,
         }
     }
 }
@@ -61,6 +70,9 @@ pub struct CapsChange {
     assist_tokens_per_month: Option<Option<i64>>,
     #[serde(default, deserialize_with = "present")]
     embedding_tokens_per_month: Option<Option<i64>>,
+    /// メディアの容量の合計の上限（バイト）。使っている量より下げてもよい（今あるファイルは消さず、新しいアップロードだけを断る）。
+    #[serde(default, deserialize_with = "present")]
+    media_bytes: Option<Option<i64>>,
 }
 
 /// 項目が「ない」ことと「null」を区別する（ない: None、null: Some(None)）。
@@ -108,6 +120,11 @@ impl CapsChange {
                 "`caps.workspaces` must be 0 or more, or null for no limit.",
             ));
         }
+        if self.media_bytes.flatten().is_some_and(|b| b < 0) {
+            return Err(ApiError::bad_request(
+                "`caps.mediaBytes` must be 0 or more, or null for no limit.",
+            ));
+        }
         if self
             .budgets()
             .iter()
@@ -134,6 +151,14 @@ impl CapsChange {
                 .execute(&mut *conn)
                 .await?;
             changed.push("caps.workspaces");
+        }
+        if let Some(v) = self.media_bytes {
+            sqlx::query("UPDATE yomi.organizations SET media_bytes = $2 WHERE id = $1")
+                .bind(organization_id)
+                .bind(v)
+                .execute(&mut *conn)
+                .await?;
+            changed.push("caps.mediaBytes");
         }
         for (field, sql, kind, value) in self.budgets() {
             // 同じ値を送り直しただけなら、印を消さない（知らせ直さない）
@@ -163,6 +188,14 @@ pub struct BudgetUsage {
     exhausted_at: Option<String>,
 }
 
+/// 使っているメディアの容量の合計と上限（バイト。月ごとではなく、今の量）。
+#[derive(Serialize)]
+pub struct MediaUsage {
+    bytes: i64,
+    /// null は上限なし。
+    cap: Option<i64>,
+}
+
 /// 組織の今月の使用量（UTC の暦の月）。
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -174,10 +207,11 @@ pub struct Usage {
     embedding: BudgetUsage,
     /// 訪問者の検索語と質問文の埋め込み（上限は埋め込みと同じ値で、別に数える）。
     visitor_embedding: BudgetUsage,
+    media: MediaUsage,
 }
 
-/// 月の初日と、回答・支援・埋め込みの上限。
-type UsageRow = (String, Option<i64>, Option<i64>, Option<i64>);
+/// 月の初日と、回答・支援・埋め込み・メディアの上限。
+type UsageRow = (String, Option<i64>, Option<i64>, Option<i64>, Option<i64>);
 
 pub async fn get_usage(
     State(state): State<AppState>,
@@ -188,14 +222,15 @@ pub async fn get_usage(
     access::organization_admin(&state.pool, &current, org).await??;
     let row: Option<UsageRow> = sqlx::query_as(
         "SELECT date_trunc('month', now() AT TIME ZONE 'UTC')::date::text,
-                answer_tokens_per_month, assist_tokens_per_month, embedding_tokens_per_month
+                answer_tokens_per_month, assist_tokens_per_month, embedding_tokens_per_month, media_bytes
          FROM yomi.organizations WHERE id = $1 AND deleting_at IS NULL",
     )
     .bind(org)
     .fetch_optional(&state.pool)
     .await
     .map_err(anyhow::Error::from)?;
-    let (month_start, answer, assist, embedding) = row.ok_or_else(ApiError::not_found)?;
+    let (month_start, answer, assist, embedding, media_cap) =
+        row.ok_or_else(ApiError::not_found)?;
     let budget = |kind: Kind, cap: Option<i64>| {
         let pool = &state.pool;
         let month_start = month_start.as_str();
@@ -214,5 +249,9 @@ pub async fn get_usage(
         assist: budget(Kind::EditorAssist, assist).await?,
         embedding: budget(Kind::Embedding, embedding).await?,
         visitor_embedding: budget(Kind::VisitorEmbedding, embedding).await?,
+        media: MediaUsage {
+            bytes: crate::media::usage::of_organization(&state.pool, org).await?,
+            cap: media_cap,
+        },
     }))
 }

@@ -39,6 +39,7 @@ use crate::content::applied_schema;
 use crate::media::process::{self, Rejected};
 use crate::media::removal;
 use crate::media::store::{self, MediaInfo, Usage};
+use crate::media::usage;
 use crate::workspace_db;
 
 /// 画像の処理を同時に動かす数（大きな画像のデコードはメモリを多く使うため）。
@@ -172,6 +173,9 @@ pub async fn upload(
         if used >= quota {
             return Err(quota_exceeded());
         }
+        if !usage::fits_organization(&state.pool, ws, 1).await? {
+            return Err(organization_quota_exceeded());
+        }
     }
 
     let max_pixels = state.config.media.max_pixels;
@@ -223,10 +227,14 @@ pub async fn upload(
         // 数えきれないほど大きければ、上限を超えるものとして扱う
         let adding = i64::try_from(processed.bytes.len()).unwrap_or(i64::MAX);
         if used.saturating_add(adding) > quota {
-            return Ok(None);
+            return Ok(Err(quota_exceeded()));
+        }
+        if !usage::reserve_in_organization(&mut tx, &db, adding).await? {
+            return Ok(Err(organization_quota_exceeded()));
         }
         let info =
             store::insert(&mut tx, &base, ws, id, &file, &processed, current.user_id).await?;
+        usage::record(&mut tx, &db).await?;
         if access.server_admin {
             workspace_db::audit(
                 &mut tx,
@@ -239,15 +247,15 @@ pub async fn upload(
             .await?;
         }
         tx.commit().await?;
-        anyhow::Ok(Some(info))
+        anyhow::Ok(Ok(info))
     }
     .await;
     let info = match saved {
-        Ok(Some(info)) => info,
+        Ok(Ok(info)) => info,
         // 記録しなかったファイルは配信されない（配信は DB で照合する）。消せなければ後から消す
-        Ok(None) => {
+        Ok(Err(refused)) => {
             removal::remove_or_retry(&state.pool, &state.keys, storage, ws, Some(&file)).await;
-            return Err(quota_exceeded());
+            return Err(refused);
         }
         Err(e) => {
             removal::remove_or_retry(&state.pool, &state.keys, storage, ws, Some(&file)).await;
@@ -262,6 +270,15 @@ fn quota_exceeded() -> ApiError {
         StatusCode::PAYLOAD_TOO_LARGE,
         "media_quota_exceeded",
         "This workspace has reached its storage limit for media.",
+    )
+}
+
+/// 組織のメディアの容量の上限。エラーコードはワークスペースの上限と同じ（2026-12-12 の持ち主の判断）。
+fn organization_quota_exceeded() -> ApiError {
+    ApiError::new(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "media_quota_exceeded",
+        "This organization has reached its storage limit for media.",
     )
 }
 
@@ -361,6 +378,7 @@ pub async fn delete(
     let file = store::mark_deleted(&mut tx, id)
         .await?
         .ok_or_else(ApiError::not_found)?;
+    usage::record(&mut tx, &db).await?;
     if access.server_admin {
         workspace_db::audit(
             &mut tx,

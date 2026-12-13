@@ -250,6 +250,10 @@ pub const BASE_MIGRATIONS: &[(i32, &str)] = &[
         31,
         include_str!("../migrations/workspace/0031_entry_restore.sql"),
     ),
+    (
+        32,
+        include_str!("../migrations/workspace/0032_media_usage.sql"),
+    ),
 ];
 
 /// 1つのワークスペースの土台のテーブルを、最新の版にそろえる。移行・ロールの作成用の接続で呼ぶ。
@@ -350,6 +354,21 @@ pub async fn begin_owned(app: &PgPool, db: &WorkspaceDb) -> Result<Transaction<'
     Ok(tx)
 }
 
+/// [`begin`] のトランザクションの中で、共通のスキーマに触れるために普段用のロールに戻す。終わったら [`enter_role`] を呼ぶ。
+pub(crate) async fn leave_role(tx: &mut Transaction<'_, Postgres>) -> Result<()> {
+    sqlx::query("RESET ROLE").execute(&mut **tx).await?;
+    Ok(())
+}
+
+/// [`leave_role`] の後に、ワークスペースのロールに戻す。
+pub(crate) async fn enter_role(tx: &mut Transaction<'_, Postgres>, db: &WorkspaceDb) -> Result<()> {
+    let role = &db.role;
+    sqlx::query(crate::sql!("SET LOCAL ROLE {role}"))
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
 /// ワークスペースのロールのトランザクションの中で、監査ログを書く。監査ログは共通のスキーマにあり、ワークスペースのロールは
 /// 書けないので、普段用のロールに戻して書き、ワークスペースのロールに戻す。操作と同じトランザクションなので、操作が確定した
 /// のに記録がない、ということが起きない（第三者の確認の R34）。
@@ -364,7 +383,7 @@ pub async fn audit_full(
     notify: bool,
     details: Option<&serde_json::Value>,
 ) -> Result<()> {
-    sqlx::query("RESET ROLE").execute(&mut **tx).await?;
+    leave_role(tx).await?;
     crate::audit::record_full(
         &mut **tx,
         workspace_id,
@@ -375,11 +394,7 @@ pub async fn audit_full(
         details,
     )
     .await?;
-    let role = &db.role;
-    sqlx::query(crate::sql!("SET LOCAL ROLE {role}"))
-        .execute(&mut **tx)
-        .await?;
-    Ok(())
+    enter_role(tx, db).await
 }
 
 /// [`audit_full`] の、詳細がない形。
