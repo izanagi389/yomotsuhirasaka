@@ -250,6 +250,11 @@ pub const MIGRATIONS: &[(i32, &str, &str)] = &[
         "organization_media_cap",
         include_str!("../migrations/0051_organization_media_cap.sql"),
     ),
+    (
+        52,
+        "organization_llm",
+        include_str!("../migrations/0052_organization_llm.sql"),
+    ),
 ];
 
 /// 共通のスキーマの名前。
@@ -295,6 +300,8 @@ pub const TABLE_PRIVILEGES: &[(&str, &str)] = &[
     ("workspace_limits", "SELECT, INSERT, UPDATE"),
     // ワークスペースの LLM の接続設定の上書き（M4。キーは暗号化して持つ）
     ("workspace_llm", "SELECT, INSERT, UPDATE, DELETE"),
+    // 組織の LLM の接続設定の上書き（キーは暗号化して持つ）
+    ("organization_llm", "SELECT, INSERT, UPDATE, DELETE"),
     // ワークスペースの埋め込みのモデルの切り替えの開始の記録（M4）
     (
         "workspace_embedding_switch",

@@ -175,6 +175,11 @@ pub mod action {
     pub const ORGANIZATION_CREATED: &str = "organization.created";
     /// 名前・slug・上限の変更（詳細は変えた項目の名前だけ）。
     pub const ORGANIZATION_UPDATED: &str = "organization.updated";
+    /// 組織の LLM の接続設定の上書きを保存した・やめた（詳細は変えた項目の名前だけ。キーは残さない。INV-ORG-11）。
+    pub const ORGANIZATION_LLM_CHANGED: &str = "organization.llm_changed";
+    pub const ORGANIZATION_LLM_REMOVED: &str = "organization.llm_removed";
+    /// 組織のワークスペースの LLM の上書きを、禁止した・禁止をやめた（詳細は変えた後の値）。
+    pub const ORGANIZATION_WORKSPACE_LLM_CHANGED: &str = "organization.workspace_llm_changed";
     pub const ORGANIZATION_DELETED: &str = "organization.deleted";
     pub const ORGANIZATION_MEMBER_INVITED: &str = "organization.member_invited";
     pub const ORGANIZATION_MEMBER_JOINED: &str = "organization.member_joined";

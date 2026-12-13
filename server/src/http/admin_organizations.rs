@@ -5,7 +5,7 @@
 //! | GET | /api/admin/organizations | 組織の一覧（サーバー管理者はすべて、組織の管理者は自分が管理する組織） | ログイン中の人 |
 //! | POST | /api/admin/organizations | 組織の作成 | サーバー管理者（多要素認証・再認証） |
 //! | GET | /api/admin/organizations/{org} | 組織の情報 | サーバー管理者・その組織の管理者（多要素認証） |
-//! | PATCH | /api/admin/organizations/{org} | 名前・slug・上限の変更（上限は `admin_organization_caps`） | サーバー管理者（多要素認証・再認証） |
+//! | PATCH | /api/admin/organizations/{org} | 名前・slug・上限・LLMの上書きの許可の変更（上限は `admin_organization_caps`、組織の LLM の設定は `admin_organization_llm`） | サーバー管理者（多要素認証・再認証） |
 //! | DELETE | /api/admin/organizations/{org} | 組織の削除（組織のワークスペースもすべて消す） | サーバー管理者（多要素認証・再認証・名前の入力） |
 //! | GET | /api/admin/organizations/{org}/workspaces | 組織のワークスペースの一覧 | サーバー管理者・その組織の管理者（多要素認証） |
 //! | GET | /api/admin/organizations/{org}/members | 組織の所属者の一覧 | 同上 |
@@ -32,7 +32,7 @@ use crate::access;
 use crate::audit::{self, action};
 use crate::auth::session::Current;
 use crate::auth::users;
-use crate::{invitations, organizations};
+use crate::{invitations, organization_llm, organizations};
 
 const RFC3339: &str = r#"'YYYY-MM-DD"T"HH24:MI:SS"Z"'"#;
 
@@ -56,6 +56,8 @@ pub struct OrganizationInfo {
     name: String,
     is_default: bool,
     caps: Caps,
+    /// サーバー管理者が、LLM の接続設定の上書きを組織に許しているか。
+    llm_override: bool,
     workspace_count: i64,
     created_at: String,
 }
@@ -70,6 +72,7 @@ type OrganizationRow = (
     Option<i64>,
     Option<i64>,
     Option<i64>,
+    bool,
     i64,
     String,
 );
@@ -85,6 +88,7 @@ fn organization_info(
         assist,
         embedding,
         media_bytes,
+        llm_override,
         workspace_count,
         created_at,
     ): OrganizationRow,
@@ -95,6 +99,7 @@ fn organization_info(
         name,
         is_default,
         caps: Caps::from((workspaces, answer, assist, embedding, media_bytes)),
+        llm_override,
         workspace_count,
         created_at,
     }
@@ -102,6 +107,7 @@ fn organization_info(
 
 const ORGANIZATION_COLUMNS: &str = "o.id, o.slug, o.name, o.is_default,
     o.max_workspaces, o.answer_tokens_per_month, o.assist_tokens_per_month, o.embedding_tokens_per_month, o.media_bytes,
+    o.llm_override,
     (SELECT count(*) FROM yomi.workspaces w WHERE w.organization_id = o.id),
     to_char(o.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')";
 
@@ -246,9 +252,11 @@ pub struct UpdateOrganization {
     slug: Option<String>,
     name: Option<String>,
     caps: Option<CapsChange>,
+    /// LLM の接続設定の上書きを組織に許すか。やめたら、組織の設定をキーごと消す。
+    llm_override: Option<bool>,
 }
 
-/// 名前・slug・上限の変更。サーバー管理者だけ（slug を変えると、古い slug の入口は使えなくなる。Q12）。
+/// 名前・slug・上限・LLMの上書きの許可の変更。サーバー管理者だけ（slug を変えると、古い slug の入口は使えなくなる。Q12）。
 pub async fn update_organization(
     State(state): State<AppState>,
     AuthSession(current): AuthSession,
@@ -271,12 +279,13 @@ pub async fn update_organization(
     let mut tx = state.pool.begin().await.map_err(anyhow::Error::from)?;
     let updated = sqlx::query(
         "UPDATE yomi.organizations
-         SET slug = coalesce($2, slug), name = coalesce($3, name)
+         SET slug = coalesce($2, slug), name = coalesce($3, name), llm_override = coalesce($4, llm_override)
          WHERE id = $1 AND deleting_at IS NULL",
     )
     .bind(org)
     .bind(req.slug.as_deref())
     .bind(name)
+    .bind(req.llm_override)
     .execute(&mut *tx)
     .await;
     match updated {
@@ -285,10 +294,17 @@ pub async fn update_organization(
         Err(e) if is_unique_violation(&e) => return Err(slug_taken()),
         Err(e) => return Err(anyhow::Error::from(e).into()),
     }
-    let mut fields: Vec<&str> = [(req.slug.is_some(), "slug"), (name.is_some(), "name")]
-        .into_iter()
-        .filter_map(|(changed, field)| changed.then_some(field))
-        .collect();
+    if req.llm_override == Some(false) {
+        organization_llm::remove_in(&mut tx, org, current.user_id).await?;
+    }
+    let mut fields: Vec<&str> = [
+        (req.slug.is_some(), "slug"),
+        (name.is_some(), "name"),
+        (req.llm_override.is_some(), "llmOverride"),
+    ]
+    .into_iter()
+    .filter_map(|(changed, field)| changed.then_some(field))
+    .collect();
     fields.extend(caps.apply(&mut tx, org).await?);
     audit::record_in_organization(
         &mut *tx,

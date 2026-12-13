@@ -119,7 +119,7 @@ const canStart = computed(() => {
           <Input id="llm-api-key" v-model="apiKey" type="password" autocomplete="off" class="max-w-md" :disabled="busy" />
           <p class="text-muted-foreground">
             {{
-              !data.settings?.apiKeySet
+              !data.settings?.apiKeyUpdatedAt
                 ? t("llmOverride.apiKeyRequired")
                 : data.settings.endpoint !== endpoint
                   ? t("llmOverride.apiKeyForNewEndpoint")

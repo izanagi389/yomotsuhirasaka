@@ -608,8 +608,11 @@ export interface WorkspaceLlmView {
   /** 選べる接続先の名前・埋め込みのモデルの名前（サーバーの設定の許可の一覧）。 */
   endpoints: string[];
   embeddingModels: string[];
+  /** 組織の管理者が、組織のワークスペースの上書きを禁止しているか。 */
+  forbiddenByOrganization: boolean;
   settings: {
-    endpoint: string;
+    /** 接続先の名前（モデル名だけの上書きなら null）。 */
+    endpoint: string | null;
     chatModel: string | null;
     chatInputPrice: number | null;
     chatOutputPrice: number | null;
@@ -617,8 +620,12 @@ export interface WorkspaceLlmView {
     /** 画像を読むモデル（代替テキストの案。なければサーバーの設定のモデル）。 */
     visionModel: string | null;
     apiKeySet: boolean;
-    apiKeyUpdatedAt: string;
+    apiKeyUpdatedAt: string | null;
   } | null;
+  /** 上書きしていない項目を引き継ぐ段（組織の設定なら名前だけ。決めていない項目は null）。 */
+  inherited:
+    | { source: "organization"; endpoint: string | null; chatModel: string | null; visionModel: string | null }
+    | { source: "instance" };
   /** 埋め込みのモデルの切り替えの状態と見積もり（LLM の設定がなければ null）。 */
   embedding: {
     state: "notStarted" | "inProgress" | "paused" | "switched" | "needsMigration";

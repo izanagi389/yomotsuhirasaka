@@ -2,9 +2,9 @@
 //!
 //! | メソッド | パス | 内容 | 誰が |
 //! |---|---|---|---|
-//! | GET | /api/admin/workspaces/{ws}/llm | 上書きを許されているか・選べる接続先の名前・今の上書き（キーは「設定済みか」だけ） | 重い権限 manageLlm を持つ人・サーバー管理者 |
+//! | GET | /api/admin/workspaces/{ws}/llm | 上書きを許されているか・選べる接続先の名前・今の上書き（キーは「設定済みか」だけ）・引き継ぐ段（組織かインスタンス） | 重い権限 manageLlm を持つ人・サーバー管理者 |
 //! | PUT | /api/admin/workspaces/{ws}/llm | 上書きを保存する（接続先は名前で選ぶ。URL は受け付けない） | 同上（再認証） |
-//! | DELETE | /api/admin/workspaces/{ws}/llm | 上書きをやめて、インスタンスの設定に戻す（キーも消す） | 同上（再認証） |
+//! | DELETE | /api/admin/workspaces/{ws}/llm | 上書きをやめて、上の段（組織かインスタンス）の設定に戻す（キーも消す） | 同上（再認証） |
 //! | POST | /api/admin/workspaces/{ws}/llm/embedding-switch | 埋め込みのモデルの切り替えを開始する（見積もりを見てから） | 同上（再認証） |
 //!
 //! - GET は、埋め込みのモデルの切り替えの状態と見積もり（`embedding`）も返す。モデルを変えたら、すべてのチャンクの埋め込みを
@@ -25,9 +25,10 @@ use super::error::ApiError;
 use super::extract::{AuthSession, JsonBody};
 use crate::access::Permission;
 use crate::audit::{self, action};
+use crate::llm_settings::{Change, Rejected};
 use crate::search::switch;
 use crate::workspace_db;
-use crate::workspace_llm::{self, Change, Rejected, View};
+use crate::workspace_llm::{self, View};
 
 /// 埋め込みのモデルの切り替えの状態と見積もり。
 #[derive(Debug, Serialize)]
@@ -98,7 +99,7 @@ pub async fn put(
     if !current.reauth_fresh {
         return Err(ApiError::reauth_required());
     }
-    match workspace_llm::save(
+    workspace_llm::save(
         &state.pool,
         &state.keys,
         &state.config,
@@ -107,38 +108,40 @@ pub async fn put(
         &change,
     )
     .await?
-    {
-        Ok(()) => {}
-        Err(Rejected::NotAllowed) => {
-            return Err(ApiError::new(
-                StatusCode::FORBIDDEN,
-                "llm_override_not_allowed",
-                "The server administrator does not allow this workspace to override the LLM settings.",
-            ));
-        }
-        Err(Rejected::UnknownEmbeddingModel) => {
-            return Err(ApiError::new(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "unknown_embedding_model",
-                "Choose one of the embedding models the server administrator allows.",
-            ));
-        }
-        Err(Rejected::UnknownEndpoint) => {
-            return Err(ApiError::new(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "unknown_llm_endpoint",
-                "Choose one of the endpoints the server administrator allows.",
-            ));
-        }
-        Err(Rejected::Invalid(problem)) => {
-            return Err(ApiError::new(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "invalid_llm_settings",
-                format!("The LLM settings are not valid: {problem}"),
-            ));
-        }
-    }
+    .map_err(rejection)?;
     Ok(Json(llm_view(&state, ws).await?))
+}
+
+/// 上書きの保存が拒否された理由を、応答にする（組織の上書きと共通）。
+pub(super) fn rejection(rejected: Rejected) -> ApiError {
+    match rejected {
+        Rejected::NotFound => ApiError::not_found(),
+        Rejected::NotAllowed => ApiError::new(
+            StatusCode::FORBIDDEN,
+            "llm_override_not_allowed",
+            "The server administrator does not allow overriding the LLM settings here.",
+        ),
+        Rejected::ForbiddenByOrganization => ApiError::new(
+            StatusCode::FORBIDDEN,
+            "llm_override_forbidden_by_organization",
+            "The organization does not allow its workspaces to override the LLM settings.",
+        ),
+        Rejected::UnknownEmbeddingModel => ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "unknown_embedding_model",
+            "Choose one of the embedding models the server administrator allows.",
+        ),
+        Rejected::UnknownEndpoint => ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "unknown_llm_endpoint",
+            "Choose one of the endpoints the server administrator allows.",
+        ),
+        Rejected::Invalid(problem) => ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_llm_settings",
+            format!("The LLM settings are not valid: {problem}"),
+        ),
+    }
 }
 
 pub async fn delete(
