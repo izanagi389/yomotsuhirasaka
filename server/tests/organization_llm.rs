@@ -12,10 +12,13 @@ use common::server::*;
 use common::with_scratch;
 use serde_json::{Value, json};
 use uuid::Uuid;
-use yomi_server::config::{AllowedEmbeddingModel, AllowedEndpoint, Config, LlmConfig};
+use yomi_server::config::{
+    AllowedEmbeddingModel, AllowedEndpoint, Config, LlmConfig, NextEmbeddingConfig,
+};
 use yomi_server::keys::KeyRing;
 use yomi_server::llm_settings::Owner;
-use yomi_server::{rekey, workspace_llm};
+use yomi_server::search::switch;
+use yomi_server::{rekey, workspace_db, workspace_llm};
 
 const ORG_SECRET: &str = "sk-ORGANIZATION-SECRET-0001";
 const WS_SECRET: &str = "sk-WORKSPACE-SECRET-0001";
@@ -25,6 +28,11 @@ fn llm() -> LlmConfig {
     let endpoint = |name: &str| AllowedEndpoint {
         name: name.into(),
         base_url: format!("https://{name}.example.test/v1"),
+    };
+    let embedding = |model: &str, dimensions| AllowedEmbeddingModel {
+        model: model.into(),
+        dimensions,
+        embedding_price_per_million_tokens: None,
     };
     LlmConfig {
         base_url: "https://llm.example.test/v1".into(),
@@ -48,11 +56,8 @@ fn llm() -> LlmConfig {
         default_workspace_assist_output_tokens_per_day: None,
         next_embedding: None,
         allowed_endpoints: vec![endpoint("primary"), endpoint("secondary")],
-        allowed_embedding_models: vec![AllowedEmbeddingModel {
-            model: "ws-embed".into(),
-            dimensions: 16,
-            embedding_price_per_million_tokens: None,
-        }],
+        callable_embeddings: Vec::new(),
+        allowed_embedding_models: vec![embedding("ws-embed", 16), embedding("org-embed", 32)],
     }
 }
 
@@ -148,12 +153,12 @@ async fn organization_settings_reach_only_its_own_workspaces() {
         assert_ok(&res);
         assert_eq!(parse(&res)["llmOverride"], true);
 
-        // 許可の一覧にない接続先、キーのない接続先、まだ扱わない埋め込みのモデルは断る
+        // 許可の一覧にない接続先、キーのない接続先、許可の一覧にない埋め込みのモデルは断る
         for (body, code) in [
             (json!({"endpoint": "gone", "apiKey": ORG_SECRET}), "unknown_llm_endpoint"),
             (json!({"endpoint": "primary"}), "invalid_llm_settings"),
             (json!({"chatModel": "m", "apiKey": ORG_SECRET}), "invalid_llm_settings"),
-            (json!({"chatModel": "m", "embeddingModel": "ws-embed"}), "invalid_llm_settings"),
+            (json!({"chatModel": "m", "embeddingModel": "other"}), "unknown_embedding_model"),
             (json!({}), "invalid_llm_settings"),
         ] {
             assert_eq!(error(&put(&server, &own_admin, &path, &body).await), (422, Some(code.into())), "{body}");
@@ -190,7 +195,7 @@ async fn organization_settings_reach_only_its_own_workspaces() {
 
         // ワークスペースからは、接続先とモデルの名前だけが見える（キーについては何も見えない）
         let v = parse(&get(&server, &format!("/api/admin/workspaces/{ws}/llm"), &root).await);
-        assert_eq!(v["inherited"], json!({"source": "organization", "endpoint": "primary", "chatModel": "org-chat", "visionModel": null}));
+        assert_eq!(v["inherited"], json!({"source": "organization", "endpoint": "primary", "chatModel": "org-chat", "visionModel": null, "embeddingModel": null}));
         assert_eq!(v["settings"], Value::Null);
         let v = parse(&get(&server, &format!("/api/admin/workspaces/{other_ws}/llm"), &root).await);
         assert_eq!(v["inherited"], json!({"source": "instance"}));
@@ -400,6 +405,204 @@ async fn saving_waits_for_a_concurrent_revocation() {
                     .unwrap();
             assert_eq!(left, 0);
         }
+    })
+    .await;
+}
+
+/// 検索に使うモデルと、その接続先とキー（呼べなければ None）。
+async fn serving(server: &Server, cfg: &Config, ws: Uuid) -> Option<(String, String, String)> {
+    let setup = workspace_llm::embedding(&server.pool, &server.state.keys, cfg, ws)
+        .await
+        .unwrap()
+        .unwrap();
+    let db = workspace_db::lookup(&server.pool, ws)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut tx = workspace_db::begin(&server.pool, &db).await.unwrap();
+    let c = switch::serving(Some(&setup.llm), &mut tx).await.unwrap()?;
+    Some((c.embedding_model, c.base_url, c.api_key))
+}
+
+/// 埋め込みがそろって、切り替わったことにする（埋め込みのジョブが最後に行うこと）。
+async fn complete_switch(server: &Server, ws: Uuid, model: &str, dimensions: u32) {
+    let db = workspace_db::lookup(&server.pool, ws)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut tx = workspace_db::begin(&server.pool, &db).await.unwrap();
+    switch::begin_with(&mut tx, &(model.into(), dimensions))
+        .await
+        .unwrap();
+    sqlx::query("UPDATE search_models SET active_model = $1, active_dimensions = $2")
+        .bind(model)
+        .bind(i32::try_from(dimensions).unwrap())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+}
+
+/// まとめての切り替えの応答の、1つのワークスペースの行（状態・今のモデル・切り替え先・開始の対象か・自分で選んでいるか）。
+fn row(view: &Value, ws: Uuid) -> (String, String, String, bool, bool) {
+    let all = view["workspaces"].as_array().unwrap();
+    let w = all
+        .iter()
+        .find(|w| w["workspaceId"] == ws.to_string())
+        .unwrap();
+    let text = |k: &str| w[k].as_str().unwrap().to_owned();
+    (
+        text("state"),
+        text("activeModel"),
+        text("desiredModel"),
+        w["willStart"].as_bool().unwrap(),
+        w["ownModel"].as_bool().unwrap(),
+    )
+}
+
+fn expected_row(
+    state: &str,
+    active: &str,
+    desired: &str,
+    start: bool,
+    own: bool,
+) -> (String, String, String, bool, bool) {
+    (state.into(), active.into(), desired.into(), start, own)
+}
+
+#[tokio::test]
+async fn organization_admins_switch_the_embedding_model_of_all_workspaces_at_once() {
+    with_scratch(|app, migration| async move {
+        let mut cfg = config(&app, &migration);
+        cfg.llm = Some(llm());
+        let server = start(cfg.clone()).await;
+        let (_, root) = user(&server, "root@example.test", true, true).await;
+        let (org, admin, ws) = organization(&server, &root, "own").await;
+        let (_, other_admin, other_ws) = organization(&server, &root, "other").await;
+        let own_model = create_ws_in(&server, &root, org, "own model").await.json_str("id").unwrap().parse().unwrap();
+        let path = format!("/api/admin/organizations/{org}/llm");
+        let start_path = format!("{path}/embedding-switch");
+        let settings = |model: Value| json!({"endpoint": "primary", "apiKey": ORG_SECRET, "embeddingModel": model});
+        assert_ok(&allow_organization(&server, &root, org, true).await);
+        allow_workspace(&server, &root, own_model).await;
+        assert_ok(&put(&server, &root, &format!("/api/admin/workspaces/{own_model}/llm"), &json!({"embeddingModel": "ws-embed"})).await);
+
+        // 選んだだけでは切り替わらない。自分でモデルを選んだワークスペースは対象外で、合計にも入らない
+        let res = put(&server, &admin, &path, &settings(json!("org-embed"))).await;
+        assert_ok(&res);
+        assert_eq!(parse(&res)["embeddingModels"], json!(["ws-embed", "org-embed"]));
+        let v = parse(&get(&server, &start_path, &admin).await);
+        assert_eq!(v["total"]["workspaces"], 1);
+        assert_eq!(v["workspaces"].as_array().unwrap().len(), 2, "{v}");
+        assert_eq!(row(&v, ws), expected_row("notStarted", "m", "org-embed", true, false));
+        assert_eq!(row(&v, own_model), expected_row("notStarted", "m", "ws-embed", false, true));
+
+        // ワークスペースの側からは、組織のモデルへの切り替えを始められない（サーバー管理者でも、組織の操作で始める）
+        let res = send(&server, "POST", &format!("/api/admin/workspaces/{ws}/llm/embedding-switch"), &root, None).await;
+        assert_eq!(error(&res), (403, Some("embedding_switch_organization_admin".into())));
+        // ほかの組織の管理者には、ない組織と同じ応答。開始には再認証が要る
+        for method in ["GET", "POST"] {
+            assert_eq!(send(&server, method, &start_path, &other_admin, None).await.status, 404, "{method}");
+        }
+        expire_reauth(&server.pool, "own@example.test").await;
+        assert_eq!(error(&send(&server, "POST", &start_path, &admin, None).await).1.as_deref(), Some("reauth_required"));
+
+        // まとめて開始する。そろうまでは前のモデルで検索し、もう始めるものはない
+        let res = send(&server, "POST", &start_path, &root, None).await;
+        assert_ok(&res);
+        assert_eq!(row(&parse(&res), ws), expected_row("inProgress", "m", "org-embed", false, false));
+        assert_eq!(row(&parse(&res), own_model).0, "notStarted");
+        assert_eq!(error(&send(&server, "POST", &start_path, &root, None).await), (409, Some("no_embedding_switch".into())));
+        assert_eq!(serving(&server, &cfg, ws).await.unwrap().0, "m");
+        for (sql, id) in [
+            ("SELECT count(*) FROM yomi.audit_log WHERE organization_id = $1 AND action = 'organization.embedding_switch_started'", org),
+            ("SELECT count(*) FROM yomi.audit_log WHERE workspace_id = $1 AND action = 'embedding_switch.started'", ws),
+        ] {
+            assert_eq!(count(&server, sql, id).await, 1, "{sql}");
+        }
+
+        // そろったら、組織の接続先とキーで呼ぶ。ワークスペースが自分の接続先だけを決めていても変わらない
+        complete_switch(&server, ws, "org-embed", 32).await;
+        let organization_connection = ("org-embed".to_owned(), "https://primary.example.test/v1".to_owned(), ORG_SECRET.to_owned());
+        assert_eq!(serving(&server, &cfg, ws).await.as_ref(), Some(&organization_connection));
+        allow_workspace(&server, &root, ws).await;
+        assert_ok(&put(&server, &root, &format!("/api/admin/workspaces/{ws}/llm"), &json!({"endpoint": "secondary", "apiKey": WS_SECRET})).await);
+        assert_eq!(serving(&server, &cfg, ws).await.as_ref(), Some(&organization_connection));
+
+        // 後から作ったワークスペースは、最初から組織のモデルを使う。ほかの組織には効かない
+        let new: Uuid = create_ws_in(&server, &root, org, "new").await.json_str("id").unwrap().parse().unwrap();
+        assert_eq!(row(&parse(&get(&server, &start_path, &root).await), new), expected_row("switched", "org-embed", "org-embed", false, false));
+        assert_eq!(serving(&server, &cfg, other_ws).await.unwrap().0, "m");
+
+        // モデルを変えても外しても、切り替えを始めてそろうまでは、前のモデルで検索を続ける
+        assert_ok(&put(&server, &root, &path, &settings(json!("ws-embed"))).await);
+        assert_eq!(row(&parse(&get(&server, &start_path, &root).await), new), expected_row("notStarted", "org-embed", "ws-embed", true, false));
+        assert_eq!(serving(&server, &cfg, new).await.as_ref(), Some(&organization_connection));
+        assert_ok(&put(&server, &root, &path, &settings(Value::Null)).await);
+        assert_eq!(serving(&server, &cfg, new).await.as_ref(), Some(&organization_connection));
+        let res = send(&server, "POST", &start_path, &root, None).await;
+        assert_ok(&res);
+        assert_eq!(row(&parse(&res), new), expected_row("inProgress", "org-embed", "m", false, false));
+
+        // 接続先を変えたら、前のモデルを新しい接続先には求めない（そのモデルがあるとは限らない）
+        assert_ok(&put(&server, &root, &path, &json!({"endpoint": "secondary", "apiKey": ORG_SECRET})).await);
+        assert_eq!(serving(&server, &cfg, new).await, None);
+    })
+    .await;
+}
+
+/// 開始の認め方と、選び方を変えたときに検索が止まらないこと（08-search-and-related.md「モデルの変更」）。
+#[tokio::test]
+async fn changing_the_choice_keeps_searching_and_needs_a_new_start() {
+    with_scratch(|app, migration| async move {
+        let mut cfg = config(&app, &migration);
+        cfg.llm = Some(llm());
+        let server = start(cfg.clone()).await;
+        let (_, root) = user(&server, "root@example.test", true, true).await;
+        let (org, _, ws) = organization(&server, &root, "own").await;
+        let path = format!("/api/admin/organizations/{org}/llm");
+        let ws_path = format!("/api/admin/workspaces/{ws}/llm");
+        let start_path = format!("{path}/embedding-switch");
+        let choose = |model: Value| json!({ "embeddingModel": model });
+        assert_ok(&allow_organization(&server, &root, org, true).await);
+        allow_workspace(&server, &root, ws).await;
+
+        // 開始した後に外して、選び直したら、もう一度開始が要る
+        assert_ok(&put(&server, &root, &path, &choose(json!("org-embed"))).await);
+        assert_ok(&send(&server, "POST", &start_path, &root, None).await);
+        assert_ok(&put(&server, &root, &path, &choose(Value::Null)).await);
+        assert_ok(&put(&server, &root, &path, &choose(json!("org-embed"))).await);
+        assert_eq!(row(&parse(&get(&server, &start_path, &root).await), ws), expected_row("notStarted", "m", "org-embed", true, false));
+
+        // 切り替えが済んだ後に、ワークスペースが自分のモデルを選んでも・外しても、組織のモデルで検索を続ける
+        complete_switch(&server, ws, "org-embed", 32).await;
+        assert_ok(&put(&server, &root, &ws_path, &choose(json!("ws-embed"))).await);
+        assert_eq!(serving(&server, &cfg, ws).await.unwrap().0, "org-embed");
+        assert_eq!(row(&parse(&get(&server, &start_path, &root).await), ws).0, "notStarted");
+        assert_ok(&put(&server, &root, &ws_path, &choose(Value::Null)).await);
+        assert_eq!(serving(&server, &cfg, ws).await.unwrap().0, "org-embed");
+
+        // モデルだけの上書きから、モデルを外せる。前のモデルで検索を続ける
+        assert_ok(&put(&server, &root, &path, &choose(Value::Null)).await);
+        assert_eq!(serving(&server, &cfg, ws).await.unwrap().0, "org-embed");
+        // サーバー管理者が前に始めたインスタンスの切り替えは、組織が外したことによる作り直しの承認にはならない
+        let user_id: Uuid = sqlx::query_scalar("SELECT id FROM yomi.users LIMIT 1").fetch_one(&server.pool).await.unwrap();
+        switch::start(&server.pool, &("m".into(), 8), user_id).await.unwrap();
+        assert_eq!(row(&parse(&get(&server, &start_path, &root).await), ws), expected_row("notStarted", "org-embed", "m", true, false));
+
+        // インスタンスの切り替え先で検索しているワークスペースも、組織がモデルを選んだだけでは止まらない
+        let mut with_next = cfg.clone();
+        with_next.llm.as_mut().unwrap().next_embedding = Some(NextEmbeddingConfig {
+            model: "next-embed".into(),
+            dimensions: 64,
+            base_url: None,
+            api_key: None,
+            embedding_price_per_million_tokens: None,
+        });
+        complete_switch(&server, ws, "next-embed", 64).await;
+        assert_ok(&put(&server, &root, &path, &json!({"endpoint": "primary", "apiKey": ORG_SECRET, "embeddingModel": "org-embed"})).await);
+        let instance = ("next-embed".to_owned(), "https://llm.example.test/v1".to_owned(), INSTANCE_KEY.to_owned());
+        assert_eq!(serving(&server, &with_next, ws).await, Some(instance));
     })
     .await;
 }

@@ -47,6 +47,7 @@ fn llm(per_month: Option<u64>, per_day: Option<u64>) -> LlmConfig {
         next_embedding: None,
         allowed_endpoints: Vec::new(),
         allowed_embedding_models: Vec::new(),
+        callable_embeddings: Vec::new(),
     }
 }
 

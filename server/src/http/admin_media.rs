@@ -664,7 +664,7 @@ pub async fn set_limits(
             .await
             .map_err(anyhow::Error::from)?;
         if !allow {
-            crate::workspace_llm::remove(&mut *tx, ws).await?;
+            crate::workspace_llm::remove(&mut tx, ws).await?;
         }
     }
     if let Some(v) = req.media_bytes {

@@ -345,6 +345,8 @@ pub async fn create_workspace(
             .map_err(anyhow::Error::from)?;
         crate::search::ensure_vector_index(&mut conn, &db, &state.config).await?;
     }
+    // 最初の埋め込みを作る前に、組織の埋め込みのモデルを使うことを記録する
+    crate::workspace_llm::begin_with_organization_model(&state.pool, &state.config, &db).await?;
     // テンプレートがデプロイ済みなら、その最新の版を適用する
     crate::schema::deploy::apply_to_new_workspace(&state.migration, id, template, current.user_id)
         .await?;

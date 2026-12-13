@@ -919,6 +919,7 @@ mod tests {
             next_embedding: Some(next.clone()),
             allowed_endpoints: Vec::new(),
             allowed_embedding_models: Vec::new(),
+            callable_embeddings: Vec::new(),
         };
         let none: &[String] = &[];
         assert!(check_llm(&base, none).is_empty());
@@ -1015,6 +1016,7 @@ mod tests {
             next_embedding: None,
             allowed_endpoints: Vec::new(),
             allowed_embedding_models: Vec::new(),
+            callable_embeddings: Vec::new(),
         };
         let none: &[String] = &[];
         assert!(check_llm(&ok, none).is_empty());

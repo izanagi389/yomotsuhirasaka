@@ -255,6 +255,11 @@ pub const MIGRATIONS: &[(i32, &str, &str)] = &[
         "organization_llm",
         include_str!("../migrations/0052_organization_llm.sql"),
     ),
+    (
+        53,
+        "former_embedding_models",
+        include_str!("../migrations/0053_former_embedding_models.sql"),
+    ),
 ];
 
 /// 共通のスキーマの名前。

@@ -7,9 +7,10 @@
 //!   ワークスペースの上書きをまとめて禁止できる。
 //! - チャット（回答の生成）と画像を読むモデル（代替テキストの案。2026-11-17）は、[`effective`] の接続先・キー・モデルで呼ぶ。
 //!   送信は外部への送信の共通の仕組みを通る（IPアドレスの固定・内部の宛先の遮断）。
-//! - 埋め込みは、ワークスペースがモデルを選んだときだけ、引き継いだ接続先・キーで作る（[`embedding`]）。モデルはサーバーの設定の
+//! - 埋め込みは、ワークスペースか組織がモデルを選んだときだけ、その段から引き継いだ接続先・キーで作る（[`embedding`]）。モデルはサーバーの設定の
 //!   許可の一覧（`[[llm.allowed_embedding_models]]`）の中から選ぶ。モデルを変えたら、すべてのチャンクの埋め込みを作り直す
-//!   ので、manageLlm を持つ人が見積もりを見てから開始する（[`start_embedding_switch`]）。そろうまでは前のモデルで検索を
+//!   ので、ワークスペースのモデルは manageLlm を持つ人が、組織のモデルは組織の管理者がまとめて（`organization_embedding`）、
+//!   見積もりを見てから開始する。そろうまでは前のモデルで検索を
 //!   続ける（`search::switch`。INV-EMB-01 と同じ考え方）。次元数が合わなければ、切り替えを止めて理由を記録する。
 //! - 許可の一覧から名前が消えた接続先やモデルの上書きは使わず、上の段の設定で動く。
 
@@ -75,13 +76,13 @@ pub async fn effective(
 /// ワークスペースの埋め込みの設定（`search::switch` に渡す）。
 #[derive(Debug, Clone)]
 pub struct EmbeddingSetup {
-    /// 埋め込みの接続先。今のモデルはインスタンスのもの、切り替え先はワークスペースが選んだモデル（なければインスタンスの
-    /// 切り替え先）。
+    /// 埋め込みの接続先。今のモデルはインスタンスのもの、切り替え先はワークスペースか組織が選んだモデル（なければ
+    /// インスタンスの切り替え先）。
     pub llm: LlmConfig,
     /// 開始の操作で記録された切り替え先（インスタンスの切り替えと、このワークスペースの切り替え。止まったものは除く）。
     pub started: Vec<ModelId>,
-    /// ワークスペースが埋め込みのモデルを上書きしているか。
-    pub overridden: bool,
+    /// 埋め込みのモデルを選んだ段（ワークスペースか組織。どちらも選んでいなければ None で、インスタンスの設定で動く）。
+    pub chosen_by: Option<Owner>,
 }
 
 /// ワークスペースの埋め込みの設定。インスタンスに LLM の設定がなければ None。
@@ -94,7 +95,6 @@ pub async fn embedding(
     let Some(base) = config.llm.as_ref() else {
         return Ok(None);
     };
-    let mut started: Vec<ModelId> = switch::started(pool).await?.into_iter().collect();
     let own: Option<(String, i32)> = sqlx::query_as(
         "SELECT model, dimensions FROM yomi.workspace_embedding_switch
          WHERE workspace_id = $1 AND failed_code IS NULL",
@@ -102,60 +102,111 @@ pub async fn embedding(
     .bind(workspace)
     .fetch_optional(pool)
     .await?;
-    started.extend(own.map(|(m, d)| (m, u32::try_from(d).unwrap_or(0))));
     let mut llm = base.clone();
-    let mut overridden = false;
     let tiers = Tiers::load(pool, base, workspace).await?;
-    if let Some(chosen) = tiers.workspace().and_then(|t| t.embedding_model.as_ref())
-        && let Some(m) = base
-            .allowed_embedding_models
-            .iter()
-            .find(|m| &m.model == chosen)
-    {
-        // ワークスペースのモデルを「切り替え先」にする（インスタンスの切り替え先より優先する）。
-        // 接続先を自分で決めていなければ、上の段の接続先とキーで作る
-        let connection = tiers.connection(base, keys)?;
-        llm.next_embedding = Some(NextEmbeddingConfig {
-            model: m.model.clone(),
-            dimensions: m.dimensions,
-            base_url: Some(connection.base_url),
-            api_key: Some(connection.api_key),
-            embedding_price_per_million_tokens: m.embedding_price_per_million_tokens,
-        });
-        overridden = true;
+    llm.callable_embeddings = tiers.callable_embeddings(base, keys)?;
+    let chosen_by = match tiers.embedding(base, keys)? {
+        // 選んだモデルがインスタンスの今のモデルと同じなら、作り直すものはない。選んだ段の接続先とキーで呼ぶ
+        Some((owner, chosen))
+            if chosen.model == llm.embedding_model
+                && chosen.dimensions == llm.embedding_dimensions =>
+        {
+            llm.next_embedding = Some(chosen);
+            llm = llm.next().unwrap_or(llm);
+            Some(owner)
+        }
+        // 選んだモデルを「切り替え先」にする（インスタンスの切り替え先より優先する）
+        Some((owner, chosen)) => {
+            llm.next_embedding = Some(chosen);
+            Some(owner)
+        }
+        None => None,
+    };
+    if chosen_by.is_some() {
+        // インスタンスの切り替え先で検索しているワークスペースは、モデルを選んだ後も、そろうまでそのまま検索を続ける
+        llm.callable_embeddings.extend(instance_next(base));
+    }
+    let mut started: Vec<ModelId> = own
+        .map(|(m, d)| (m, u32::try_from(d).unwrap_or(0)))
+        .into_iter()
+        .collect();
+    // サーバー管理者の開始は、インスタンスの切り替えだけのもの。上書きのモデルを選んだ・外したワークスペースの作り直しまでは
+    // 認めていないので、そこでは数えない
+    let instance_switch = chosen_by.is_none()
+        && (base.next_embedding.is_some() || llm.callable_embeddings.is_empty());
+    if instance_switch {
+        started.extend(switch::started(pool).await?);
     }
     Ok(Some(EmbeddingSetup {
         llm,
         started,
-        overridden,
+        chosen_by,
     }))
 }
 
-/// ワークスペースから切り替えを始めてよいか。ワークスペースが選んだモデルへの切り替えと、インスタンスの今のモデルへ戻す切り替え
-/// だけ。インスタンスの切り替え先（`[llm.next_embedding]`）への切り替えは、サーバー管理者が始める。
-pub fn workspace_may_start(setup: &EmbeddingSetup, desired: &ModelId) -> bool {
-    let chosen = setup
-        .overridden
-        .then(|| setup.llm.next())
-        .flatten()
-        .map(|n| (n.embedding_model, n.embedding_dimensions));
-    let instance_current = (
-        setup.llm.embedding_model.clone(),
-        setup.llm.embedding_dimensions,
-    );
-    chosen.as_ref() == Some(desired) || *desired == instance_current
+/// インスタンスの切り替え先。接続先とキーを省略していれば、インスタンスのものを入れておく（上書きの接続先と混ぜない）。
+fn instance_next(base: &LlmConfig) -> Option<NextEmbeddingConfig> {
+    base.next().map(|n| NextEmbeddingConfig {
+        model: n.embedding_model,
+        dimensions: n.embedding_dimensions,
+        base_url: Some(n.base_url),
+        api_key: Some(n.api_key),
+        embedding_price_per_million_tokens: n.embedding_price_per_million_tokens,
+    })
 }
 
-/// ワークスペースの埋め込みのモデルの切り替えを開始する（前の記録は書き直す）。
+/// 新しいワークスペースを、最初から組織の埋め込みのモデルで始める（作り直すものがないので、開始の操作は要らない）。
+pub async fn begin_with_organization_model(
+    pool: &PgPool,
+    config: &Config,
+    db: &crate::workspace_db::WorkspaceDb,
+) -> Result<()> {
+    let Some(base) = config.llm.as_ref() else {
+        return Ok(());
+    };
+    let tiers = Tiers::load(pool, base, db.workspace_id).await?;
+    let Some((Owner::Organization(_), model)) = tiers.embedding_owner(base) else {
+        return Ok(());
+    };
+    let mut tx = crate::workspace_db::begin(pool, db).await?;
+    switch::begin_with(&mut tx, &(model.model, model.dimensions)).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// 切り替えを始められる人。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Starter {
+    /// ワークスペースの manageLlm を持つ人（ワークスペースが選んだモデルへ）。
+    Workspace,
+    /// 組織の管理者（組織が選んだモデルへ。組織のワークスペースをまとめて）。
+    Organization,
+    /// インスタンスの今のモデルへ戻す切り替えは、どちらからでも始められる。
+    Either,
+    /// サーバー管理者（インスタンスの切り替え先 `[llm.next_embedding]` へ）。
+    ServerAdmin,
+}
+
+/// 今の設定の切り替え先へ、誰が切り替えを始められるか。
+pub fn starter(setup: &EmbeddingSetup) -> Starter {
+    match setup.chosen_by {
+        Some(Owner::Workspace(_)) => Starter::Workspace,
+        Some(Owner::Organization(_)) => Starter::Organization,
+        None if setup.llm.next_embedding.is_none() => Starter::Either,
+        None => Starter::ServerAdmin,
+    }
+}
+
+/// ワークスペースの埋め込みのモデルの切り替えを開始する（前の記録は書き直す）。ワークスペースがなければ false。
 pub async fn start_embedding_switch(
     executor: impl sqlx::PgExecutor<'_>,
     workspace: Uuid,
     model: &ModelId,
     user: Uuid,
-) -> Result<()> {
-    sqlx::query(
+) -> Result<bool> {
+    let done = sqlx::query(
         "INSERT INTO yomi.workspace_embedding_switch (workspace_id, model, dimensions, started_by)
-         VALUES ($1, $2, $3, $4)
+         SELECT id, $2, $3, $4 FROM yomi.workspaces WHERE id = $1
          ON CONFLICT (workspace_id) DO UPDATE SET model = $2, dimensions = $3, started_by = $4,
            started_at = now(), failed_code = NULL",
     )
@@ -164,6 +215,20 @@ pub async fn start_embedding_switch(
     .bind(i32::try_from(model.1).unwrap_or(i32::MAX))
     .bind(user)
     .execute(executor)
+    .await?;
+    Ok(done.rows_affected() > 0)
+}
+
+/// 切り替えが済んだら、開始の記録を消す（後で同じモデルを選び直したときに、見積もりと開始なしで作り直さないため）。
+pub async fn embedding_switch_done(pool: &PgPool, workspace: Uuid, model: &ModelId) -> Result<()> {
+    sqlx::query(
+        "DELETE FROM yomi.workspace_embedding_switch
+         WHERE workspace_id = $1 AND model = $2 AND dimensions = $3",
+    )
+    .bind(workspace)
+    .bind(&model.0)
+    .bind(i32::try_from(model.1).unwrap_or(i32::MAX))
+    .execute(pool)
     .await?;
     Ok(())
 }
@@ -254,25 +319,27 @@ pub enum Inherited {
         endpoint: Option<String>,
         chat_model: Option<String>,
         vision_model: Option<String>,
+        embedding_model: Option<String>,
     },
     Instance,
 }
 
 pub async fn view(pool: &PgPool, config: &Config, workspace: Uuid) -> Result<View> {
-    let embedding_models = config
-        .llm
-        .iter()
-        .flat_map(|l| l.allowed_embedding_models.iter().map(|m| m.model.clone()))
-        .collect();
     let tiers = match config.llm.as_ref() {
         Some(base) => Some(Tiers::load(pool, base, workspace).await?),
         None => None,
     };
+    let embedding_models = llm_settings::embedding_model_names(config);
     let inherited = match tiers.as_ref().and_then(Tiers::organization) {
         Some(t) => Inherited::Organization {
             endpoint: t.endpoint().map(str::to_owned),
             chat_model: t.chat_model.clone(),
             vision_model: t.vision_model.clone(),
+            // 許可の一覧から消えたモデルは使わないので、見せない
+            embedding_model: t
+                .embedding_model
+                .clone()
+                .filter(|m| embedding_models.contains(m)),
         },
         None => Inherited::Instance,
     };
@@ -374,8 +441,8 @@ pub async fn save(
 }
 
 /// 上書きをやめる（上の段の設定に戻す。キーも消す）。消したものがなければ false。
-pub async fn remove<'e>(executor: impl sqlx::PgExecutor<'e>, workspace: Uuid) -> Result<bool> {
-    llm_settings::remove(executor, Owner::Workspace(workspace)).await
+pub async fn remove(conn: &mut sqlx::PgConnection, workspace: Uuid) -> Result<bool> {
+    llm_settings::remove(conn, Owner::Workspace(workspace)).await
 }
 
 #[cfg(test)]
@@ -383,7 +450,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn workspaces_start_only_their_own_or_back_to_the_instance_model() {
+    fn who_starts_the_switch_depends_on_who_chose_the_model() {
         let base = LlmConfig {
             base_url: "https://llm.example.test/v1".into(),
             api_key: "k".into(),
@@ -413,23 +480,23 @@ mod tests {
             }),
             allowed_endpoints: Vec::new(),
             allowed_embedding_models: Vec::new(),
+            callable_embeddings: Vec::new(),
         };
-        let id = |m: &str, d: u32| (m.to_owned(), d);
-        // 上書きしていない: インスタンスの切り替え先へは始められない。今のモデルへ戻すのはよい
-        let instance = EmbeddingSetup {
-            llm: base.clone(),
+        let setup = |llm: &LlmConfig, chosen_by| EmbeddingSetup {
+            llm: llm.clone(),
             started: Vec::new(),
-            overridden: false,
+            chosen_by,
         };
-        assert!(!workspace_may_start(&instance, &id("next", 16)));
-        assert!(workspace_may_start(&instance, &id("current", 8)));
-        // 上書きしている: 選んだモデル（切り替え先として渡したもの）へは始められる
-        let own = EmbeddingSetup {
-            llm: base,
-            started: Vec::new(),
-            overridden: true,
-        };
-        assert!(workspace_may_start(&own, &id("next", 16)));
-        assert!(!workspace_may_start(&own, &id("other", 4)));
+        let id = Uuid::nil();
+        assert_eq!(starter(&setup(&base, None)), Starter::ServerAdmin);
+        assert_eq!(starter(&setup(&base.current(), None)), Starter::Either);
+        assert_eq!(
+            starter(&setup(&base, Some(Owner::Workspace(id)))),
+            Starter::Workspace
+        );
+        assert_eq!(
+            starter(&setup(&base, Some(Owner::Organization(id)))),
+            Starter::Organization
+        );
     }
 }

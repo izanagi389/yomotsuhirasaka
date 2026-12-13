@@ -176,6 +176,7 @@
 | `no_next_embedding` | 409 | 切り替え先のモデル（`[llm.next_embedding]`）が設定されていません |
 | `no_embedding_switch` | 409 | 切り替え先のモデルがありません |
 | `embedding_switch_server_admin` | 403 | サーバーの切り替え先への切り替えを始められるのはサーバー管理者だけです |
+| `embedding_switch_organization_admin` | 403 | 組織が選んだ埋め込みのモデルへの切り替えは、組織の管理者がまとめて始めます |
 | `invalid_answer_settings` | 422 | 回答の設定が正しくありません |
 | `invalid_question_log_settings` | 422 | 質問ログの設定が正しくありません |
 

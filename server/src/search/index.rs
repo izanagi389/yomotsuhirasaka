@@ -224,6 +224,7 @@ pub async fn run(
         tx.commit().await?;
         let plan = switch::plan(llm_config, &rec, &setup.started);
         prepare_models(pool, &db, llm_config, &rec, &plan).await?;
+        let mut former_failed = None;
         for target in &plan.embed {
             let llm = Llm::new(egress.clone(), target.clone());
             let dims = i32::try_from(target.embedding_dimensions).unwrap_or(i32::MAX);
@@ -244,6 +245,13 @@ pub async fn run(
                             code,
                         )
                         .await? => {}
+                // 使っているモデルや前のモデルが呼べなくても、切り替え先を作るのは止めない
+                Step::Failed(code)
+                    if plan.desired
+                        != (target.embedding_model.clone(), target.embedding_dimensions) =>
+                {
+                    former_failed = Some(code);
+                }
                 Step::Failed(code) => return Ok(Outcome::Retry(code)),
             }
         }
@@ -255,6 +263,13 @@ pub async fn run(
         let mut tx = workspace_db::begin(pool, &db).await?;
         let serving = switch::serving(Some(llm_config), &mut tx).await?;
         tx.commit().await?;
+        // 切り替わっていれば、前のモデルの埋め込みはもう要らない。まだなら、後でもう一度試す
+        let switched = serving
+            .as_ref()
+            .is_some_and(|s| plan.desired == (s.embedding_model.clone(), s.embedding_dimensions));
+        if switched {
+            crate::workspace_llm::embedding_switch_done(pool, ws, &plan.desired).await?;
+        }
         if let (Some(s), Some(vs)) = (serving, super::vector_schema(pool).await?) {
             super::related::refresh(
                 pool,
@@ -265,6 +280,9 @@ pub async fn run(
                 s.embedding_dimensions,
             )
             .await?;
+        }
+        if let Some(code) = former_failed.filter(|_| !switched) {
+            return Ok(Outcome::Retry(code));
         }
     }
     if waiting_for_render {
@@ -426,14 +444,7 @@ async fn prepare_models(
         .map(|(m, d)| (m, i32::try_from(d).unwrap_or(i32::MAX)))
         .unzip();
     let mut tx = workspace_db::begin(pool, db).await?;
-    sqlx::query(
-        "INSERT INTO search_models (id, active_model, active_dimensions) VALUES (true, $1, $2)
-         ON CONFLICT (id) DO NOTHING",
-    )
-    .bind(&plan.active.0)
-    .bind(i32::try_from(plan.active.1).unwrap_or(i32::MAX))
-    .execute(&mut *tx)
-    .await?;
+    switch::begin_with(&mut tx, &plan.active).await?;
     sqlx::query(
         "DELETE FROM search_embeddings x
          WHERE (x.model, x.dimensions) NOT IN (SELECT * FROM unnest($1::text[], $2::integer[]))",

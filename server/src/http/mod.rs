@@ -475,6 +475,11 @@ pub fn router(state: AppState) -> Router {
             put(admin_organization_llm::put_workspace_overrides),
         )
         .route(
+            "/organizations/{org}/llm/embedding-switch",
+            get(admin_organization_llm::get_embedding_switch)
+                .post(admin_organization_llm::start_embedding_switch),
+        )
+        .route(
             "/organizations/{org}/workspaces",
             get(admin_organizations::list_workspaces),
         )

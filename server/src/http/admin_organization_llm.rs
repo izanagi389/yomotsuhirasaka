@@ -6,6 +6,8 @@
 //! | PUT | /api/admin/organizations/{org}/llm | 上書きを保存する（接続先は名前で選ぶ。URL は受け付けない） | 同上（再認証） |
 //! | DELETE | /api/admin/organizations/{org}/llm | 上書きをやめて、インスタンスの設定に戻す（キーも消す） | 同上（再認証） |
 //! | PUT | /api/admin/organizations/{org}/llm/workspace-overrides | 組織のワークスペースの上書きを禁止する・禁止をやめる（禁止したら、保存してある上書きをキーごと消す） | 同上（再認証） |
+//! | GET | /api/admin/organizations/{org}/llm/embedding-switch | 埋め込みのモデルの切り替えの、ワークスペースごとの状態と見積もり、合計 | 同上 |
+//! | POST | /api/admin/organizations/{org}/llm/embedding-switch | 切り替えをまとめて開始する（見積もりを見てから。自分でモデルを選んだワークスペースは対象外） | 同上（再認証） |
 //!
 //! - 上書きを許すかどうかは、サーバー管理者が `PATCH /api/admin/organizations/{org}` の `llmOverride` で決める。
 //! - その組織の管理者でなければ、存在しない組織と同じ404にする。
@@ -19,12 +21,14 @@ use uuid::Uuid;
 
 use super::AppState;
 use super::admin_organizations::{parse_id, require_reauth};
-use super::admin_workspace_llm::rejection;
+use super::admin_workspace_llm::{nothing_to_switch, rejection};
 use super::error::ApiError;
 use super::extract::{AuthSession, JsonBody};
 use crate::access;
+use crate::auth::session::Current;
 use crate::llm_settings::Change;
 use crate::organization_llm::{self, View};
+use crate::{organization_embedding, organizations};
 
 async fn organization_view(state: &AppState, org: Uuid) -> Result<Json<View>, ApiError> {
     organization_llm::view(&state.pool, &state.config, org)
@@ -103,4 +107,54 @@ pub async fn put_workspace_overrides(
         return Err(ApiError::not_found());
     }
     organization_view(&state, org).await
+}
+
+async fn embedding_view(
+    state: &AppState,
+    org: Uuid,
+) -> Result<organization_embedding::View, ApiError> {
+    Ok(organization_embedding::view(&state.pool, &state.keys, &state.config, org).await?)
+}
+
+/// 組織の管理者であり、組織が削除を始めていないことを確かめる。
+async fn active_organization(
+    state: &AppState,
+    current: &Current,
+    org: &str,
+) -> Result<Uuid, ApiError> {
+    let org = parse_id(org)?;
+    access::organization_admin(&state.pool, current, org).await??;
+    if !organizations::is_active(&state.pool, org).await? {
+        return Err(ApiError::not_found());
+    }
+    Ok(org)
+}
+
+pub async fn get_embedding_switch(
+    State(state): State<AppState>,
+    AuthSession(current): AuthSession,
+    Path(org): Path<String>,
+) -> Result<Json<organization_embedding::View>, ApiError> {
+    let org = active_organization(&state, &current, &org).await?;
+    Ok(Json(embedding_view(&state, org).await?))
+}
+
+pub async fn start_embedding_switch(
+    State(state): State<AppState>,
+    AuthSession(current): AuthSession,
+    Path(org): Path<String>,
+) -> Result<Json<organization_embedding::View>, ApiError> {
+    let org = active_organization(&state, &current, &org).await?;
+    require_reauth(&current)?;
+    let user = current.user_id;
+    let started =
+        organization_embedding::start(&state.pool, &state.keys, &state.config, org, user).await?;
+    if started.is_empty() {
+        return Err(nothing_to_switch());
+    }
+    // 新しいモデルの埋め込みを、すぐに作り始める
+    for ws in started {
+        super::admin_publishing::schedule_search(&state, ws).await;
+    }
+    Ok(Json(embedding_view(&state, org).await?))
 }
