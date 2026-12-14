@@ -373,6 +373,7 @@ fn init_llm(
         next_embedding: None,
         allowed_endpoints: Vec::new(),
         allowed_embedding_models: Vec::new(),
+        callable_embeddings: Vec::new(),
     }))
 }
 

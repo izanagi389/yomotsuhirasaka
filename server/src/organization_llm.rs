@@ -5,6 +5,7 @@
 //!   許可を取り消したら、組織の設定をキーごと消す（`admin_organizations::update_organization`）。
 //! - 組織の管理者は、組織のワークスペースの上書きをまとめて禁止できる（`organizations.workspace_llm_forbidden`）。
 //!   禁止したら、保存してあるワークスペースの上書きをキーごと消す。
+//! - 埋め込みのモデルは、選んだだけでは切り替わらない（`organization_embedding`）。
 //! - 組織の設定が効くのは、その組織のワークスペースだけ（`llm_tiers`）。
 
 use anyhow::Result;
@@ -27,6 +28,8 @@ pub struct View {
     pub workspace_overrides_forbidden: bool,
     /// 選べる接続先の名前（サーバーの設定の許可の一覧）。
     pub endpoints: Vec<String>,
+    /// 選べる埋め込みのモデルの名前（サーバーの設定の許可の一覧）。
+    pub embedding_models: Vec<String>,
     /// 今の上書き（なければ null。インスタンスの設定で動く）。
     pub settings: Option<Settings>,
 }
@@ -47,6 +50,7 @@ pub async fn view(pool: &PgPool, config: &Config, organization: Uuid) -> Result<
         allowed,
         workspace_overrides_forbidden,
         endpoints: llm_settings::endpoint_names(config),
+        embedding_models: llm_settings::embedding_model_names(config),
         settings: llm_settings::read(pool, Owner::Organization(organization)).await?,
     }))
 }
@@ -73,13 +77,6 @@ pub async fn save(
         Some(true) => {}
         Some(false) => return Ok(Err(Rejected::NotAllowed)),
         None => return Ok(Err(Rejected::NotFound)),
-    }
-    // 組織の埋め込みのモデルは、対象のワークスペース全体の見積もりと、まとめて始める操作と一緒に扱う。
-    // それまでは、選んでも使われない設定を保存しない
-    if matches!(change.embedding_model, Some(Some(_))) {
-        return Ok(Err(Rejected::Invalid(
-            "`embeddingModel` cannot be set for an organization".to_owned(),
-        )));
     }
     let owner = Owner::Organization(organization);
     let fields = match llm_settings::store(&mut tx, keys, config, owner, user, change).await? {
@@ -185,6 +182,7 @@ async fn remove_workspace_overrides(
     .await?;
     // 上書きしていたワークスペースの数だけなので、1件ずつ記録する（それぞれの監査ログに載せるため）
     for workspace in removed {
+        llm_settings::forget_embedding_starts(&mut *conn, Owner::Workspace(workspace)).await?;
         audit::record(
             &mut *conn,
             Some(workspace),

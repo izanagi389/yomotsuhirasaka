@@ -10,7 +10,7 @@ use anyhow::{Result, anyhow};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::config::LlmConfig;
+use crate::config::{AllowedEmbeddingModel, LlmConfig, NextEmbeddingConfig};
 use crate::keys::KeyRing;
 use crate::llm_settings::Owner;
 
@@ -25,6 +25,8 @@ pub struct Tier {
     /// 回答の単価（100万トークンあたり、入力・出力）。
     prices: (Option<f64>, Option<f64>),
     pub embedding_model: Option<String>,
+    /// 今の接続先のままで、前に選んでいた埋め込みのモデル。
+    former_embedding_models: Vec<String>,
 }
 
 impl Tier {
@@ -59,6 +61,7 @@ type Row = (
     Option<f64>,
     Option<f64>,
     Option<String>,
+    Vec<String>,
 );
 
 impl Tiers {
@@ -66,7 +69,8 @@ impl Tiers {
     pub async fn load(pool: &PgPool, base: &LlmConfig, workspace: Uuid) -> Result<Self> {
         let rows: Vec<Row> = sqlx::query_as(
             "SELECT l.workspace_id, false AS is_organization, l.endpoint, l.api_key, l.chat_model, l.vision_model,
-                    l.chat_input_price, l.chat_output_price, l.embedding_model
+                    l.chat_input_price, l.chat_output_price, l.embedding_model,
+                    l.former_embedding_models
              FROM yomi.workspace_llm l
              JOIN yomi.workspace_limits m ON m.workspace_id = l.workspace_id
              JOIN yomi.workspaces w ON w.id = l.workspace_id
@@ -74,7 +78,8 @@ impl Tiers {
              WHERE l.workspace_id = $1 AND m.llm_override AND NOT o.workspace_llm_forbidden
              UNION ALL
              SELECT l.organization_id, true, l.endpoint, l.api_key, l.chat_model, l.vision_model,
-                    l.chat_input_price, l.chat_output_price, l.embedding_model
+                    l.chat_input_price, l.chat_output_price, l.embedding_model,
+                    l.former_embedding_models
              FROM yomi.organization_llm l
              JOIN yomi.organizations o ON o.id = l.organization_id
              JOIN yomi.workspaces w ON w.organization_id = o.id
@@ -95,6 +100,7 @@ impl Tiers {
                 input,
                 output,
                 embedding_model,
+                former_embedding_models,
             )| Tier {
                 owner: if organization {
                     Owner::Organization(id)
@@ -106,6 +112,7 @@ impl Tiers {
                 vision_model,
                 prices: (input, output),
                 embedding_model,
+                former_embedding_models,
             },
         );
         Ok(Self::usable(tiers.collect(), base))
@@ -166,8 +173,11 @@ impl Tiers {
 
     /// 呼び出しに使う接続先とキー。接続先を決めた、いちばん下の段の組（なければインスタンスの設定）。
     pub fn connection(&self, base: &LlmConfig, keys: &KeyRing) -> Result<Connection> {
-        let chosen = self
-            .active
+        Self::connection_of(&self.active, base, keys)
+    }
+
+    fn connection_of(tiers: &[Tier], base: &LlmConfig, keys: &KeyRing) -> Result<Connection> {
+        let chosen = tiers
             .iter()
             .find_map(|t| t.connection.as_ref().map(|c| (t.owner, c)));
         let Some((owner, (name, sealed))) = chosen else {
@@ -191,6 +201,75 @@ impl Tiers {
                 .map_err(|_| anyhow!("the API key of an LLM override is not text"))?,
             endpoint: name.clone(),
         })
+    }
+
+    /// 埋め込みのモデルを決めた段（許可の一覧にあるモデルを選んだ、いちばん下の段。なければ None）。
+    pub fn embedding_owner(&self, base: &LlmConfig) -> Option<(Owner, AllowedEmbeddingModel)> {
+        self.embedding_tier(base)
+            .map(|(i, model)| (self.active[i].owner, model.clone()))
+    }
+
+    fn embedding_tier<'a>(
+        &self,
+        base: &'a LlmConfig,
+    ) -> Option<(usize, &'a AllowedEmbeddingModel)> {
+        self.active
+            .iter()
+            .enumerate()
+            .find_map(|(i, t)| Some((i, allowed_embedding(base, t.embedding_model.as_deref()?)?)))
+    }
+
+    /// 決めた段のモデルの接続先。モデルを決めた段から上で探す: 組織が選んだモデルは、ワークスペースが自分の接続先を
+    /// 決めていても、組織の接続先とキーで呼ぶ（ワークスペースの接続先に、そのモデルがあるとは限らない）。
+    pub fn embedding(
+        &self,
+        base: &LlmConfig,
+        keys: &KeyRing,
+    ) -> Result<Option<(Owner, NextEmbeddingConfig)>> {
+        let Some((i, model)) = self.embedding_tier(base) else {
+            return Ok(None);
+        };
+        let connection = Self::connection_of(&self.active[i..], base, keys)?;
+        Ok(Some((
+            self.active[i].owner,
+            embedding_config(model, connection),
+        )))
+    }
+
+    /// どれかの段が今か前に選んでいて、その段の接続先で呼べるモデル。下の段がモデルを選んでも・外しても、
+    /// 切り替えがそろうまで、上の段のモデルや前のモデルで検索を続けるため。
+    pub fn callable_embeddings(
+        &self,
+        base: &LlmConfig,
+        keys: &KeyRing,
+    ) -> Result<Vec<NextEmbeddingConfig>> {
+        let mut out = Vec::new();
+        for (i, tier) in self.active.iter().enumerate() {
+            let names = tier.embedding_model.iter();
+            for name in names.chain(&tier.former_embedding_models) {
+                if let Some(model) = allowed_embedding(base, name) {
+                    let connection = Self::connection_of(&self.active[i..], base, keys)?;
+                    out.push(embedding_config(model, connection));
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
+fn allowed_embedding<'a>(base: &'a LlmConfig, name: &str) -> Option<&'a AllowedEmbeddingModel> {
+    base.allowed_embedding_models
+        .iter()
+        .find(|m| m.model == name)
+}
+
+fn embedding_config(model: &AllowedEmbeddingModel, connection: Connection) -> NextEmbeddingConfig {
+    NextEmbeddingConfig {
+        model: model.model.clone(),
+        dimensions: model.dimensions,
+        base_url: Some(connection.base_url),
+        api_key: Some(connection.api_key),
+        embedding_price_per_million_tokens: model.embedding_price_per_million_tokens,
     }
 }
 
@@ -232,6 +311,7 @@ mod tests {
             vision_model: None,
             prices: (None, None),
             embedding_model: None,
+            former_embedding_models: Vec::new(),
         }
     }
 

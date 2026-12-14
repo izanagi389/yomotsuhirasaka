@@ -36,6 +36,7 @@ fn llm() -> LlmConfig {
         next_embedding: None,
         allowed_endpoints: Vec::new(),
         allowed_embedding_models: Vec::new(),
+        callable_embeddings: Vec::new(),
     }
 }
 

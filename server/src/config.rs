@@ -634,6 +634,11 @@ pub struct LlmConfig {
     /// 起動のときに、モデルごとの検索の索引を作っておく（強い権限の接続を、ふだんの処理から使わないため）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed_embedding_models: Vec<AllowedEmbeddingModel>,
+    /// 今のモデルと切り替え先のほかに、今も呼べる埋め込みのモデル（上書きのどの段かが今か前に選んでいたものなど）。
+    /// 上書きを変えた後も、切り替えがそろうまで前のモデルで検索を続けるため。
+    /// 設定ファイルには書けない。ワークスペースの設定を組み立てるときにだけ入れる（`workspace_llm::embedding`）。
+    #[serde(skip)]
+    pub callable_embeddings: Vec<NextEmbeddingConfig>,
 }
 
 /// ワークスペースが選べる埋め込みのモデル（`[[llm.allowed_embedding_models]]`）。
@@ -702,7 +707,10 @@ impl LlmConfig {
     /// 切り替え先のモデルの接続先（なければ None）。接続先・キーを省略していれば、今のものを使う。
     /// 接続先だけを書いてキーがない設定は、起動のときの検査で止める（ここでは使わない）。
     pub fn next(&self) -> Option<LlmConfig> {
-        let n = self.next_embedding.as_ref()?;
+        self.with_embedding(self.next_embedding.as_ref()?)
+    }
+
+    fn with_embedding(&self, n: &NextEmbeddingConfig) -> Option<LlmConfig> {
         if n.base_url.is_some() && n.api_key.is_none() {
             return None;
         }
@@ -717,11 +725,17 @@ impl LlmConfig {
         })
     }
 
-    /// そのモデルと次元数の接続先（設定の今のモデルか切り替え先のモデル。どちらでもなければ None）。
+    /// そのモデルと次元数の接続先（設定の今のモデル、切り替え先のモデル、ほかに呼べるモデルの順。
+    /// どれでもなければ None）。
     pub fn for_model(&self, model: &str, dimensions: u32) -> Option<LlmConfig> {
         [Some(self.current()), self.next()]
             .into_iter()
             .flatten()
+            .chain(
+                self.callable_embeddings
+                    .iter()
+                    .filter_map(|n| self.with_embedding(n)),
+            )
             .find(|c| c.embedding_model == model && c.embedding_dimensions == dimensions)
     }
 }

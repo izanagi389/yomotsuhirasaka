@@ -63,6 +63,20 @@ pub async fn recorded(conn: &mut PgConnection) -> Result<Recorded> {
     })
 }
 
+/// まだ埋め込みのないワークスペースの、最初に使うモデルを記録する（記録があれば変えない）。
+/// `conn` はワークスペースのロールとスキーマに切り替えたトランザクション。
+pub async fn begin_with(conn: &mut PgConnection, model: &ModelId) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO search_models (id, active_model, active_dimensions) VALUES (true, $1, $2)
+         ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(&model.0)
+    .bind(i32::try_from(model.1).unwrap_or(i32::MAX))
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 /// サーバー管理者が開始した切り替え先のモデル（なければ None）。
 pub async fn started(pool: &PgPool) -> Result<Option<ModelId>> {
     let row: Option<(String, i32)> =
@@ -342,6 +356,7 @@ mod tests {
             }),
             allowed_endpoints: Vec::new(),
             allowed_embedding_models: Vec::new(),
+            callable_embeddings: Vec::new(),
         }
     }
 

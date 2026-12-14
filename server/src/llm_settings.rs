@@ -64,6 +64,13 @@ pub fn endpoint_names(config: &Config) -> Vec<String> {
         .collect()
 }
 
+/// 選べる埋め込みのモデルの名前（サーバーの設定の許可の一覧）。
+pub fn embedding_model_names(config: &Config) -> Vec<String> {
+    let llm = config.llm.iter();
+    llm.flat_map(|l| l.allowed_embedding_models.iter().map(|m| m.model.clone()))
+        .collect()
+}
+
 /// 管理APIで返す上書き（キーそのものは返さない）。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -242,8 +249,8 @@ pub enum Rejected {
     Invalid(String),
 }
 
-/// 保存してある接続先の名前・埋め込みのモデル・次元数。
-type Current = (Option<String>, Option<String>, Option<i32>);
+/// 保存してある接続先の名前・埋め込みのモデル・次元数・前に選んでいた埋め込みのモデル。
+type Current = (Option<String>, Option<String>, Option<i32>, Vec<String>);
 
 /// 上書きを保存する（なければ作る）。変えた項目の名前（監査ログに残す）を返す。許しているかの確認と、同時の変更を防ぐ行のロックは、呼び出し側が先に済ませる。
 pub async fn store(
@@ -260,12 +267,13 @@ pub async fn store(
     }
     let (table, id) = owner.table()?;
     let current: Option<Current> = sqlx::query_as(crate::sql!(
-        "SELECT endpoint, embedding_model, embedding_dimensions FROM yomi.{table} WHERE {id} = $1 FOR UPDATE"
+        "SELECT endpoint, embedding_model, embedding_dimensions, former_embedding_models FROM yomi.{table} WHERE {id} = $1 FOR UPDATE"
     ))
     .bind(owner.id())
     .fetch_optional(&mut *conn)
     .await?;
-    let (current_endpoint, current_embedding, current_dimensions) = current.unwrap_or_default();
+    let (current_endpoint, current_embedding, current_dimensions, current_former) =
+        current.unwrap_or_default();
 
     // 保存済みのキーを、入れ直しなしで別の接続先へ送らない
     let keep_key = change.endpoint.is_some() && change.api_key.is_none();
@@ -280,7 +288,7 @@ pub async fn store(
         )));
     }
     let embedding = match &change.embedding_model {
-        None => current_embedding.zip(current_dimensions),
+        None => current_embedding.clone().zip(current_dimensions),
         Some(None) => None,
         Some(Some(name)) => {
             let mut known = llm.iter().flat_map(|l| l.allowed_embedding_models.iter());
@@ -290,10 +298,23 @@ pub async fn store(
             Some((m.model.clone(), i32::try_from(m.dimensions)?))
         }
     };
+    let (embedding_model, embedding_dimensions) = embedding.unzip();
+    let embedding_changed = current_embedding != embedding_model;
+    let former = if current_endpoint == change.endpoint {
+        former_models(
+            current_former,
+            current_embedding,
+            embedding_model.as_deref(),
+        )
+    } else {
+        Vec::new()
+    };
+    // モデルを外した後も、前のモデルで検索を続ける間は、何も選んでいない上書きを残せる
     if change.endpoint.is_none()
         && change.chat_model.is_none()
         && change.vision_model.is_none()
-        && embedding.is_none()
+        && embedding_model.is_none()
+        && former.is_empty()
     {
         return Ok(Err(Rejected::Invalid(
             "choose an `endpoint` or at least one model".to_owned(),
@@ -303,7 +324,6 @@ pub async fn store(
         Some(k) => Some(keys.encrypt(k.as_bytes(), &owner.key_aad())?),
         None => None,
     };
-    let (embedding_model, embedding_dimensions) = embedding.unzip();
     sqlx::query(crate::sql!(
         "INSERT INTO yomi.{table} ({id}, api_key_updated_at) VALUES ($1, NULL) ON CONFLICT DO NOTHING"
     ))
@@ -319,7 +339,8 @@ pub async fn store(
                                      WHEN $3 IS NULL THEN api_key_updated_at
                                      ELSE now() END,
            chat_model = $4, chat_input_price = $5, chat_output_price = $6, vision_model = $7,
-           embedding_model = $8, embedding_dimensions = $9, updated_by = $10, updated_at = now()
+           embedding_model = $8, embedding_dimensions = $9, former_embedding_models = $11,
+           updated_by = $10, updated_at = now()
          WHERE {id} = $1"
     ))
     .bind(owner.id())
@@ -332,8 +353,12 @@ pub async fn store(
     .bind(embedding_model)
     .bind(embedding_dimensions)
     .bind(user)
+    .bind(&former)
     .execute(&mut *conn)
     .await?;
+    if embedding_changed {
+        forget_embedding_starts(conn, owner).await?;
+    }
     let mut fields = change.fields();
     if change.endpoint.is_none() && current_endpoint.is_some() {
         // 接続先を外して、保存してあったキーも消した
@@ -342,14 +367,49 @@ pub async fn store(
     Ok(Ok(fields))
 }
 
+/// 同じ接続先のままモデルを変えたときに、前のモデルとして残す名前（切り替えがそろうまで、前のモデルで検索を続ける）。
+fn former_models(
+    mut former: Vec<String>,
+    previous: Option<String>,
+    chosen: Option<&str>,
+) -> Vec<String> {
+    former.extend(previous);
+    former.sort();
+    former.dedup();
+    former.retain(|m| Some(m.as_str()) != chosen);
+    former
+}
+
 /// 上書きをやめる（上の段の設定に戻す。キーも消す）。消したものがなければ false。
-pub async fn remove(executor: impl sqlx::PgExecutor<'_>, owner: Owner) -> Result<bool> {
+pub async fn remove(conn: &mut PgConnection, owner: Owner) -> Result<bool> {
     let (table, id) = owner.table()?;
     let done = sqlx::query(crate::sql!("DELETE FROM yomi.{table} WHERE {id} = $1"))
         .bind(owner.id())
-        .execute(executor)
+        .execute(&mut *conn)
         .await?;
-    Ok(done.rows_affected() > 0)
+    let removed = done.rows_affected() > 0;
+    if removed {
+        forget_embedding_starts(conn, owner).await?;
+    }
+    Ok(removed)
+}
+
+/// 埋め込みのモデルの選び方が変わったので、切り替えの開始の記録を消す。残すと、後で同じモデルを選び直したときに、
+/// 見積もりと開始なしで作り直しが始まる。組織では、自分でモデルを選んでいるワークスペースの記録は残す。
+pub async fn forget_embedding_starts(conn: &mut PgConnection, owner: Owner) -> Result<()> {
+    let sql = match owner {
+        Owner::Workspace(_) => {
+            "DELETE FROM yomi.workspace_embedding_switch WHERE workspace_id = $1"
+        }
+        Owner::Organization(_) => {
+            "DELETE FROM yomi.workspace_embedding_switch s USING yomi.workspaces w
+             WHERE w.id = s.workspace_id AND w.organization_id = $1
+               AND NOT EXISTS (SELECT 1 FROM yomi.workspace_llm l
+                               WHERE l.workspace_id = w.id AND l.embedding_model IS NOT NULL)"
+        }
+    };
+    sqlx::query(sql).bind(owner.id()).execute(conn).await?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -404,5 +464,18 @@ mod tests {
         assert_ne!(workspace, Owner::Workspace(Uuid::new_v4()).key_aad());
         assert_ne!(workspace, Owner::Organization(id).key_aad());
         assert!(workspace.starts_with(b"workspace-llm-key:"));
+    }
+
+    #[test]
+    fn former_models_exclude_the_chosen_one() {
+        let former = |list: &[&str], previous: Option<&str>, chosen| {
+            let list = list.iter().map(|m| (*m).to_owned()).collect();
+            former_models(list, previous.map(str::to_owned), chosen)
+        };
+        assert_eq!(former(&[], Some("a"), Some("b")), ["a"]);
+        assert_eq!(former(&["a"], Some("b"), None), ["a", "b"]);
+        // 前のモデルに戻したら、外したモデルのほうを残す
+        assert_eq!(former(&["a"], Some("b"), Some("a")), ["b"]);
+        assert!(former(&[], Some("a"), Some("a")).is_empty());
     }
 }

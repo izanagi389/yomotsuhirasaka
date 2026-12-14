@@ -28,7 +28,7 @@ use crate::audit::{self, action};
 use crate::llm_settings::{Change, Rejected};
 use crate::search::switch;
 use crate::workspace_db;
-use crate::workspace_llm::{self, View};
+use crate::workspace_llm::{self, Starter, View};
 
 /// 埋め込みのモデルの切り替えの状態と見積もり。
 #[derive(Debug, Serialize)]
@@ -155,7 +155,7 @@ pub async fn delete(
         return Err(ApiError::reauth_required());
     }
     let mut tx = state.pool.begin().await.map_err(anyhow::Error::from)?;
-    if workspace_llm::remove(&mut *tx, ws).await? {
+    if workspace_llm::remove(&mut tx, ws).await? {
         audit::record(
             &mut *tx,
             Some(ws),
@@ -197,14 +197,25 @@ pub async fn start_embedding_switch(
     if s.desired == s.active {
         return Err(nothing_to_switch());
     }
-    // ワークスペースから始められるのは、ワークスペースが選んだモデルへの切り替えと、インスタンスの今のモデルへ戻す切り替えだけ。
-    // インスタンスの切り替え先（[llm.next_embedding]）への切り替えは、サーバー管理者が始める（/api/admin/embedding-switch）
-    if !workspace_llm::workspace_may_start(&setup, &s.desired) {
-        return Err(ApiError::new(
-            StatusCode::FORBIDDEN,
-            "embedding_switch_server_admin",
-            "Only a server administrator can start the switch to the server's next embedding model.",
-        ));
+    // ワークスペースから始められるのは、ワークスペースが選んだモデルへの切り替えと、インスタンスの今のモデルへ戻す切り替えだけ
+    match workspace_llm::starter(&setup) {
+        Starter::Workspace | Starter::Either => {}
+        // 組織のモデルへは、組織の管理者がまとめて始める（/api/admin/organizations/{org}/llm/embedding-switch）
+        Starter::Organization => {
+            return Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                "embedding_switch_organization_admin",
+                "Only an administrator of the organization can start the switch to the organization's embedding model.",
+            ));
+        }
+        // インスタンスの切り替え先（[llm.next_embedding]）へは、サーバー管理者が始める（/api/admin/embedding-switch）
+        Starter::ServerAdmin => {
+            return Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                "embedding_switch_server_admin",
+                "Only a server administrator can start the switch to the server's next embedding model.",
+            ));
+        }
     }
     let mut tx = state.pool.begin().await.map_err(anyhow::Error::from)?;
     workspace_llm::start_embedding_switch(&mut *tx, ws, &s.desired, current.user_id).await?;
@@ -222,7 +233,7 @@ pub async fn start_embedding_switch(
     Ok(Json(llm_view(&state, ws).await?))
 }
 
-fn nothing_to_switch() -> ApiError {
+pub(super) fn nothing_to_switch() -> ApiError {
     ApiError::new(
         StatusCode::CONFLICT,
         "no_embedding_switch",

@@ -178,6 +178,8 @@ pub mod action {
     /// 組織の LLM の接続設定の上書きを保存した・やめた（詳細は変えた項目の名前だけ。キーは残さない。INV-ORG-11）。
     pub const ORGANIZATION_LLM_CHANGED: &str = "organization.llm_changed";
     pub const ORGANIZATION_LLM_REMOVED: &str = "organization.llm_removed";
+    /// 組織のワークスペースの埋め込みのモデルの切り替えを、まとめて始めた（詳細は始めた数）。
+    pub const ORGANIZATION_EMBEDDING_SWITCH_STARTED: &str = "organization.embedding_switch_started";
     /// 組織のワークスペースの LLM の上書きを、禁止した・禁止をやめた（詳細は変えた後の値）。
     pub const ORGANIZATION_WORKSPACE_LLM_CHANGED: &str = "organization.workspace_llm_changed";
     pub const ORGANIZATION_DELETED: &str = "organization.deleted";

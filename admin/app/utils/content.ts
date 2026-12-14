@@ -624,7 +624,13 @@ export interface WorkspaceLlmView {
   } | null;
   /** 上書きしていない項目を引き継ぐ段（組織の設定なら名前だけ。決めていない項目は null）。 */
   inherited:
-    | { source: "organization"; endpoint: string | null; chatModel: string | null; visionModel: string | null }
+    | {
+        source: "organization";
+        endpoint: string | null;
+        chatModel: string | null;
+        visionModel: string | null;
+        embeddingModel: string | null;
+      }
     | { source: "instance" };
   /** 埋め込みのモデルの切り替えの状態と見積もり（LLM の設定がなければ null）。 */
   embedding: {

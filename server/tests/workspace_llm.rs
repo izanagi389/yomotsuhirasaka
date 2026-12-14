@@ -10,6 +10,7 @@ use common::server::*;
 use common::with_scratch;
 use serde_json::{Value, json};
 use yomi_server::config::{AllowedEmbeddingModel, AllowedEndpoint, LlmConfig};
+use yomi_server::llm_settings::Owner;
 use yomi_server::workspace_llm;
 
 fn parse(res: &Resp) -> Value {
@@ -51,6 +52,7 @@ async fn workspace_llm_api() {
                 name: "secondary".into(),
                 base_url: "https://secondary.example.test/v1".into(),
             }],
+            callable_embeddings: Vec::new(),
             allowed_embedding_models: vec![AllowedEmbeddingModel {
                 model: "ws-embed".into(),
                 dimensions: 16,
@@ -168,7 +170,8 @@ async fn workspace_llm_api() {
         let next = setup.llm.next().unwrap();
         assert_eq!((next.embedding_model.as_str(), next.embedding_dimensions), ("ws-embed", 16));
         assert_eq!((next.base_url.as_str(), next.api_key.as_str()), ("https://primary.example.test/v1", SECRET));
-        assert!(setup.overridden && setup.started.is_empty());
+        assert_eq!(setup.chosen_by, Some(Owner::Workspace(ws)));
+        assert!(setup.started.is_empty());
         // 開始する（切り替え先の埋め込みを作っている間は、前のモデルで検索する）
         let start = format!("{path}/embedding-switch");
         let res = send(&server, "POST", &start, &root, None).await;
