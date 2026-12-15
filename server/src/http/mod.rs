@@ -23,6 +23,7 @@ pub mod admin_oidc;
 pub mod admin_organization_caps;
 pub mod admin_organization_llm;
 pub mod admin_organization_members;
+pub mod admin_organization_oidc;
 pub mod admin_organization_templates;
 pub mod admin_organizations;
 pub mod admin_previews;
@@ -469,6 +470,20 @@ pub fn router(state: AppState) -> Router {
             get(admin_organization_llm::get)
                 .put(admin_organization_llm::put)
                 .delete(admin_organization_llm::delete),
+        )
+        .route(
+            "/organizations/{org}/oidc",
+            get(admin_organization_oidc::get)
+                .put(admin_organization_oidc::put)
+                .delete(admin_organization_oidc::delete),
+        )
+        .route(
+            "/organizations/{org}/jit-domains",
+            post(admin_organization_oidc::assign_domain),
+        )
+        .route(
+            "/organizations/{org}/jit-domains/{domain}",
+            delete(admin_organization_oidc::unassign_domain),
         )
         .route(
             "/organizations/{org}/llm/workspace-overrides",

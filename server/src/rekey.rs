@@ -12,6 +12,7 @@
 //! - `yomi.audit_sinks.secret_enc`（監査ログの書き出し先の署名用の秘密）
 //! - `yomi.workspace_llm.api_key`（ワークスペースの LLM の接続設定の上書きの APIキー。M4）
 //! - `yomi.organization_llm.api_key`（組織の LLM の接続設定の上書きの APIキー。M5）
+//! - `yomi.organization_oidc.client_secret`（組織のOIDCの接続先のクライアントの秘密。M5）
 //!
 //! 暗号化し直さないもの: `yomi.oidc_logins.pkce_verifier`（SSOのログインの途中の値。10分で失効する）。
 //! 古い版の鍵を外した時点で途中だったSSOのログインは、やり直しになる。
@@ -56,6 +57,8 @@ pub async fn versions_in_use(pool: &PgPool) -> Result<BTreeMap<u32, u64>> {
              SELECT substring(api_key FROM 1 FOR 4) FROM yomi.workspace_llm WHERE api_key IS NOT NULL
              UNION ALL
              SELECT substring(api_key FROM 1 FOR 4) FROM yomi.organization_llm WHERE api_key IS NOT NULL
+             UNION ALL
+             SELECT substring(client_secret FROM 1 FOR 4) FROM yomi.organization_oidc
          ) s GROUP BY v",
     )
     .fetch_all(pool)
@@ -87,6 +90,7 @@ pub async fn reencrypt_all(pool: &PgPool, keys: &KeyRing) -> Result<Outcome> {
     for owner in [Owner::Workspace, Owner::Organization] {
         reencrypt_llm_keys(pool, keys, &active, owner, &mut outcome).await?;
     }
+    reencrypt_organization_oidc(pool, keys, &active, &mut outcome).await?;
     Ok(outcome)
 }
 
@@ -171,6 +175,49 @@ async fn reencrypt_audit_sinks(
                 .bind(keys.encrypt(&plain, &aad)?)
                 .execute(&mut *tx)
                 .await?;
+            outcome.reencrypted += 1;
+        }
+        tx.commit().await?;
+    }
+    Ok(())
+}
+
+async fn reencrypt_organization_oidc(
+    pool: &PgPool,
+    keys: &KeyRing,
+    active: &[u8],
+    outcome: &mut Outcome,
+) -> Result<()> {
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT organization_id FROM yomi.organization_oidc WHERE substring(client_secret FROM 1 FOR 4) <> $1",
+    )
+    .bind(active)
+    .fetch_all(pool)
+    .await?;
+    for chunk in ids.chunks(BATCH) {
+        let mut tx = pool.begin().await?;
+        let rows: Vec<(Uuid, Vec<u8>)> = sqlx::query_as(
+            "SELECT organization_id, client_secret FROM yomi.organization_oidc
+             WHERE organization_id = ANY($1) AND substring(client_secret FROM 1 FOR 4) <> $2
+             FOR UPDATE",
+        )
+        .bind(chunk)
+        .bind(active)
+        .fetch_all(&mut *tx)
+        .await?;
+        for (id, sealed) in rows {
+            let aad = crate::organization_oidc::secret_aad(id);
+            let Ok(plain) = keys.decrypt(&sealed, &aad) else {
+                outcome.failed += 1;
+                continue;
+            };
+            sqlx::query(
+                "UPDATE yomi.organization_oidc SET client_secret = $2 WHERE organization_id = $1",
+            )
+            .bind(id)
+            .bind(keys.encrypt(&plain, &aad)?)
+            .execute(&mut *tx)
+            .await?;
             outcome.reencrypted += 1;
         }
         tx.commit().await?;

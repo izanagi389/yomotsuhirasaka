@@ -1543,6 +1543,10 @@ export function connectAdmin(baseUrl: string, todo: (what: string) => never): Yo
     setOrganizationLlmRaw: (auth: Auth, organizationId: string, body: WorkspaceLlm | Record<string, unknown>) =>
       request("PUT", `${ADMIN}/organizations/${organizationId}/llm`, { auth, body }),
     getOrganizationLlmRaw: (auth: Auth, organizationId: string) => request("GET", `${ADMIN}/organizations/${organizationId}/llm`, { auth }),
+    setOrganizationOidcRaw: (auth: Auth, organizationId: string, idp: { issuer: string; clientId: string; clientSecret: string }) =>
+      request("PUT", `${ADMIN}/organizations/${organizationId}/oidc`, { auth, body: idp }),
+    assignOrganizationDomainRaw: (auth: Auth, organizationId: string, domain: string) =>
+      request("POST", `${ADMIN}/organizations/${organizationId}/jit-domains`, { auth, body: { domain } }),
     inviteToOrganization: (s: Session, organizationId: string, email: string): Promise<string> =>
       tokenOfInvitation(email, () => request("POST", `${ADMIN}/organizations/${organizationId}/invitations`, { auth: session(s), body: { email } })),
     async createOrganizationAdmin(s: Session, organizationId: string): Promise<Member> {

@@ -34,6 +34,7 @@ pub mod migrate;
 pub mod notifications;
 pub mod organization_embedding;
 pub mod organization_llm;
+pub mod organization_oidc;
 pub mod organizations;
 pub mod periodic;
 pub mod prepare;

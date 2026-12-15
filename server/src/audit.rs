@@ -178,6 +178,12 @@ pub mod action {
     /// 組織の LLM の接続設定の上書きを保存した・やめた（詳細は変えた項目の名前だけ。キーは残さない。INV-ORG-11）。
     pub const ORGANIZATION_LLM_CHANGED: &str = "organization.llm_changed";
     pub const ORGANIZATION_LLM_REMOVED: &str = "organization.llm_removed";
+    /// 組織のOIDCの接続先を保存した・消した（詳細は変えた項目の名前だけ。秘密の値は残さない。組織の管理者に知らせる）。
+    pub const ORGANIZATION_OIDC_CHANGED: &str = "organization.oidc_changed";
+    pub const ORGANIZATION_OIDC_REMOVED: &str = "organization.oidc_removed";
+    /// サーバー管理者が、組織にJITのドメインを割り当てた・外した（詳細はドメイン。組織の管理者に知らせる）。
+    pub const ORGANIZATION_JIT_DOMAIN_ASSIGNED: &str = "organization.jit_domain_assigned";
+    pub const ORGANIZATION_JIT_DOMAIN_UNASSIGNED: &str = "organization.jit_domain_unassigned";
     /// 組織のワークスペースの埋め込みのモデルの切り替えを、まとめて始めた（詳細は始めた数）。
     pub const ORGANIZATION_EMBEDDING_SWITCH_STARTED: &str = "organization.embedding_switch_started";
     /// 組織のワークスペースの LLM の上書きを、禁止した・禁止をやめた（詳細は変えた後の値）。
