@@ -990,6 +990,14 @@ async fn serve(config: Config) -> Result<()> {
         yomi_server::media::storage::Storage::from_config(&config.media, egress.as_ref())?;
     media_storage.prepare()?;
     let (app_pool, migration_pool, app_role) = prepare_database(&config).await?;
+    let shared =
+        yomi_server::organization_oidc::domains_shared_with_instance(&app_pool, &config).await?;
+    if !shared.is_empty() {
+        tracing::warn!(
+            "`auth.oidc.jit_domains` contains domains that are also assigned to an organization: {shared:?}. \
+             The instance setting wins: accounts with these domains are not created through the organization's identity provider."
+        );
+    }
     auth::password::warm_up();
     let listen = config.listen.clone();
     let state = http::AppState::new(

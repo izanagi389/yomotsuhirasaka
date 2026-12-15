@@ -2,7 +2,7 @@
 //!
 //! | メソッド | パス | 内容 | 誰が |
 //! |---|---|---|---|
-//! | GET | /api/admin/organizations/{org}/oidc | 今の接続先（秘密の値は返さない）と、割り当てられたドメイン | サーバー管理者・その組織の管理者（多要素認証） |
+//! | GET | /api/admin/organizations/{org}/oidc | 今の接続先（秘密の値は返さない）、割り当てられたドメイン、IdPに登録する戻り先 | サーバー管理者・その組織の管理者（多要素認証） |
 //! | PUT | /api/admin/organizations/{org}/oidc | 接続先を保存する（初めてのときと、発行者かクライアントIDを変えるときは、秘密の値が必要） | 同上（再認証） |
 //! | DELETE | /api/admin/organizations/{org}/oidc | 接続先を消す | 同上（再認証） |
 //! | POST | /api/admin/organizations/{org}/jit-domains | 組織にドメインを割り当てる | サーバー管理者（再認証） |
@@ -16,7 +16,7 @@
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::AppState;
@@ -24,17 +24,30 @@ use super::admin_organizations::{parse_id, require_reauth};
 use super::error::ApiError;
 use super::extract::{AuthSession, JsonBody};
 use crate::access;
+use crate::auth::oidc::organization_redirect_uri;
 use crate::egress::EgressError;
 use crate::organization_oidc::{
     self, Change, MAX_CLIENT_ID_CHARS, MAX_CLIENT_SECRET_CHARS, MAX_DOMAINS_PER_ORGANIZATION,
     MAX_ISSUER_CHARS, Rejected, View,
 };
 
-async fn organization_view(state: &AppState, org: Uuid) -> Result<Json<View>, ApiError> {
-    organization_oidc::view(&state.pool, org)
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Settings {
+    #[serde(flatten)]
+    view: View,
+    /// IdP に登録する、この組織だけの戻り先。
+    redirect_uri: String,
+}
+
+async fn organization_view(state: &AppState, org: Uuid) -> Result<Json<Settings>, ApiError> {
+    let view = organization_oidc::view(&state.pool, org)
         .await?
-        .map(Json)
-        .ok_or_else(ApiError::not_found)
+        .ok_or_else(ApiError::not_found)?;
+    Ok(Json(Settings {
+        view,
+        redirect_uri: organization_redirect_uri(&state.config.public_url, org),
+    }))
 }
 
 fn rejection(rejected: Rejected) -> ApiError {
@@ -123,7 +136,7 @@ pub async fn get(
     State(state): State<AppState>,
     AuthSession(current): AuthSession,
     Path(org): Path<String>,
-) -> Result<Json<View>, ApiError> {
+) -> Result<Json<Settings>, ApiError> {
     let org = parse_id(&org)?;
     access::organization_admin(&state.pool, &current, org).await??;
     organization_view(&state, org).await
@@ -143,7 +156,7 @@ pub async fn put(
     AuthSession(current): AuthSession,
     Path(org): Path<String>,
     JsonBody(req): JsonBody<Put>,
-) -> Result<Json<View>, ApiError> {
+) -> Result<Json<Settings>, ApiError> {
     let org = parse_id(&org)?;
     access::organization_admin(&state.pool, &current, org).await??;
     require_reauth(&current)?;
@@ -199,7 +212,7 @@ pub async fn assign_domain(
     AuthSession(current): AuthSession,
     Path(org): Path<String>,
     JsonBody(req): JsonBody<AssignDomain>,
-) -> Result<Json<View>, ApiError> {
+) -> Result<Json<Settings>, ApiError> {
     let org = parse_id(&org)?;
     access::server_admin(&current)?;
     require_reauth(&current)?;

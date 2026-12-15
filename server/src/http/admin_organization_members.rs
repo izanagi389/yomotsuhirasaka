@@ -23,6 +23,7 @@ use crate::access::{self, Role};
 use crate::audit::{self, action};
 use crate::auth::{personal_tokens, session};
 use crate::invitations;
+use crate::organization_oidc;
 use crate::organizations;
 
 #[derive(Deserialize)]
@@ -94,6 +95,7 @@ pub async fn remove_member(
     access::organization_admin(&state.pool, &current, org).await??;
     require_reauth(&current)?;
     let mut tx = state.pool.begin().await.map_err(anyhow::Error::from)?;
+    organization_oidc::pause_logins(&mut tx, org).await?;
     let workspaces: Vec<(Uuid, String)> = sqlx::query_as(
         "SELECT workspace_id, role FROM yomi.memberships WHERE organization_id = $1 AND user_id = $2
          ORDER BY workspace_id",

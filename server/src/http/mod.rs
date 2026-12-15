@@ -417,6 +417,10 @@ pub fn router(state: AppState) -> Router {
         .route("/session/oidc", get(admin_oidc::info))
         .route("/session/oidc/start", post(admin_oidc::start_login))
         .route("/session/oidc/callback", get(admin_oidc::callback))
+        .route(
+            "/session/oidc/organizations/{org}/callback",
+            get(admin_oidc::organization_callback),
+        )
         .route("/session/oidc/complete", post(admin_oidc::complete))
         .route("/me/identities/oidc/start", post(admin_oidc::start_link))
         .route(

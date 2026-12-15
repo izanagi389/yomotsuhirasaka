@@ -91,7 +91,7 @@ async fn organization_admins_set_the_connection_without_reading_the_secret_back(
         let valid = json!({"issuer": ISSUER, "clientId": "cms", "clientSecret": SECRET});
 
         let v = parse(&get(&server, &path, &admin).await);
-        assert_eq!(v, json!({"connection": null, "domains": []}));
+        assert_eq!((&v["connection"], &v["domains"]), (&Value::Null, &json!([])));
 
         // 初めての設定には秘密の値が要る。形の正しくない値と、届けてはいけない宛先は断る
         for (body, expected) in [

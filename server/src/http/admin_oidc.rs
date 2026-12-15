@@ -2,20 +2,26 @@
 //!
 //! | メソッド | パス | 内容 |
 //! |---|---|---|
-//! | GET | /api/admin/session/oidc | SSOが使えるか、ボタンに出す名前 |
-//! | POST | /api/admin/session/oidc/start | ログイン（`invitationToken` があれば招待の承諾）を始める |
+//! | GET | /api/admin/session/oidc | SSOが使えるか、ボタンに出す名前（`?org=<短い名前>` なら、組織の入口が使えるか） |
+//! | POST | /api/admin/session/oidc/start | ログイン（`invitationToken` があれば招待の承諾）を始める。`organizationSlug` があれば組織の入口 |
 //! | POST | /api/admin/me/identities/oidc/start | ログイン中の本人が、IdPのアカウントをひも付ける（再認証が必要） |
 //! | POST | /api/admin/session/reauth/oidc | IdPでの再ログインによる再認証を始める（SSOのセッションで、管理者でない人だけ） |
-//! | GET | /api/admin/session/oidc/callback | IdP からの戻り先 |
+//! | GET | /api/admin/session/oidc/callback | インスタンスの IdP からの戻り先 |
+//! | GET | /api/admin/session/oidc/organizations/{org}/callback | 組織の IdP からの戻り先 |
 //! | POST | /api/admin/session/oidc/complete | SSOでログインした画面が、CSRFトークンを一度だけ受け取る |
 //!
 //! - 始めるときに、`state`・`nonce`・PKCE の値をサーバーに保存し、ブラウザには短命のCookie（SameSite=Lax）だけを渡す。
 //!   戻ってきたら、Cookie と `state` の両方が一致した記録だけを使い、使ったら消す。
 //! - メールアドレスが同じというだけで、既存のアカウントにひも付けない。ひも付けは、招待の承諾か、ログイン中の本人の操作だけ。
 //! - アカウントの作成（JIT・招待）とひも付けは、`email_verified` が真のときだけ（INV-AUTH-19）。
+//! - 組織の入口（その組織のIdP。2026-12-15）では、その組織の招待だけを承諾でき、アカウントを作るのは、サーバー管理者が
+//!   その組織に割り当てたドメインのときだけ（INV-ORG-08・13）。ログインできるのは、今その組織に所属する人だけ。
+//!   セッションはその組織だけに届く（INV-ORG-12）。ひも付けは入口ごとに別のもの。戻り先も入口ごとに分け、始めた入口と
+//!   違う戻り先に来たものは受け付けない（`auth::oidc::organization_redirect_uri`）。
 //! - 戻り先では、結果を管理画面の `/admin/sso/complete` へのリダイレクトで伝える（失敗は `error` に種類だけ）。
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -25,7 +31,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::AppState;
-use super::admin_auth::{Me, establish, set_login_cookies};
+use super::admin_auth::{Me, Via, establish, set_login_cookies};
 use super::error::ApiError;
 use super::extract::{
     AuthSession, AuthSessionForMfaSetup, ClientIp, JsonBody, SESSION_COOKIE, check_origin, cookie,
@@ -34,7 +40,9 @@ use super::extract::{
 use crate::audit::{self, action};
 use crate::auth::oidc::{Oidc, OidcError, Verified};
 use crate::auth::{session, token};
+use crate::egress::Egress;
 use crate::invitations;
+use crate::organization_oidc::{self, InUse};
 use crate::organizations;
 
 /// ログインの途中で使う短命のCookie。IdPからのリダイレクト（別のサイトからの移動）で送られるよう、SameSite=Lax にする。
@@ -95,8 +103,65 @@ fn idp_unreachable() -> ApiError {
     )
 }
 
-fn oidc(state: &AppState) -> Result<&Oidc, ApiError> {
-    state.oidc.as_deref().ok_or_else(oidc_not_configured)
+/// ログインの入口（インスタンスの IdP か、組織の IdP）。
+struct Entrance {
+    oidc: Arc<Oidc>,
+    /// 組織の入口なら、使っている接続先。
+    organization: Option<InUse>,
+}
+
+impl Entrance {
+    fn organization_id(&self) -> Option<Uuid> {
+        self.organization.as_ref().map(|o| o.organization)
+    }
+
+    fn via(&self) -> Via<'_> {
+        self.organization
+            .as_ref()
+            .map_or(Via::InstanceOidc, Via::OrganizationOidc)
+    }
+
+    /// IdP と通信する仕組み。組織の管理者が決めた宛先には、ワークスペースの宛先と同じ制限を掛ける。
+    fn egress(&self, state: &AppState) -> Option<Egress> {
+        let egress = state.egress.as_ref()?;
+        Some(if self.organization.is_some() {
+            egress.for_workspace_destinations()
+        } else {
+            egress.clone()
+        })
+    }
+
+    /// このメールアドレスのアカウントを、新しく作ってよいか（JIT。組織の入口では、招待の承諾でも確かめる）。
+    async fn jit_allows(&self, state: &AppState, email: &str) -> anyhow::Result<bool> {
+        match self.organization_id() {
+            None => Ok(self.oidc.jit_allows(email)),
+            Some(org) => {
+                organization_oidc::jit_allows(&state.pool, &state.config, org, email).await
+            }
+        }
+    }
+}
+
+fn instance_entrance(state: &AppState) -> Option<Entrance> {
+    Some(Entrance {
+        oidc: state.oidc.clone()?,
+        organization: None,
+    })
+}
+
+async fn organization_entrance(
+    state: &AppState,
+    organization: Uuid,
+) -> anyhow::Result<Option<Entrance>> {
+    let found = organization_oidc::entrance(&state.pool, &state.keys, organization).await?;
+    Ok(found.map(|e| Entrance {
+        oidc: Arc::new(Oidc::for_organization(
+            e.config,
+            &state.config.public_url,
+            organization,
+        )),
+        organization: Some(e.in_use),
+    }))
 }
 
 fn flow_cookie(value: &str) -> HeaderValue {
@@ -123,9 +188,27 @@ pub struct Info {
     display_name: Option<String>,
 }
 
+#[derive(Deserialize)]
+pub struct InfoQuery {
+    /// 組織の短い名前。
+    #[serde(default)]
+    org: Option<String>,
+}
+
 /// SSOが使えるか（ログインの画面がボタンを出すかを決める）。
-pub async fn info(State(state): State<AppState>) -> Json<Info> {
-    Json(match state.oidc.as_deref() {
+/// 組織がないときと、組織の接続先が設定されていないときは、同じ応答にする。
+pub async fn info(
+    State(state): State<AppState>,
+    Query(query): Query<InfoQuery>,
+) -> Result<Json<Info>, ApiError> {
+    if let Some(slug) = &query.org {
+        let connected = organization_oidc::connected_organization(&state.pool, slug).await?;
+        return Ok(Json(Info {
+            enabled: connected.is_some(),
+            display_name: None,
+        }));
+    }
+    Ok(Json(match state.oidc.as_deref() {
         Some(o) => Info {
             enabled: true,
             display_name: Some(o.display_name().to_owned()),
@@ -134,7 +217,7 @@ pub async fn info(State(state): State<AppState>) -> Json<Info> {
             enabled: false,
             display_name: None,
         },
-    })
+    }))
 }
 
 #[derive(Serialize)]
@@ -147,14 +230,15 @@ struct StartedResponse {
 /// 認可を始め、途中の状態を保存して、IdPへのURLと短命のCookieを返す。
 async fn begin(
     state: &AppState,
+    entrance: &Entrance,
     purpose: Purpose,
     owner: Option<(Uuid, Uuid)>,
     invitation_id: Option<Uuid>,
 ) -> Result<Response, ApiError> {
-    let oidc = oidc(state)?;
-    let egress = state.egress.as_ref().ok_or_else(oidc_unavailable)?;
-    let started = oidc
-        .begin(egress, purpose == Purpose::Reauth)
+    let egress = entrance.egress(state).ok_or_else(oidc_unavailable)?;
+    let started = entrance
+        .oidc
+        .begin(&egress, purpose == Purpose::Reauth)
         .await
         .map_err(|e| {
             tracing::warn!("OIDC: could not start sign-in: {e}");
@@ -172,8 +256,9 @@ async fn begin(
         .map_err(anyhow::Error::from)?;
     sqlx::query(
         "INSERT INTO yomi.oidc_logins
-             (id, browser_hash, state_hash, nonce, pkce_verifier, purpose, user_id, session_id, invitation_id, expires_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now() + make_interval(secs => $10))",
+             (id, browser_hash, state_hash, nonce, pkce_verifier, purpose, user_id, session_id, invitation_id, expires_at,
+              entrance_organization_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now() + make_interval(secs => $10), $11)",
     )
     .bind(id)
     .bind(token::digest(&browser))
@@ -185,6 +270,7 @@ async fn begin(
     .bind(owner.map(|(_, session)| session))
     .bind(invitation_id)
     .bind(f64::from(FLOW_SECONDS))
+    .bind(entrance.organization_id())
     .execute(&state.pool)
     .await
     .map_err(anyhow::Error::from)?;
@@ -203,6 +289,9 @@ pub struct StartLogin {
     /// 招待のリンクのトークン。あれば、SSOで招待を承諾する（新しい利用者として）。
     #[serde(default)]
     invitation_token: Option<String>,
+    /// 組織の短い名前。あれば、その組織の入口（組織の IdP）でログインする。
+    #[serde(default)]
+    organization_slug: Option<String>,
 }
 
 /// SSOでのログイン（または招待の承諾）を始める。
@@ -214,10 +303,26 @@ pub async fn start_login(
 ) -> Result<Response, ApiError> {
     check_origin(&headers, &state.public_origin)?;
     state.limit_login_attempts(ip).await?;
-    oidc(&state)?;
+    // 組織がないときと、組織の接続先が設定されていないときは、同じ応答にする
+    let entrance = match &req.organization_slug {
+        None => instance_entrance(&state),
+        Some(slug) => match organization_oidc::connected_organization(&state.pool, slug).await? {
+            Some(organization) => organization_entrance(&state, organization).await?,
+            None => None,
+        },
+    }
+    .ok_or_else(oidc_not_configured)?;
     let (purpose, invitation_id) = match req.invitation_token {
         Some(t) => {
-            let Some(invitation) = invitations::find_valid(&state.pool, &t, false).await? else {
+            // 組織の入口では、その組織の招待だけを承諾できる（ほかの組織の招待は、ないものとして扱う）
+            let invitation = invitations::find_valid(&state.pool, &t, false)
+                .await?
+                .filter(|i| {
+                    entrance
+                        .organization_id()
+                        .is_none_or(|org| org == i.target.organization_id)
+                });
+            let Some(invitation) = invitation else {
                 return Err(ApiError::new(
                     StatusCode::BAD_REQUEST,
                     "invalid_token",
@@ -228,7 +333,7 @@ pub async fn start_login(
         }
         None => (Purpose::Login, None),
     };
-    begin(&state, purpose, None, invitation_id).await
+    begin(&state, &entrance, purpose, None, invitation_id).await
 }
 
 /// ログイン中の本人が、IdPのアカウントをひも付ける操作を始める。再認証が必要。
@@ -238,12 +343,13 @@ pub async fn start_link(
 ) -> Result<Response, ApiError> {
     require_cookie_session(&current)?;
     refuse_organization_session(&current)?;
-    oidc(&state)?;
+    let entrance = instance_entrance(&state).ok_or_else(oidc_not_configured)?;
     if !current.reauth_fresh {
         return Err(ApiError::reauth_required());
     }
     begin(
         &state,
+        &entrance,
         Purpose::Link,
         Some((current.user_id, current.id)),
         None,
@@ -336,7 +442,7 @@ pub async fn start_reauth(
     AuthSessionForMfaSetup(current): AuthSessionForMfaSetup,
 ) -> Result<Response, ApiError> {
     require_cookie_session(&current)?;
-    oidc(&state)?;
+    let entrance = instance_entrance(&state).ok_or_else(oidc_not_configured)?;
     if !current.idp_reauth_allowed() {
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -346,6 +452,7 @@ pub async fn start_reauth(
     }
     begin(
         &state,
+        &entrance,
         Purpose::Reauth,
         Some((current.user_id, current.id)),
         None,
@@ -391,8 +498,10 @@ impl From<ApiError> for Fail {
 }
 
 /// `state` と短命のCookieの両方が一致する、期限内の途中の状態を取り出して消す（一度だけ使える）。
+/// `entrance` は、戻り先の入口。始めた入口と違えば、ないものとして扱う。
 async fn take_flow(
     state: &AppState,
+    entrance: Option<Uuid>,
     state_param: &str,
     browser: &str,
 ) -> Result<Option<Flow>, Fail> {
@@ -409,11 +518,13 @@ async fn take_flow(
     let row: Option<Row> = sqlx::query_as(
         "DELETE FROM yomi.oidc_logins
          WHERE state_hash = $1 AND browser_hash = $2 AND expires_at > now()
+           AND entrance_organization_id IS NOT DISTINCT FROM $3
          RETURNING id, nonce, pkce_verifier, purpose, user_id, session_id, invitation_id,
                    floor(extract(epoch FROM created_at))::bigint",
     )
     .bind(token::digest(state_param))
     .bind(token::digest(browser))
+    .bind(entrance)
     .fetch_optional(&state.pool)
     .await?;
     Ok(row.and_then(
@@ -469,7 +580,7 @@ fn redirect(location: &str) -> Response {
     res
 }
 
-/// IdP からの戻り先。結果は管理画面へのリダイレクトで伝える。
+/// インスタンスの IdP からの戻り先。結果は管理画面へのリダイレクトで伝える。
 // axum の Query が作る HashMap をそのまま受け取る。ハッシュの種類を選ぶ必要はない
 #[allow(clippy::implicit_hasher)]
 pub async fn callback(
@@ -478,20 +589,42 @@ pub async fn callback(
     headers: HeaderMap,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
+    respond_to_callback(&state, None, ip, &headers, &params).await
+}
+
+/// 組織の IdP からの戻り先。
+#[allow(clippy::implicit_hasher)] // [`callback`] と同じ
+pub async fn organization_callback(
+    State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
+    headers: HeaderMap,
+    Path(org): Path<Uuid>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    respond_to_callback(&state, Some(org), ip, &headers, &params).await
+}
+
+async fn respond_to_callback(
+    state: &AppState,
+    organization: Option<Uuid>,
+    ip: std::net::IpAddr,
+    headers: &HeaderMap,
+    params: &HashMap<String, String>,
+) -> Response {
     let mut purpose = None;
-    let outcome = handle_callback(&state, ip, &headers, &params, &mut purpose).await;
+    let outcome = handle_callback(state, organization, ip, headers, params, &mut purpose).await;
     let mut res = match outcome {
         Ok(done) => {
-            let mut res = redirect(&complete_page(&state, purpose, None));
+            let mut res = redirect(&complete_page(state, purpose, None));
             if let Done::SignedIn(established) = &done {
-                set_login_cookies(&state, &mut res, established);
+                set_login_cookies(state, &mut res, established);
             }
             res
         }
-        Err(Fail::Code(code)) => redirect(&complete_page(&state, purpose, Some(code))),
+        Err(Fail::Code(code)) => redirect(&complete_page(state, purpose, Some(code))),
         Err(Fail::Internal(e)) => {
             tracing::error!("OIDC callback failed: {e:#}");
-            redirect(&complete_page(&state, purpose, Some("internal")))
+            redirect(&complete_page(state, purpose, Some("internal")))
         }
     };
     res.headers_mut()
@@ -511,19 +644,21 @@ fn finish_error(e: OidcError) -> Fail {
 
 async fn handle_callback(
     state: &AppState,
+    organization: Option<Uuid>,
     ip: std::net::IpAddr,
     headers: &HeaderMap,
     params: &HashMap<String, String>,
     purpose_out: &mut Option<Purpose>,
 ) -> Result<Done, Fail> {
-    let oidc = state
-        .oidc
-        .as_deref()
-        .ok_or(Fail::Code("oidc_not_configured"))?;
-    let egress = state.egress.as_ref().ok_or(Fail::Code("idp_error"))?;
+    let entrance = match organization {
+        None => instance_entrance(state),
+        Some(org) => organization_entrance(state, org).await?,
+    }
+    .ok_or(Fail::Code("oidc_not_configured"))?;
+    let egress = entrance.egress(state).ok_or(Fail::Code("idp_error"))?;
     let browser = cookie(headers, FLOW_COOKIE).ok_or(Fail::Code("invalid_state"))?;
     let state_param = params.get("state").ok_or(Fail::Code("invalid_state"))?;
-    let flow = take_flow(state, state_param, &browser)
+    let flow = take_flow(state, organization, state_param, &browser)
         .await?
         .ok_or(Fail::Code("invalid_state"))?;
     *purpose_out = Some(flow.purpose);
@@ -539,16 +674,17 @@ async fn handle_callback(
         .and_then(|v| String::from_utf8(v).ok())
         .ok_or(Fail::Code("invalid_state"))?;
     let since = (flow.purpose == Purpose::Reauth).then_some(flow.created_at);
-    let verified = oidc
-        .finish(egress, code, verifier, &flow.nonce, since)
+    let verified = entrance
+        .oidc
+        .finish(&egress, code, verifier, &flow.nonce, since)
         .await
         .map_err(finish_error)?;
 
     let done = match flow.purpose {
-        Purpose::Login => login(state, oidc, ip, headers, &verified).await?,
+        Purpose::Login => login(state, &entrance, ip, headers, &verified).await?,
         Purpose::Invite => {
             let invitation_id = flow.invitation_id.ok_or(Fail::Code("invitation_invalid"))?;
-            accept_invitation(state, ip, headers, &verified, invitation_id).await?
+            accept_invitation(state, &entrance, ip, headers, &verified, invitation_id).await?
         }
         Purpose::Link => {
             let (user_id, _) = owner(state, &flow).await?;
@@ -580,16 +716,21 @@ async fn owner(state: &AppState, flow: &Flow) -> Result<(Uuid, Uuid), Fail> {
     Ok((user_id, session_id))
 }
 
-/// (iss, sub) にひも付いた利用者（無効にされた利用者は除く）。
-/// インスタンスの入口でひも付けた利用者を探す。組織の入口のひも付けは、発行者と `sub` が同じでも使わない
-/// （組織の管理者が偽れるIdPのアカウントで、範囲の制限のないセッションを作らせない。INV-ORG-12）。
-async fn find_identity(state: &AppState, v: &Verified) -> Result<Option<(Uuid, bool)>, Fail> {
+/// その入口で (iss, sub) にひも付いた利用者と、無効にされているか。
+/// ほかの入口のひも付けは、発行者と `sub` が同じでも使わない（組織の管理者が偽れる IdP のアカウントで、範囲の制限のない
+/// セッションを作らせない。INV-ORG-12）。
+async fn find_identity(
+    state: &AppState,
+    organization: Option<Uuid>,
+    v: &Verified,
+) -> Result<Option<(Uuid, bool)>, Fail> {
     Ok(sqlx::query_as(
         "SELECT u.id, u.disabled FROM yomi.external_identities x JOIN yomi.users u ON u.id = x.user_id
-         WHERE x.issuer = $1 AND x.subject = $2 AND x.entrance_organization_id IS NULL",
+         WHERE x.issuer = $1 AND x.subject = $2 AND x.entrance_organization_id IS NOT DISTINCT FROM $3",
     )
     .bind(&v.issuer)
     .bind(&v.subject)
+    .bind(organization)
     .fetch_optional(&state.pool)
     .await?)
 }
@@ -602,73 +743,115 @@ fn verified_email(v: &Verified) -> Option<&str> {
 async fn insert_identity<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     user_id: Uuid,
+    organization: Option<Uuid>,
     v: &Verified,
 ) -> Result<Option<Uuid>, Fail> {
     let id = Uuid::new_v4();
     let done = sqlx::query(
-        "INSERT INTO yomi.external_identities (id, user_id, issuer, subject, last_login_at)
-         VALUES ($1, $2, $3, $4, NULL)
+        "INSERT INTO yomi.external_identities (id, user_id, issuer, subject, last_login_at, entrance_organization_id)
+         VALUES ($1, $2, $3, $4, NULL, $5)
          ON CONFLICT DO NOTHING",
     )
     .bind(id)
     .bind(user_id)
     .bind(&v.issuer)
     .bind(&v.subject)
+    .bind(organization)
     .execute(executor)
     .await?;
     Ok((done.rows_affected() == 1).then_some(id))
 }
 
-async fn touch_identity(state: &AppState, v: &Verified) -> Result<(), Fail> {
+async fn touch_identity(
+    state: &AppState,
+    organization: Option<Uuid>,
+    v: &Verified,
+    suggested_name: Option<&str>,
+) -> Result<(), Fail> {
     sqlx::query(
         "UPDATE yomi.external_identities SET last_login_at = now()
-         WHERE issuer = $1 AND subject = $2 AND entrance_organization_id IS NULL",
+         WHERE issuer = $1 AND subject = $2 AND entrance_organization_id IS NOT DISTINCT FROM $3",
     )
     .bind(&v.issuer)
     .bind(&v.subject)
+    .bind(organization)
     .execute(&state.pool)
     .await?;
     // 表示名をまだ決めていなければ、IdPの名前を入力欄の初期値として覚える（表示名にはしない）
-    if let Some(name) = &v.name {
+    if let Some(name) = suggested_name {
         sqlx::query(
             "UPDATE yomi.users SET display_name_suggestion = $3
              WHERE display_name IS NULL
                AND id = (SELECT user_id FROM yomi.external_identities
-                         WHERE issuer = $1 AND subject = $2 AND entrance_organization_id IS NULL)",
+                         WHERE issuer = $1 AND subject = $2 AND entrance_organization_id IS NOT DISTINCT FROM $4)",
         )
         .bind(&v.issuer)
         .bind(&v.subject)
         .bind(name)
+        .bind(organization)
         .execute(&state.pool)
         .await?;
     }
     Ok(())
 }
 
+/// セッションを発行し、ひも付けに最後のログインを記録する。`suggested_name` は、表示名の候補として覚える名前。
+async fn sign_in(
+    state: &AppState,
+    entrance: &Entrance,
+    ip: std::net::IpAddr,
+    headers: &HeaderMap,
+    v: &Verified,
+    user_id: Uuid,
+    suggested_name: Option<&str>,
+) -> Result<Done, Fail> {
+    let established = establish(state, user_id, ip, headers, entrance.via())
+        .await
+        .map_err(|e| {
+            // IdPとやり取りする間に、組織の接続先が変わったか、組織から外された
+            if e.status == StatusCode::UNAUTHORIZED {
+                Fail::Code("not_registered")
+            } else {
+                e.into()
+            }
+        })?;
+    touch_identity(state, entrance.organization_id(), v, suggested_name).await?;
+    Ok(Done::SignedIn(Box::new(established)))
+}
+
 /// ログイン。ひも付いた利用者がいればログインさせる。
 /// いなければ、`email_verified` が真でドメインがJITの対象のときだけ、新しい利用者を作る。
 /// 同じメールアドレスの利用者がいても、ひも付けない。
+/// 組織の入口では、今その組織に所属する人だけをログインさせる（外された人は、JITでも所属を戻さない）。
 async fn login(
     state: &AppState,
-    oidc: &Oidc,
+    entrance: &Entrance,
     ip: std::net::IpAddr,
     headers: &HeaderMap,
     v: &Verified,
 ) -> Result<Done, Fail> {
-    if let Some((user_id, disabled)) = find_identity(state, v).await? {
-        if disabled {
+    let organization = entrance.organization_id();
+    if let Some((user_id, disabled)) = find_identity(state, organization, v).await? {
+        let member = match organization {
+            Some(org) => organizations::is_member(&state.pool, org, user_id).await?,
+            None => true,
+        };
+        if disabled || !member {
             return Err(Fail::Code("not_registered"));
         }
-        touch_identity(state, v).await?;
-        return Ok(Done::SignedIn(Box::new(
-            establish(state, user_id, ip, headers, true).await?,
-        )));
+        // 組織の入口では、既にいる人の名前の候補を書き換えない（候補は入口によらず共通なので、組織の IdP に決めさせない）
+        let name = v.name.as_deref().filter(|_| organization.is_none());
+        return sign_in(state, entrance, ip, headers, v, user_id, name).await;
     }
     // ひも付けがない: JITの条件を満たさなければ、どの場合も同じ応答にする（アカウントの有無を推測させない）
-    let Some(email) = verified_email(v).filter(|e| oidc.jit_allows(e)) else {
+    let Some(email) = verified_email(v) else {
         return Err(Fail::Code("not_registered"));
     };
+    if !entrance.jit_allows(state, email).await? {
+        return Err(Fail::Code("not_registered"));
+    }
     let mut tx = state.pool.begin().await?;
+    ensure_still_connected(&mut tx, entrance).await?;
     let user_id = Uuid::new_v4();
     let inserted = sqlx::query(
         "INSERT INTO yomi.users (id, email) VALUES ($1, $2) ON CONFLICT (email) DO NOTHING",
@@ -680,30 +863,60 @@ async fn login(
     if inserted.rows_affected() != 1 {
         return Err(Fail::Code("not_registered"));
     }
-    let Some(identity_id) = insert_identity(&mut *tx, user_id, v).await? else {
+    let Some(identity_id) = insert_identity(&mut *tx, user_id, organization, v).await? else {
         return Err(Fail::Code("already_linked"));
     };
-    // インスタンスのIdPのJITで作った利用者は、既定の組織にだけ所属させる（Q13）
-    let organization_id = organizations::default_id(&mut *tx).await?;
-    organizations::add_member(&mut *tx, organization_id, user_id).await?;
-    audit::record(
-        &mut *tx,
-        None,
-        Some(user_id),
-        action::USER_PROVISIONED,
-        &[user_id, identity_id],
-    )
-    .await?;
+    let targets = [user_id, identity_id];
+    if let Some(org) = organization {
+        // 組織のIdPのJITで作った利用者は、その組織にだけ所属させる（INV-ORG-08）
+        organizations::add_member(&mut *tx, org, user_id).await?;
+        audit::record_in_organization(
+            &mut *tx,
+            org,
+            Some(user_id),
+            action::USER_PROVISIONED,
+            &targets,
+            false,
+            None,
+        )
+        .await?;
+    } else {
+        // インスタンスのIdPのJITで作った利用者は、既定の組織にだけ所属させる（Q13）
+        let default = organizations::default_id(&mut *tx).await?;
+        organizations::add_member(&mut *tx, default, user_id).await?;
+        audit::record(
+            &mut *tx,
+            None,
+            Some(user_id),
+            action::USER_PROVISIONED,
+            &targets,
+        )
+        .await?;
+    }
     tx.commit().await?;
-    touch_identity(state, v).await?;
-    Ok(Done::SignedIn(Box::new(
-        establish(state, user_id, ip, headers, true).await?,
-    )))
+    sign_in(state, entrance, ip, headers, v, user_id, v.name.as_deref()).await
+}
+
+/// 組織の入口なら、IdP とやり取りする間に、接続先が変わったり消えたりしていないことを確かめる。
+async fn ensure_still_connected(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    entrance: &Entrance,
+) -> Result<(), Fail> {
+    if let Some(in_use) = &entrance.organization
+        && !organization_oidc::still_connected(tx, in_use).await?
+    {
+        return Err(Fail::Code("oidc_not_configured"));
+    }
+    Ok(())
 }
 
 /// 招待の承諾（新しい利用者として）。招待の宛先と、確認済みのメールアドレスが同じであること。
+/// 組織の入口では、割り当てられたドメインのメールアドレスであることも求める（INV-ORG-13。組織の管理者は、自分の IdP で
+/// 確認済みのメールアドレスを自由に名乗らせられる）。既にアカウントがあるかを調べる前に確かめ、ほかのドメインの
+/// アカウントの有無を知らせない。
 async fn accept_invitation(
     state: &AppState,
+    entrance: &Entrance,
     ip: std::net::IpAddr,
     headers: &HeaderMap,
     v: &Verified,
@@ -712,10 +925,15 @@ async fn accept_invitation(
     let Some(email) = verified_email(v) else {
         return Err(Fail::Code("email_not_verified"));
     };
-    if find_identity(state, v).await?.is_some() {
+    let organization = entrance.organization_id();
+    if organization.is_some() && !entrance.jit_allows(state, email).await? {
+        return Err(Fail::Code("domain_not_assigned"));
+    }
+    if find_identity(state, organization, v).await?.is_some() {
         return Err(Fail::Code("already_linked"));
     }
     let mut tx = state.pool.begin().await?;
+    ensure_still_connected(&mut tx, entrance).await?;
     let Some(invitation) = invitations::find_valid_by_id_for_update(&mut tx, invitation_id).await?
     else {
         return Err(Fail::Code("invitation_invalid"));
@@ -735,7 +953,7 @@ async fn accept_invitation(
         // 既にアカウントがある人は、ログインしてから承諾し、本人の操作でひも付ける
         return Err(Fail::Code("account_exists"));
     }
-    let Some(identity_id) = insert_identity(&mut *tx, user_id, v).await? else {
+    let Some(identity_id) = insert_identity(&mut *tx, user_id, organization, v).await? else {
         return Err(Fail::Code("already_linked"));
     };
     invitations::accept(&mut tx, &invitation, user_id).await?;
@@ -748,10 +966,7 @@ async fn accept_invitation(
     )
     .await?;
     tx.commit().await?;
-    touch_identity(state, v).await?;
-    Ok(Done::SignedIn(Box::new(
-        establish(state, user_id, ip, headers, true).await?,
-    )))
+    sign_in(state, entrance, ip, headers, v, user_id, v.name.as_deref()).await
 }
 
 /// ログイン中の本人の操作によるひも付け。`email_verified` が真で、そのIdPのアカウントが誰にもひも付いていないこと。
@@ -761,7 +976,7 @@ async fn link(state: &AppState, v: &Verified, user_id: Uuid) -> Result<Done, Fai
         return Err(Fail::Code("email_not_verified"));
     }
     let mut tx = state.pool.begin().await?;
-    let Some(identity_id) = insert_identity(&mut *tx, user_id, v).await? else {
+    let Some(identity_id) = insert_identity(&mut *tx, user_id, None, v).await? else {
         return Err(Fail::Code("already_linked"));
     };
     audit::record(
@@ -790,11 +1005,11 @@ async fn reauthenticate(
     user_id: Uuid,
     session_id: Uuid,
 ) -> Result<Done, Fail> {
-    match find_identity(state, v).await? {
+    match find_identity(state, None, v).await? {
         Some((id, false)) if id == user_id => {}
         _ => return Err(Fail::Code("identity_mismatch")),
     }
-    touch_identity(state, v).await?;
+    touch_identity(state, None, v, v.name.as_deref()).await?;
     session::mark_reauthenticated(&state.pool, session_id, session::Method::Oidc).await?;
     Ok(Done::Reauthenticated)
 }

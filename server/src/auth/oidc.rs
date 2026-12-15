@@ -22,6 +22,7 @@ use oauth2::{
 };
 use serde::Deserialize;
 use tokio::sync::Mutex;
+use uuid::Uuid;
 
 use crate::config::OidcConfig;
 use crate::egress::{Egress, EgressError, EgressRequest};
@@ -113,7 +114,7 @@ pub struct Started {
 pub struct Verified {
     pub issuer: String,
     pub subject: String,
-    /// 小文字にそろえたメールアドレス（なければ None）。
+    /// 保存する形にそろえたメールアドレス（なければ・形が違えば None）。
     pub email: Option<String>,
     /// `email_verified` が真偽値の true のときだけ true。
     pub email_verified: bool,
@@ -208,15 +209,52 @@ async fn get_json<T: serde::de::DeserializeOwned>(
     serde_json::from_slice(&res.body.unwrap_or_default()).map_err(|_| OidcError::BadDiscovery)
 }
 
+/// 組織の接続先の戻り先。接続先ごとに別のURLにする。
+/// 組織の管理者は自分の IdP を自由に作れるので、同じURLにすると、自分の入口で始めたログインを別の IdP （インスタンスや
+/// ほかの組織の接続先）へ回し、そこで出た認可コードを自分の IdP のトークンの要求で受け取れる（IdP の取り違えの攻撃）。
+/// 正しい IdP は、登録された戻り先にしかコードを返さないので、URLが違えば、始めた入口と違うことが戻った時点で分かる。
+pub fn organization_redirect_uri(public_url: &str, organization: Uuid) -> String {
+    format!(
+        "{}/api/admin/session/oidc/organizations/{organization}/callback",
+        public_url.trim_end_matches('/')
+    )
+}
+
+/// `sub` の長さの上限（OpenID Connect の仕様の上限）。
+const MAX_SUBJECT_CHARS: usize = 255;
+
+/// 保存してよい `sub` か（空・長すぎるもの・制御文字を含むものは、DBに渡さない）。
+fn valid_subject(sub: &str) -> bool {
+    !sub.is_empty()
+        && sub.chars().count() <= MAX_SUBJECT_CHARS
+        && !sub.chars().any(char::is_control)
+}
+
+/// ブラウザを移動させてよいURLか（http か https）。管理画面はこのURLへ移動するので、`javascript:` などを受け付けると、
+/// 組織の管理者が決めた IdP から、管理画面のオリジンでスクリプトを動かせる。
+fn browsable(url: &str) -> bool {
+    url::Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "https" | "http") && u.host().is_some())
+}
+
 impl Oidc {
-    /// `public_url` は CMS の公開URL（戻り先は `<public_url>/api/admin/session/oidc/callback`）。
+    /// インスタンスの接続先。`public_url` は CMS の公開URL（戻り先は `<public_url>/api/admin/session/oidc/callback`）。
     pub fn new(config: OidcConfig, public_url: &str) -> Self {
+        let redirect_uri = format!(
+            "{}/api/admin/session/oidc/callback",
+            public_url.trim_end_matches('/')
+        );
+        Self::with_redirect_uri(config, redirect_uri)
+    }
+
+    /// 組織の接続先。戻り先は [`organization_redirect_uri`]。
+    pub fn for_organization(config: OidcConfig, public_url: &str, organization: Uuid) -> Self {
+        Self::with_redirect_uri(config, organization_redirect_uri(public_url, organization))
+    }
+
+    fn with_redirect_uri(config: OidcConfig, redirect_uri: String) -> Self {
         Self {
             config,
-            redirect_uri: format!(
-                "{}/api/admin/session/oidc/callback",
-                public_url.trim_end_matches('/')
-            ),
+            redirect_uri,
             discovery: Mutex::new(None),
             jwks: Mutex::new(None),
         }
@@ -224,6 +262,10 @@ impl Oidc {
 
     pub fn issuer(&self) -> &str {
         self.config.issuer.trim_end_matches('/')
+    }
+
+    pub fn client_id(&self) -> &str {
+        &self.config.client_id
     }
 
     pub fn display_name(&self) -> &str {
@@ -246,12 +288,13 @@ impl Oidc {
         }
         let url = format!("{}/.well-known/openid-configuration", self.issuer());
         let d: Discovery = get_json(egress, &url).await?;
-        // 発行者が設定と違う設定は使わない。S256 の PKCE に対応していない IdP も使わない
+        // 発行者が設定と違う設定は使わない。S256 の PKCE に対応していない IdP と、認可のURLが http(s) でない IdP も使わない
         if !same_issuer(&d.issuer, self.issuer())
             || !d
                 .code_challenge_methods_supported
                 .iter()
                 .any(|m| m == "S256")
+            || !browsable(&d.authorization_endpoint)
         {
             return Err(OidcError::BadDiscovery);
         }
@@ -363,13 +406,16 @@ impl Oidc {
                 return Err(OidcError::InvalidIdToken);
             }
         }
+        if !valid_subject(&claims.sub) {
+            return Err(OidcError::InvalidIdToken);
+        }
         Ok(Verified {
             issuer: self.issuer().to_owned(),
             subject: claims.sub,
             email: claims
                 .email
-                .map(|e| e.trim().to_lowercase())
-                .filter(|e| e.contains('@')),
+                .as_deref()
+                .and_then(crate::auth::users::normalize_email),
             email_verified: claims.email_verified == Some(serde_json::Value::Bool(true)),
             name: claims
                 .name
@@ -445,6 +491,44 @@ mod tests {
             },
             "https://yomi.example.test",
         )
+    }
+
+    #[test]
+    fn browsers_are_only_sent_to_http_urls() {
+        assert!(browsable("https://idp.example.test/authorize"));
+        assert!(browsable("http://127.0.0.1:9/authorize"));
+        for bad in [
+            "javascript:alert(1)//",
+            "javascript://idp.example.test/%0aalert(1)",
+            "data:text/html,x",
+            "/authorize",
+            "",
+        ] {
+            assert!(!browsable(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn subjects_fit_the_database() {
+        assert!(valid_subject("00u1abcd|x@example.test"));
+        assert!(valid_subject(&"a".repeat(255)));
+        for bad in ["", "a\0b", &"a".repeat(256)] {
+            assert!(!valid_subject(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn each_organization_has_its_own_redirect_uri() {
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        let public = "https://yomi.example.test/";
+        assert_ne!(
+            organization_redirect_uri(public, a),
+            organization_redirect_uri(public, b)
+        );
+        assert_eq!(
+            organization_redirect_uri(public, a),
+            format!("https://yomi.example.test/api/admin/session/oidc/organizations/{a}/callback")
+        );
     }
 
     #[test]
