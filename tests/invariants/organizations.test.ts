@@ -1,4 +1,4 @@
-// 組織の約束: INV-ORG-01〜06, 08〜10（M5、11-permissions-and-audit.md「組織」。07 は organization-budget.test.ts）
+// 組織の約束: INV-ORG-01〜06, 08〜10, 12, 13（M5、11-permissions-and-audit.md「組織」。07 は organization-budget.test.ts）
 //
 // 舞台: テスト環境のCMSに、組織 X・Y を作る。それぞれに組織の管理者（ワークスペースのロールを持たない）と、
 // 組織の中のワークスペース（舞台の A・B と同じ作り。公開記事に一意な目印を持つ）を置く。
@@ -14,7 +14,7 @@ import { expectIndistinguishable } from "./support/compare.js";
 import { env } from "./support/env.js";
 import { mailCursor, newMailWithin, waitForToken } from "./support/mail.js";
 import { startReceiver } from "./support/net.js";
-import { startOidcIdp } from "./support/oidc-idp.js";
+import { startOidcIdp, type MockIdp } from "./support/oidc-idp.js";
 import { operationsOf } from "./support/operations.js";
 import { cloneTemplate, postType, type TemplateSpec } from "./support/template.js";
 import { lazyWorld, makeOrganization, makeWorkspace, marker, sleep, uniqueIp, type OrganizationFixture, type World } from "./support/world.js";
@@ -367,6 +367,170 @@ inv(
       expect(await yomi.userOrganizations(serverAdminSession, userId), "自動で作られた利用者が、X 以外の組織にも所属している").toEqual([x.id]);
       await yomi.reauthenticate(y.adminSession, y.admin);
       expectNotLeaked(await yomi.organizationMembersRaw(asSession(y.adminSession), y.id), address, "Y の所属者の一覧（X の入口で作られた利用者）");
+    } finally {
+      await idp.close();
+    }
+  },
+  180_000,
+);
+
+/** 組織 X のIdPを起動し、X の接続先に設定して、X にドメインを割り当てる（INV-ORG-12・13）。 */
+async function connectIdp(w: World, x: OrganizationFixture, domain: string): Promise<MockIdp> {
+  const { yomi, serverAdmin, serverAdminSession } = w;
+  const port = env.oidc.port + 1;
+  const client = { clientId: "yomi-inv-org", clientSecret: randomBytes(24).toString("hex") };
+  const idp = await startOidcIdp({ port, issuer: `http://127.0.0.1:${port}`, ...client });
+  try {
+    await yomi.reauthenticate(serverAdminSession, serverAdmin);
+    expectSuccess(await yomi.assignOrganizationDomainRaw(asSession(serverAdminSession), x.id, domain), "サーバー管理者による X へのドメインの割り当て");
+    await yomi.reauthenticate(x.adminSession, x.admin);
+    expectSuccess(await yomi.setOrganizationOidcRaw(asSession(x.adminSession), x.id, { issuer: idp.issuer, ...client }), "X の管理者による組織のOIDCの接続先の設定");
+    return idp;
+  } catch (e) {
+    await idp.close();
+    throw e;
+  }
+}
+
+inv(
+  "inv_org_12",
+  "組織のOIDCの接続先でログインしたセッションでは、ほかの組織のデータの読み書きも、サーバー管理者の操作も、ほかのログイン手段のひも付けもできない",
+  async () => {
+    const { w, x, y } = await organizations();
+    const { yomi } = w;
+    // 2人とも X と Y の両方のワークスペースの編集者。片方はサーバー管理者で、CMS側のパスキーも持つ（権限が最も強い場合）
+    const member = await yomi.createMember(x.ws.adminSession, x.ws.id, "editor");
+    const root = await yomi.createServerAdmin({ mfa: true });
+    await yomi.addExistingMember(x.ws.adminSession, x.ws.id, root, "editor");
+    for (const person of [member, root]) await yomi.addExistingMember(y.ws.adminSession, y.ws.id, person, "editor");
+    const ops = operationsOf(yomi);
+    const op = (name: string) => ops.find((o) => o.name === name)!;
+    const hidden = [y.id, y.slug, y.ws.id, y.ws.name];
+
+    const orgIdp = await connectIdp(w, x, `org12-${randomBytes(4).toString("hex")}.inv.test`);
+    try {
+      const instanceIdp = await startOidcIdp({ ...env.oidc });
+      try {
+        for (const [who, person] of [["編集者", member], ["サーバー管理者", root]] as const) {
+          // パスワードのセッションで、X のIdPのアカウントをひも付ける
+          const password = await yomi.login(person);
+          await yomi.reauthenticate(password, person);
+          const passkey = person === root ? await yomi.enrollPasskey(password, person) : null;
+          const identity = { sub: `sub-${randomBytes(8).toString("hex")}`, email: person.email, email_verified: true };
+          orgIdp.setNextLogin(identity);
+          await yomi.linkOidcIdentity(password, { organizationSlug: x.slug });
+          // Y のワークスペースの個人トークン（X の入口のセッションの一覧に出ないことを確かめる）
+          const yToken = await yomi.createPersonalToken(password, [y.ws.id]);
+
+          orgIdp.setNextLogin(identity);
+          const { session: sso } = await yomi.loginWithOidcRaw({ organizationSlug: x.slug });
+          if (passkey) await yomi.reauthenticateWithPasskey(sso, passkey);
+          const asSso = asSession(sso);
+          const asPassword = asSession(password);
+
+          // 対照: X の記事は読み書きできる
+          const own = await yomi.getEntryRaw(asSso, x.ws.id, x.ws.entryId);
+          expectSuccess(own, `${who}の、X の入口のセッションでの X の記事の取得`);
+          expect(own.text.includes(x.ws.secretMarker), `${who}が、X の入口のセッションで X の記事の中身を読めない`).toBe(true);
+          expectSuccess(
+            await yomi.createEntryRaw(asSso, x.ws.id, { title: marker("org12"), body: simpleBody("X の入口で書いた本文") }),
+            `${who}の、X の入口のセッションでの X の記事の作成`,
+          );
+
+          // ほかのログイン手段のひも付けは、始められない（対照: パスワードのセッションなら始められる）
+          for (const [entrance, options] of [["インスタンスの入口", {}], ["X の入口", { organizationSlug: x.slug }]] as const) {
+            expectRejected(await yomi.startOidcLinkRaw(asSso, options), `${who}の、X の入口のセッションでの${entrance}のひも付け`);
+            expectSuccess(await yomi.startOidcLinkRaw(asPassword, options), `${who}の、パスワードのセッションでの${entrance}のひも付け`);
+          }
+
+          // 個人トークンを発行しても、Y には届かない
+          expectRefused(await op("createPersonalToken").call(asSso, y.ws.target), `${who}の、X の入口のセッションでの Y の個人トークンの発行`);
+          const xToken = await yomi.createPersonalToken(sso, [x.ws.id]);
+          expectSuccess(await yomi.getEntryRaw(asBearer(xToken.secret), x.ws.id, x.ws.entryId), `${who}が X の入口で発行したトークンでの X の記事の取得`);
+          expectRejected(await yomi.getEntryRaw(asBearer(xToken.secret), y.ws.id, y.ws.entryId), `${who}が X の入口で発行したトークンでの Y の記事の取得`);
+
+          // 本人の情報と一覧に、Y のものが出ない（対照: パスワードのセッションの一覧には出る）
+          for (const self of ops.filter((o) => o.scope === "self" && !o.mutating)) {
+            const res = await self.call(asSso, x.ws.target);
+            expectSuccess(res, `${who}の、X の入口のセッションでの ${self.name}`);
+            for (const value of [...hidden, yToken.id]) expectNotLeaked(res, value, `${who}の、X の入口のセッションでの ${self.name}`);
+          }
+          const all = await op("listWorkspaces").call(asPassword, x.ws.target);
+          expect(all.text.includes(y.ws.id), `${who}の、パスワードのセッションのワークスペースの一覧に Y がない`).toBe(true);
+
+          // Y のワークスペースと組織に向けた操作は、どれも拒否され、Y のデータが漏れない
+          for (const o of ops.filter((candidate) => candidate.scope === "workspace")) {
+            const res = await o.call(asSso, y.ws.target);
+            expectRejected(res, `${who}の、X の入口のセッションでの Y への ${o.name}`);
+            expectNotLeaked(res, y.ws.secretMarker, `${who}の、X の入口のセッションでの Y への ${o.name}`);
+          }
+          const organizationReads = [
+            ["ワークスペースの一覧", await yomi.organizationWorkspacesRaw(asSso, y.id)],
+            ["所属者の一覧", await yomi.organizationMembersRaw(asSso, y.id)],
+            ["監査ログ", await yomi.organizationAuditLogRaw(asSso, y.id)],
+          ] as const;
+          for (const [label, res] of organizationReads) expectRejected(res, `${who}の、X の入口のセッションでの Y の${label}`);
+
+          // サーバー管理者の操作は、どれも拒否される
+          for (const o of ops.filter((candidate) => candidate.scope === "instance")) {
+            expectRejected(await o.call(asSso, x.ws.target), `${who}の、X の入口のセッションでの ${o.name}`);
+          }
+          expectRejected(await yomi.createOrganizationRaw(asSso, `inv-org12-${randomUUID().slice(0, 8)}`), `${who}の、X の入口のセッションでの組織の作成`);
+
+          // 対照: 拒否されたのはセッションが切れたためではない。同じ人のパスワードのセッションなら Y に届く
+          expectSuccess(await yomi.getEntryRaw(asSso, x.ws.id, x.ws.entryId), `${who}の、拒否の後の X の記事の取得`);
+          expectSuccess(await yomi.getEntryRaw(asPassword, y.ws.id, y.ws.entryId), `${who}の、パスワードのセッションでの Y の記事の取得`);
+          if (person === root) expectSuccess(await op("listUsers").call(asPassword, x.ws.target), "サーバー管理者の、パスワードのセッションでの利用者の一覧");
+        }
+      } finally {
+        await instanceIdp.close();
+      }
+    } finally {
+      await orgIdp.close();
+    }
+  },
+  300_000,
+);
+
+inv(
+  "inv_org_13",
+  "組織のOIDCの接続先で招待を承諾しても、サーバー管理者がその組織に割り当てたドメイン以外のメールアドレスでは、アカウントが作られない",
+  async () => {
+    const { w, x } = await organizations();
+    const { yomi, serverAdmin, serverAdminSession } = w;
+    const unique = () => randomBytes(6).toString("hex");
+    const assigned = `org13-${unique()}.inv.test`;
+    const idp = await connectIdp(w, x, assigned);
+    try {
+      const acceptAtX = async (email: string, invitationToken: string) => {
+        idp.setNextLogin({ sub: `sub-${unique()}`, email, email_verified: true });
+        return (await yomi.loginWithOidcRaw({ organizationSlug: x.slug, invitationToken })).session;
+      };
+      const invite = async (email: string) => {
+        await yomi.reauthenticate(x.adminSession, x.admin);
+        return yomi.inviteToOrganization(x.adminSession, x.id, email);
+      };
+      const listUsers = yomi.adminOperations.find((o) => o.name === "listUsers")!;
+      // インスタンスのJITのドメインと、割り当てたドメインのサブドメインも、割り当てたことにはならない
+      for (const domain of [`org13-none-${unique()}.inv.test`, `sub.${assigned}`, env.oidc.jitDomain]) {
+        const email = `org13-${unique()}@${domain}`;
+        const token = await invite(email);
+        expectRejected(await yomi.meRaw(asSession(await acceptAtX(email, token))), `${domain} のアドレスでの、X の入口での招待の承諾`);
+        await yomi.reauthenticate(serverAdminSession, serverAdmin);
+        const users = await listUsers.call(asSession(serverAdminSession), x.ws.target);
+        expectSuccess(users, "利用者の一覧");
+        expectNotLeaked(users, email, `${domain} のアドレスでの、X の入口での招待の承諾の後の利用者の一覧`);
+        // 対照: 断られたのは招待が無効だったためではない。同じ招待を、パスワードを決めて承諾できる
+        expectSuccess(await yomi.acceptInviteRaw(token, { newPassword: `inv-${randomUUID()}` }), `${domain} のアドレスでの、パスワードでの招待の承諾`);
+      }
+
+      // 対照: 割り当てたドメインなら、X の入口で招待を承諾でき、X に所属する
+      const email = `org13-${unique()}@${assigned}`;
+      const session = await acceptAtX(email, await invite(email));
+      expectSuccess(await yomi.meRaw(asSession(session)), "割り当てたドメインのアドレスでの、X の入口での招待の承諾");
+      const { userId } = await yomi.me(session);
+      await yomi.reauthenticate(serverAdminSession, serverAdmin);
+      expect(await yomi.userOrganizations(serverAdminSession, userId), "X の入口で招待を承諾した利用者の所属").toEqual([x.id]);
     } finally {
       await idp.close();
     }

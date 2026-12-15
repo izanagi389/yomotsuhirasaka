@@ -248,6 +248,8 @@ export interface LoginOptions {
   extras?: RequestExtras;
   /** 組織の短い名前。SSOのログインで、その組織のログイン用の入口（組織のIdP）を使う（M5、組織）。 */
   organizationSlug?: string;
+  /** 招待のトークン。SSOのログインで、新しい利用者として招待を承諾する。 */
+  invitationToken?: string;
 }
 
 export type WorkspaceRole = "admin" | "editor" | "author" | "viewer";
@@ -736,8 +738,10 @@ export interface YomiClient {
   enrollTotp(session: Session, creds: Credentials): Promise<string>;
   enrollPasskey(session: Session, creds: Credentials): Promise<PasskeyHandle>;
   reauthenticateWithPasskey(session: Session, passkey: PasskeyHandle): Promise<void>;
-  /** ログイン中の本人の操作で、擬似IdPの次のログインの身元をひも付ける。 */
-  linkOidcIdentity(session: Session): Promise<void>;
+  /** ログイン中の本人の操作で、擬似IdPの次のログインの身元をひも付ける。organizationSlug を渡せば、その組織のIdPにひも付ける。 */
+  linkOidcIdentity(session: Session, options?: { organizationSlug?: string }): Promise<void>;
+  /** IdPのアカウントのひも付けを始める（IdPには移動しない。応答をそのまま返す）。 */
+  startOidcLinkRaw(auth: Auth, options?: { organizationSlug?: string }): Promise<HttpResponse>;
   /** 擬似IdP（support/oidc-idp.ts）でSSOログインする。 */
   loginWithOidcRaw(options?: LoginOptions): Promise<{ response: HttpResponse; session: Session }>;
   /** 本人のログインの履歴（応答をそのまま返す）。 */
@@ -867,6 +871,8 @@ export interface YomiClient {
    * 組織の管理者にする（session はサーバー管理者か、その組織の管理者）。
    */
   createOrganizationAdmin(session: Session, organizationId: string): Promise<Member>;
+  /** 組織に招待し、届いた招待のトークンを返す（組織の管理者と再認証）。成功しなければ失敗する。 */
+  inviteToOrganization(session: Session, organizationId: string, email: string): Promise<string>;
   /** 組織の管理者が、自分にその組織のワークスペースのロールを付ける（応答をそのまま返す）。 */
   grantOwnWorkspaceRoleRaw(auth: Auth, organizationId: string, workspaceId: string, role: WorkspaceRole): Promise<HttpResponse>;
   /** 組織のワークスペースの一覧・所属者の一覧・監査ログ・監査ログのダウンロード・通知（応答をそのまま返す）。 */
