@@ -556,3 +556,94 @@ async fn resets_do_not_reach_people_of_other_organizations() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn failed_reauth_is_counted_per_entrance() {
+    with_scratch(|app, migration| async move {
+        let server = start(config(&app, &migration)).await;
+        let (_, root) = user(&server, "root@example.test", true, true).await;
+        let x = organization(&server, &root, "xorg").await;
+        let y = organization(&server, &root, "yorg").await;
+        let email = "victim@example.test";
+        let (id, password) = user(&server, email, false, false).await;
+        insert_membership(&server.pool, x.ws, id, "editor").await;
+        insert_membership(&server.pool, y.ws, id, "editor").await;
+        let (secret, _) = enroll(&server, &password).await;
+        let reauth = async |s: &Login, code: String| {
+            forget_used_steps(&server.pool, email).await;
+            let body = Some(json!({ "totpCode": code }));
+            call(&server, s, "POST", "/session/reauth", body)
+                .await
+                .status
+        };
+        // 遠い過去のコード（形は正しいが通らない）
+        let wrong = || code(&secret, -100_000);
+
+        // X の入口で失敗を続けると、正しいコードも通らなくなる。新しいセッションにしても同じ（総当たりを止める）
+        let s = entrance_session(&server, id, x.id, "oidc").await;
+        for _ in 0..5 {
+            assert_eq!(reauth(&s, wrong()).await, 403);
+        }
+        assert_eq!(reauth(&s, code(&secret, 0)).await, 403);
+        let s2 = entrance_session(&server, id, x.id, "oidc").await;
+        assert_eq!(reauth(&s2, code(&secret, 0)).await, 403);
+
+        // 本人のログインと再認証、ほかの組織の入口は止まらない
+        let own = login_with_totp(&server, email, &secret).await;
+        assert_eq!(reauth(&own, code(&secret, 0)).await, 204);
+        let in_y = entrance_session(&server, id, y.id, "oidc").await;
+        assert_eq!(reauth(&in_y, code(&secret, 0)).await, 204);
+        // 本人の成功で、X の入口の待ち時間は消えない
+        assert_eq!(reauth(&s2, code(&secret, 0)).await, 403);
+
+        // 待ち時間を過ぎれば通り、失敗の記録が消える
+        sqlx::query("UPDATE yomi.entrance_second_factor_failures SET blocked_until = now()")
+            .execute(&server.pool)
+            .await
+            .unwrap();
+        assert_eq!(reauth(&s2, code(&secret, 0)).await, 204);
+        assert_eq!(reauth(&s2, wrong()).await, 403);
+        assert_eq!(reauth(&s2, code(&secret, 0)).await, 204);
+
+        // 逆に、アカウントの失敗は、入口での成功では消えない（今までどおり、ログインも止まる）
+        for _ in 0..5 {
+            assert_eq!(reauth(&own, wrong()).await, 403);
+        }
+        assert_eq!(reauth(&s2, code(&secret, 0)).await, 204);
+        assert_eq!(reauth(&own, code(&secret, 0)).await, 403);
+        let res = login_raw(&server, email, PASSWORD, "198.18.50.1").await;
+        assert_eq!(res.status, 401, "{}", res.body);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn admin_requests_are_counted_per_entrance() {
+    with_scratch(|app, migration| async move {
+        let mut cfg = config(&app, &migration);
+        cfg.limits.admin_requests_per_user_per_minute = 30;
+        let server = start(cfg).await;
+        let (_, root) = user(&server, "root@example.test", true, true).await;
+        let x = organization(&server, &root, "xorg").await;
+        let y = organization(&server, &root, "yorg").await;
+        let (id, own) = user(&server, "victim@example.test", false, false).await;
+        insert_membership(&server.pool, x.ws, id, "editor").await;
+        insert_membership(&server.pool, y.ws, id, "editor").await;
+        let status = async |s: &Login| call(&server, s, "GET", "/me", None).await.status;
+
+        // X の入口で上限まで送ると、その入口では、新しいセッションにしても断られる
+        let in_x = entrance_session(&server, id, x.id, "oidc").await;
+        for _ in 0..30 {
+            assert_eq!(status(&in_x).await, 200);
+        }
+        assert_eq!(status(&in_x).await, 429);
+        let again = entrance_session(&server, id, x.id, "oidc").await;
+        assert_eq!(status(&again).await, 429);
+
+        // 本人のパスワードのセッションと、ほかの組織の入口は止まらない
+        assert_eq!(status(&own).await, 200);
+        let in_y = entrance_session(&server, id, y.id, "oidc").await;
+        assert_eq!(status(&in_y).await, 200);
+    })
+    .await;
+}

@@ -26,6 +26,7 @@ use super::extract::{
     mfa_setup_pending, refuse_organization_session, require_cookie_session,
 };
 use crate::audit::{self, action};
+use crate::auth::throttle::SecondFactorCounter;
 use crate::auth::{devices, mfa, passkeys, password, session, throttle, users};
 use crate::locale::Locale;
 use crate::mail::notify::Event;
@@ -167,20 +168,46 @@ async fn settle(
 
 /// 2段目（多要素認証のコードと再認証）の結果を記録する。パスワードの失敗の待ち時間は見ない
 /// （パスワードを知らない人に、ログイン中の人の再認証を止めさせない）。パスワードの成功では、この記録は消えない。
+/// 待ち時間中かは、確かめる前に [`second_factor_allowed`] で見ておく。
 async fn settle_second_factor(
     state: &AppState,
     record: &users::LoginRecord,
+    counter: SecondFactorCounter,
     matched: bool,
 ) -> anyhow::Result<bool> {
-    if record.disabled || record.second_factor_blocked {
-        return Ok(false);
-    }
-    if matched {
-        throttle::record_second_factor_success(&state.pool, record.id).await?;
-    } else {
-        throttle::record_second_factor_failure(&state.pool, record.id).await?;
+    let (pool, user) = (&state.pool, record.id);
+    match (counter, matched) {
+        (SecondFactorCounter::Account, true) => {
+            throttle::record_second_factor_success(pool, user).await?;
+        }
+        (SecondFactorCounter::Account, false) => {
+            throttle::record_second_factor_failure(pool, user).await?;
+        }
+        (SecondFactorCounter::Entrance(org), true) => {
+            throttle::record_entrance_second_factor_success(pool, user, org).await?;
+        }
+        (SecondFactorCounter::Entrance(org), false) => {
+            throttle::record_entrance_second_factor_failure(pool, user, org).await?;
+        }
     }
     Ok(matched)
+}
+
+/// 2段目を確かめてよいか（無効にされた利用者と、待ち時間中は確かめない）。
+async fn second_factor_allowed(
+    state: &AppState,
+    record: &users::LoginRecord,
+    counter: SecondFactorCounter,
+) -> anyhow::Result<bool> {
+    if record.disabled {
+        return Ok(false);
+    }
+    Ok(!match counter {
+        SecondFactorCounter::Account => record.second_factor_blocked,
+        SecondFactorCounter::Entrance(org) => {
+            throttle::entrance_second_factor_blocked(&state.pool, record.id, org).await?
+        }
+    })
 }
 
 /// 新しいパスワードが漏えいの一覧に載っていれば断る（照会を有効にしたときだけ。Q170）。
@@ -234,13 +261,19 @@ async fn check_password(
 }
 
 /// セッションを持つ本人のパスワードを確かめる（再認証とパスワードの変更）。数え方は2段目と同じ。
+/// 組織の入口のセッションでは、どちらも先に断るので、ここには来ない（数えるのはアカウントだけでよい）。
 async fn check_session_password(
     state: &AppState,
     record: &users::LoginRecord,
     presented: String,
 ) -> anyhow::Result<bool> {
     let matched = password::verify(presented, record.password_hash.clone()).await?;
-    settle_second_factor(state, record, matched).await
+    let counter = SecondFactorCounter::Account;
+    // 待ち時間中も照合は済ませてから断る（応答時間で、待ち時間中かを見分けさせない）
+    if !second_factor_allowed(state, record, counter).await? {
+        return Ok(false);
+    }
+    settle_second_factor(state, record, counter, matched).await
 }
 
 /// 多要素認証の2段目（TOTPのコード・復旧コード・パスキーの応答のどれか1つ）。
@@ -260,8 +293,9 @@ async fn check_second_factor(
     record: &users::LoginRecord,
     factor: SecondFactor,
     challenge: (Uuid, passkeys::Purpose),
+    counter: SecondFactorCounter,
 ) -> anyhow::Result<bool> {
-    if record.disabled || record.second_factor_blocked || !record.mfa_enabled {
+    if !record.mfa_enabled || !second_factor_allowed(state, record, counter).await? {
         return Ok(false);
     }
     let matched = match (factor.totp_code, factor.recovery_code, factor.passkey) {
@@ -286,7 +320,7 @@ async fn check_second_factor(
         },
         _ => false,
     };
-    settle_second_factor(state, record, matched).await
+    settle_second_factor(state, record, counter, matched).await
 }
 
 fn device_cookie(value: &str) -> HeaderValue {
@@ -469,6 +503,7 @@ pub async fn login_mfa(
         &record,
         factor,
         (pending_id, passkeys::Purpose::Login),
+        SecondFactorCounter::Account,
     )
     .await?
     {
@@ -650,6 +685,7 @@ pub async fn reauth(
                 &record,
                 factor,
                 (current.id, passkeys::Purpose::Reauth),
+                SecondFactorCounter::of(&current),
             )
             .await?
         }

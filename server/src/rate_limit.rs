@@ -40,6 +40,9 @@ pub enum Subject {
     AnswerTest { workspace: Uuid, user: Uuid },
     /// 管理APIの利用者ごとの回数（1分あたり）。
     AdminUser(Uuid),
+    /// 組織の入口のセッションと、そこで発行したトークンの、管理APIの利用者ごとの回数（1分あたり）。
+    /// 組織の管理者は所属者のログインを偽れるので、本人のほかのセッションの枠（[`Self::AdminUser`]）を使わせない。
+    AdminEntranceUser { organization: Uuid, user: Uuid },
     /// 管理APIのワークスペースごとの回数（1分あたり）。
     AdminWorkspace(Uuid),
     /// クエリの新規登録の回数（1分あたり）。
@@ -88,6 +91,10 @@ impl Subject {
             | Self::WebhookTest {
                 workspace: a,
                 webhook: b,
+            }
+            | Self::AdminEntranceUser {
+                organization: a,
+                user: b,
             } => {
                 h.update(a.as_bytes());
                 h.update(b.as_bytes());
@@ -127,6 +134,7 @@ impl Subject {
             Self::LoginIp(_) => 10,
             Self::InvalidKeyIp(_) => 11,
             Self::MediaIp(_) => 12,
+            Self::AdminEntranceUser { .. } => 13,
         }
     }
 }
@@ -348,6 +356,15 @@ mod tests {
             Subject::Workspace(a),
             Subject::AdminWorkspace(a),
             Subject::QueryRegistration(a),
+            Subject::AdminUser(k),
+            Subject::AdminEntranceUser {
+                organization: a,
+                user: k,
+            },
+            Subject::AdminEntranceUser {
+                organization: b,
+                user: k,
+            },
             Subject::Visitor {
                 workspace: a,
                 visitor: [0; 32],
