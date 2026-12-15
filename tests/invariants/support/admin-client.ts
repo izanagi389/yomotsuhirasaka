@@ -141,7 +141,7 @@ export function connectAdmin(baseUrl: string, todo: (what: string) => never): Yo
     const cookies = new Map(options.cookies ?? []);
     const setCookieHeaders: string[] = [];
     const result = (response: HttpResponse, csrfToken = "") => ({ response, session: { cookies, csrfToken, setCookieHeaders } });
-    const start = await request("POST", `${ADMIN}/session/oidc/start`, { body: {}, cookies, extras: options.extras });
+    const start = await request("POST", `${ADMIN}/session/oidc/start`, { body: { invitationToken: options.invitationToken }, cookies, extras: options.extras });
     applySetCookies(cookies, start.setCookies);
     setCookieHeaders.push(...start.setCookies);
     if (!isSuccess(start)) return result(start);
@@ -1543,11 +1543,11 @@ export function connectAdmin(baseUrl: string, todo: (what: string) => never): Yo
     setOrganizationLlmRaw: (auth: Auth, organizationId: string, body: WorkspaceLlm | Record<string, unknown>) =>
       request("PUT", `${ADMIN}/organizations/${organizationId}/llm`, { auth, body }),
     getOrganizationLlmRaw: (auth: Auth, organizationId: string) => request("GET", `${ADMIN}/organizations/${organizationId}/llm`, { auth }),
+    inviteToOrganization: (s: Session, organizationId: string, email: string): Promise<string> =>
+      tokenOfInvitation(email, () => request("POST", `${ADMIN}/organizations/${organizationId}/invitations`, { auth: session(s), body: { email } })),
     async createOrganizationAdmin(s: Session, organizationId: string): Promise<Member> {
       const email = `org-admin-${randomUUID().slice(0, 12)}@inv.test`;
-      const token = await tokenOfInvitation(email, () =>
-        request("POST", `${ADMIN}/organizations/${organizationId}/invitations`, { auth: session(s), body: { email } }),
-      );
+      const token = await implemented.inviteToOrganization(s, organizationId, email);
       const password = `inv-${randomUUID()}`;
       const accepted = ensure("組織への招待の承諾", await acceptInviteRaw(token, { newPassword: password }));
       const { userId } = JSON.parse(accepted.text) as { userId?: unknown };
@@ -1682,8 +1682,12 @@ export function connectAdmin(baseUrl: string, todo: (what: string) => never): Yo
       ensure("パスキーでの再認証", await request("POST", `${ADMIN}/session/reauth`, { auth: session(s), body: { passkey: assertion } }));
     },
     loginWithOidcRaw,
-    async linkOidcIdentity(s: Session): Promise<void> {
-      const start = ensure("SSOのひも付けの開始", await request("POST", `${ADMIN}/me/identities/oidc/start`, { auth: session(s) }));
+    async startOidcLinkRaw(auth: Auth, options: { organizationSlug?: string } = {}): Promise<HttpResponse> {
+      if (options.organizationSlug !== undefined) return todo("YomiClient.startOidcLinkRaw（組織の入口）");
+      return request("POST", `${ADMIN}/me/identities/oidc/start`, { auth });
+    },
+    async linkOidcIdentity(s: Session, options: { organizationSlug?: string } = {}): Promise<void> {
+      const start = ensure("SSOのひも付けの開始", await implemented.startOidcLinkRaw(session(s), options));
       // IdPからの戻り（別のサイトからの移動）では、SameSite=Strict のセッションのCookieは送られない
       const flowCookies = new Map<string, string>();
       applySetCookies(flowCookies, start.setCookies);
