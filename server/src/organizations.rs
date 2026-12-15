@@ -109,19 +109,23 @@ pub fn valid_name(name: &str) -> bool {
         && !name.chars().any(char::is_control)
 }
 
-/// そのワークスペースの組織の管理者か。
+/// そのワークスペースの組織の管理者か。`within` があれば、その組織のワークスペースだけを見る
+/// （組織の入口のセッション。INV-ORG-12）。
 pub async fn is_admin_of_workspace(
     executor: impl PgExecutor<'_>,
     workspace_id: Uuid,
     user_id: Uuid,
+    within: Option<Uuid>,
 ) -> Result<bool> {
     Ok(sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM yomi.workspaces w
                         JOIN yomi.organization_admins oa ON oa.organization_id = w.organization_id
-                        WHERE w.id = $1 AND oa.user_id = $2)",
+                        WHERE w.id = $1 AND oa.user_id = $2
+                          AND ($3::uuid IS NULL OR w.organization_id = $3))",
     )
     .bind(workspace_id)
     .bind(user_id)
+    .bind(within)
     .fetch_one(executor)
     .await?)
 }

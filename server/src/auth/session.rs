@@ -4,6 +4,7 @@
 //! - 無操作の期限と絶対的な期限の両方を設ける。時刻の比較はDBの時計で行う。
 //! - 利用者が無効にされたら、セッションは直ちに使えなくなる（照合のたびに利用者の状態を見る）。
 //! - 権限（ロールや所属）はセッションに保存しない。必要なときに、その時点の状態と照合する。
+//! - 組織の入口でログインしたセッションは、入口の組織を記録し、その組織の外には届かせない（INV-ORG-12）。
 
 use anyhow::Result;
 use sqlx::{PgExecutor, PgPool};
@@ -32,14 +33,18 @@ pub struct Current {
     pub id: Uuid,
     pub user_id: Uuid,
     pub email: String,
+    /// サーバー管理者として扱うか。組織の入口のセッションとトークンでは、本人がサーバー管理者でも false（INV-ORG-12）。
     pub is_server_admin: bool,
+    /// 組織の入口でログインしたセッション（と、そこで発行した個人トークン）の、入口の組織。届く範囲はこの組織だけ。
+    pub entrance_organization_id: Option<Uuid>,
     /// 多要素認証（TOTPかパスキー）を設定しているか。
     pub mfa_enabled: bool,
     /// CMS側のパスキーを登録しているか。
     pub has_passkey: bool,
     /// 外部のOIDC/SSOでログインしたセッションか（個人トークンでは false）。
     pub sso: bool,
-    /// サーバー管理者か、どこかのワークスペースの管理者か（照合した時点の状態）。
+    /// サーバー管理者か、どこかのワークスペースか組織の管理者か（照合した時点の状態）。
+    /// 組織の入口のセッションでは、その組織の中だけを見る（ほかの組織での立場を推測させない）。
     pub admin_anywhere: bool,
     /// 本人が設定した言語（未設定なら None。Q198）。
     pub locale: Option<crate::locale::Locale>,
@@ -51,6 +56,8 @@ pub struct Current {
     pub reauth_seconds_left: i64,
     /// 最後の本人確認から、再認証が有効な時間内か（方法は問わない）。
     authenticated_recently: bool,
+    /// 最後の再認証が、CMS側の多要素認証（パスキー・TOTP・復旧コード）か（時間は問わない）。
+    second_factor_confirmed: bool,
     /// 個人トークンで認証したときの、トークンの範囲（Cookieのセッションなら None）。
     pub grant: Option<TokenGrant>,
     csrf_hash: Vec<u8>,
@@ -86,11 +93,36 @@ impl Current {
     /// パスキーを登録してよいか。再認証が有効なら登録できる。
     /// 多要素認証が1つもないSSOの利用者は、確かめる要素がないので、IdPでのログインの直後なら登録できる。
     /// TOTPなどがあれば、その確認を求める（IdPのアカウントだけを奪っても、CMS側の多要素認証を素通りさせない）。
+    /// 組織の入口のセッションでは、IdPでの再認証だけでは、多要素認証を設定した人のパスキーを増やせない。
     pub fn may_enroll_passkey(&self) -> bool {
+        if self.entrance_organization_id.is_some() {
+            return self.authenticated_recently
+                && (!self.mfa_enabled || self.second_factor_confirmed);
+        }
         self.reauth_fresh
             || (self.sso
                 && self.authenticated_recently
                 && (!self.mfa_enabled || self.reauth_by_code))
+    }
+
+    /// 多要素認証を変える前の再認証を満たしているか。
+    /// 組織の入口のセッションでは、CMS側の多要素認証での確認を求める（組織の管理者は、IdPでのログインも再認証も偽れる）。
+    pub fn may_change_mfa(&self) -> bool {
+        self.reauth_fresh
+            && (self.entrance_organization_id.is_none() || self.second_factor_confirmed)
+    }
+
+    /// IdPでの再ログインで再認証できるか。SSOでログインした、管理者でない人だけ（管理者はパスキー。Q131）。
+    /// 組織の入口のセッションは、その組織のIdPで再認証する。その入口ができるまでは使えない
+    /// （インスタンスのIdPでの再ログインは、組織の入口のセッションの本人確認にしない）。
+    pub fn idp_reauth_allowed(&self) -> bool {
+        self.sso && !self.admin_anywhere && self.entrance_organization_id.is_none()
+    }
+
+    /// その組織に届くか（組織の入口のセッションは、入口の組織だけ。INV-ORG-12）。所属や権限は別に確かめる。
+    pub fn reaches_organization(&self, organization_id: Uuid) -> bool {
+        self.entrance_organization_id
+            .is_none_or(|entrance| entrance == organization_id)
     }
 
     pub fn csrf_matches(&self, presented: &str) -> bool {
@@ -105,6 +137,7 @@ impl Current {
         is_server_admin: bool,
         mfa_enabled: bool,
         locale: Option<crate::locale::Locale>,
+        entrance_organization_id: Option<Uuid>,
         grant: TokenGrant,
     ) -> Self {
         Self {
@@ -112,6 +145,7 @@ impl Current {
             user_id,
             email,
             is_server_admin,
+            entrance_organization_id,
             mfa_enabled,
             // 個人トークンでは、パスキーの有無とSSOは使わない（管理操作の判定は mfa_enabled で行う）
             has_passkey: false,
@@ -122,6 +156,7 @@ impl Current {
             reauth_by_code: false,
             reauth_seconds_left: 0,
             authenticated_recently: false,
+            second_factor_confirmed: false,
             grant: Some(grant),
             csrf_hash: Vec::new(),
         }
@@ -238,7 +273,7 @@ pub async fn resolve_mfa_pending(pool: &PgPool, presented: &str) -> Result<Optio
 }
 
 /// `(id, user_id, email, is_server_admin, mfa_enabled, locale, csrf_hash, authenticated_recently, stale,`
-/// ` reauth_seconds_left, has_passkey, sso, reauth_method, admin_anywhere)`
+/// ` reauth_seconds_left, has_passkey, sso, reauth_method, admin_anywhere, entrance_organization_id)`
 type ResolvedRow = (
     Uuid,
     Uuid,
@@ -254,6 +289,7 @@ type ResolvedRow = (
     bool,
     Option<String>,
     bool,
+    Option<Uuid>,
 );
 
 /// Cookieで受け取ったセッションIDを照合する。無効なら None。
@@ -263,22 +299,29 @@ pub async fn resolve(
     config: &SessionConfig,
 ) -> Result<Option<Current>> {
     let row: Option<ResolvedRow> = sqlx::query_as(crate::sql!(
-        "SELECT s.id, s.user_id, u.email, u.is_server_admin, {}, u.locale, s.csrf_hash,
+        "SELECT s.id, s.user_id, u.email, u.is_server_admin AND s.entrance_organization_id IS NULL, {}, u.locale, s.csrf_hash,
                 s.authenticated_at > now() - make_interval(secs => $3),
                 s.last_seen_at < now() - make_interval(secs => $4),
                 GREATEST(0, floor(extract(epoch FROM s.authenticated_at + make_interval(secs => $3) - now())))::bigint,
                 EXISTS (SELECT 1 FROM yomi.passkeys pk WHERE pk.user_id = u.id),
                 s.auth_method = 'oidc',
                 s.reauth_method,
-                u.is_server_admin OR EXISTS (SELECT 1 FROM yomi.memberships m WHERE m.user_id = u.id AND m.role = 'admin')
-                    OR EXISTS (SELECT 1 FROM yomi.organization_admins oa WHERE oa.user_id = u.id)
+                (u.is_server_admin AND s.entrance_organization_id IS NULL)
+                    OR EXISTS (SELECT 1 FROM yomi.memberships m WHERE m.user_id = u.id AND m.role = 'admin'
+                               AND (s.entrance_organization_id IS NULL OR m.organization_id = s.entrance_organization_id))
+                    OR EXISTS (SELECT 1 FROM yomi.organization_admins oa WHERE oa.user_id = u.id
+                               AND (s.entrance_organization_id IS NULL OR oa.organization_id = s.entrance_organization_id)),
+                s.entrance_organization_id
          FROM yomi.sessions s JOIN yomi.users u ON u.id = s.user_id
          WHERE s.token_hash = $1
            AND NOT s.mfa_pending
            AND s.revoked_at IS NULL
            AND s.expires_at > now()
            AND s.last_seen_at > now() - make_interval(secs => $2)
-           AND NOT u.disabled",
+           AND NOT u.disabled
+           AND (s.entrance_organization_id IS NULL
+                OR EXISTS (SELECT 1 FROM yomi.organization_members om
+                           WHERE om.organization_id = s.entrance_organization_id AND om.user_id = u.id))",
         crate::auth::mfa::MFA_ENABLED_U
     ))
     .bind(token::digest(presented))
@@ -302,6 +345,7 @@ pub async fn resolve(
         sso,
         reauth_method,
         admin_anywhere,
+        entrance_organization_id,
     )) = row
     else {
         return Ok(None);
@@ -319,6 +363,7 @@ pub async fn resolve(
         user_id,
         email,
         is_server_admin,
+        entrance_organization_id,
         mfa_enabled,
         has_passkey,
         sso,
@@ -329,6 +374,10 @@ pub async fn resolve(
             && matches!(reauth_method.as_deref(), Some("totp" | "recovery")),
         reauth_seconds_left: if reauth_fresh { reauth_seconds_left } else { 0 },
         authenticated_recently,
+        second_factor_confirmed: matches!(
+            reauth_method.as_deref(),
+            Some("totp" | "recovery" | "passkey")
+        ),
         grant: None,
         csrf_hash,
     }))
@@ -369,11 +418,14 @@ pub async fn take_csrf_handoff(pool: &PgPool, session_id: Uuid) -> Result<Option
     Ok((done.rows_affected() == 1).then_some(csrf))
 }
 
-/// セッションが有効か（失効・期限切れでない）。
+/// セッションが有効か（失効・期限切れでなく、組織の入口のセッションなら、いまもその組織に所属している）。
 pub async fn is_active(pool: &PgPool, session_id: Uuid, user_id: Uuid) -> Result<bool> {
     Ok(sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM yomi.sessions WHERE id = $1 AND user_id = $2
-                        AND NOT mfa_pending AND revoked_at IS NULL AND expires_at > now())",
+        "SELECT EXISTS (SELECT 1 FROM yomi.sessions s WHERE s.id = $1 AND s.user_id = $2
+                        AND NOT s.mfa_pending AND s.revoked_at IS NULL AND s.expires_at > now()
+                        AND (s.entrance_organization_id IS NULL
+                             OR EXISTS (SELECT 1 FROM yomi.organization_members om
+                                        WHERE om.organization_id = s.entrance_organization_id AND om.user_id = s.user_id)))",
     )
     .bind(session_id)
     .bind(user_id)
@@ -402,13 +454,16 @@ pub async fn revoke_presented(pool: &PgPool, presented: &str) -> Result<()> {
 }
 
 /// 本人のセッションを1つ失効させる。本人のものでなければ false。
-pub async fn revoke_own(pool: &PgPool, user_id: Uuid, session_id: Uuid) -> Result<bool> {
+/// 組織の入口のセッションからは、同じ入口のセッションだけを失効させられる（`list_active` に出るもの）。
+pub async fn revoke_own(pool: &PgPool, current: &Current, session_id: Uuid) -> Result<bool> {
     let done = sqlx::query(
         "UPDATE yomi.sessions SET revoked_at = now()
-         WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL AND expires_at > now()",
+         WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL AND expires_at > now()
+           AND ($3::uuid IS NULL OR entrance_organization_id = $3)",
     )
     .bind(session_id)
-    .bind(user_id)
+    .bind(current.user_id)
+    .bind(current.entrance_organization_id)
     .execute(pool)
     .await?;
     Ok(done.rows_affected() == 1)
@@ -425,6 +480,24 @@ pub async fn revoke_others<'e>(
         .bind(keep)
         .execute(executor)
         .await?;
+    Ok(())
+}
+
+/// 組織から外した利用者の、その組織の入口のセッションをすべて失効させる（所属は照合のたびにも確かめるが、
+/// 後でもう一度所属したときに、前のセッションを生き返らせない）。
+pub async fn revoke_entrance<'e>(
+    executor: impl PgExecutor<'e>,
+    user_id: Uuid,
+    organization_id: Uuid,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE yomi.sessions SET revoked_at = now()
+         WHERE user_id = $1 AND entrance_organization_id = $2 AND revoked_at IS NULL",
+    )
+    .bind(user_id)
+    .bind(organization_id)
+    .execute(executor)
+    .await?;
     Ok(())
 }
 
@@ -450,11 +523,10 @@ pub struct Summary {
     pub current: bool,
 }
 
-/// 本人の有効なセッションの一覧（新しい順）。
+/// 本人の有効なセッションの一覧（新しい順）。組織の入口のセッションには、同じ入口のものだけを出す。
 pub async fn list_active(
     pool: &PgPool,
-    user_id: Uuid,
-    current: Uuid,
+    current: &Current,
     config: &SessionConfig,
 ) -> Result<Vec<Summary>> {
     const RFC3339: &str = r#"'YYYY-MM-DD"T"HH24:MI:SS"Z"'"#;
@@ -466,11 +538,13 @@ pub async fn list_active(
          FROM yomi.sessions
          WHERE user_id = $1 AND NOT mfa_pending AND revoked_at IS NULL AND expires_at > now()
            AND last_seen_at > now() - make_interval(secs => $2)
+           AND ($3::uuid IS NULL OR entrance_organization_id = $3)
          ORDER BY created_at DESC"
     );
     let rows: Vec<(Uuid, String, String, String)> = sqlx::query_as(sql)
-        .bind(user_id)
+        .bind(current.user_id)
         .bind(f64::from(config.idle_timeout_seconds))
+        .bind(current.entrance_organization_id)
         .fetch_all(pool)
         .await?;
     Ok(rows
@@ -480,7 +554,7 @@ pub async fn list_active(
             created_at,
             last_seen_at,
             expires_at,
-            current: id == current,
+            current: id == current.id,
         })
         .collect())
 }

@@ -21,6 +21,7 @@ use super::error::ApiError;
 use super::extract::{AuthSession, JsonBody};
 use crate::access::{self, Role};
 use crate::audit::{self, action};
+use crate::auth::{personal_tokens, session};
 use crate::invitations;
 use crate::organizations;
 
@@ -125,6 +126,8 @@ pub async fn remove_member(
         return Err(ApiError::not_found());
     }
     invitations::revoke_involving_in_organization(&mut *tx, org, user).await?;
+    session::revoke_entrance(&mut *tx, user, org).await?;
+    personal_tokens::revoke_entrance(&mut *tx, user, org).await?;
     for (ws, _) in workspaces {
         audit::record(
             &mut *tx,

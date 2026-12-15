@@ -115,6 +115,7 @@ pub async fn list_workspaces(
          LEFT JOIN yomi.workspace_settings s ON s.workspace_id = w.id
          WHERE (m.user_id IS NOT NULL OR $2)
            AND ($3::uuid[] IS NULL OR w.id = ANY ($3))
+           AND ($4::uuid IS NULL OR w.organization_id = $4)
          ORDER BY w.created_at, w.id"
     ))
     .bind(current.user_id)
@@ -122,6 +123,8 @@ pub async fn list_workspaces(
     .bind(access::acts_as_server_admin(&current))
     // 個人トークンなら、選んだワークスペースだけ
     .bind(current.grant.as_ref().map(|g| g.workspaces.clone()))
+    // 組織の入口のセッションなら、その組織のものだけ（INV-ORG-12）
+    .bind(current.entrance_organization_id)
     .fetch_all(&state.pool)
     .await
     .map_err(anyhow::Error::from)?;
@@ -197,7 +200,7 @@ pub async fn delete_workspace(
     match access::organization_admin(&state.pool, &current, organization_id).await? {
         Ok(_) => {}
         Err(access::Denied::NotFound)
-            if access::role_in(&state.pool, id, current.user_id)
+            if access::own_role_in(&state.pool, id, &current)
                 .await?
                 .is_some() =>
         {
@@ -282,7 +285,7 @@ pub async fn create_workspace(
 ) -> Result<(StatusCode, Json<WorkspaceInfo>), ApiError> {
     let organization_id = match req.organization_id {
         Some(id) => id,
-        None => crate::organizations::default_id(&state.pool).await?,
+        None => access::default_organization(&state.pool, &current).await?,
     };
     // ほかの組織を指したときは、存在しない組織と同じ404（INV-ORG-01）
     access::organization_admin(&state.pool, &current, organization_id).await??;

@@ -14,6 +14,7 @@ use anyhow::Result;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use super::session::Current;
 use super::token;
 
 /// 端末のCookieの名前。
@@ -192,18 +193,20 @@ pub struct Entry {
 
 type EntryRow = (String, String, String, Option<String>, bool);
 
-/// 本人のログインの履歴（新しい順。保存期間の内側だけ）。
-pub async fn list(pool: &PgPool, user_id: Uuid, retention_seconds: u32) -> Result<Vec<Entry>> {
+/// 本人のログインの履歴（新しい順。保存期間の内側だけ）。組織の入口のセッションには、同じ入口のログインだけを出す。
+pub async fn list(pool: &PgPool, current: &Current, retention_seconds: u32) -> Result<Vec<Entry>> {
     let rows: Vec<EntryRow> = sqlx::query_as(crate::sql!(
         "SELECT to_char(created_at AT TIME ZONE 'UTC', {RFC3339}), host(ip), browser, country, new_device
          FROM yomi.login_history
          WHERE user_id = $1 AND created_at >= now() - make_interval(secs => $2)
+           AND ($4::uuid IS NULL OR entrance_organization_id = $4)
          ORDER BY created_at DESC
          LIMIT $3"
     ))
-    .bind(user_id)
+    .bind(current.user_id)
     .bind(f64::from(retention_seconds))
     .bind(LIST_LIMIT)
+    .bind(current.entrance_organization_id)
     .fetch_all(pool)
     .await?;
     Ok(rows

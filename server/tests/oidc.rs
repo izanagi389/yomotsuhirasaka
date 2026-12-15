@@ -718,3 +718,54 @@ async fn sso_login_replaces_the_session_presented_before() {
     })
     .await;
 }
+
+/// 組織の入口のひも付けとセッションは、インスタンスのIdPの入口では使えない（INV-ORG-12）。
+#[tokio::test]
+async fn organization_entrances_are_separate_from_the_instance_entrance() {
+    with_scratch(|app, migration| async move {
+        let idp = start_idp().await;
+        let server = start(oidc_config(&app, &migration, &idp)).await;
+        let email = format!("entrance@{JIT_DOMAIN}");
+        let claims = json!({"sub": "s-entrance", "email": email, "email_verified": true});
+        let login = async || run_flow(&server, &idp, LOGIN, "{}", &[], claims.clone()).await;
+        let s = complete(&server, &login().await).await;
+
+        // 既定の組織の入口でログインしたセッションは、インスタンスのIdPでは再認証できない
+        let reauth = async || {
+            send(
+                &server,
+                "POST",
+                "/api/admin/session/reauth/oidc",
+                &s,
+                Some("{}"),
+            )
+            .await
+        };
+        assert_eq!(reauth().await.status, 200);
+        for table in ["sessions", "external_identities"] {
+            let sql = format!(
+                "UPDATE yomi.{table} SET entrance_organization_id =
+                     (SELECT id FROM yomi.organizations WHERE is_default)"
+            );
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .execute(&server.pool)
+                .await
+                .unwrap();
+        }
+        let res = reauth().await;
+        assert_eq!(
+            (res.status, res.json_str("error").as_deref()),
+            (422, Some("reauth_method_not_allowed"))
+        );
+
+        // 発行者と sub が同じでも、組織の入口のひも付けでは、インスタンスの入口からログインできない
+        let res = login().await;
+        assert!(
+            location(&res).contains("error=not_registered"),
+            "{}",
+            location(&res)
+        );
+        assert!(cookie_value(&res, "__Host-yomi_session").is_none());
+    })
+    .await;
+}

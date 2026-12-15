@@ -25,7 +25,10 @@ use serde::{Deserialize, Serialize};
 use super::AppState;
 use super::admin_auth::notify;
 use super::error::ApiError;
-use super::extract::{AuthSession, AuthSessionForMfaSetup, JsonBody, require_cookie_session};
+use super::extract::{
+    AuthSession, AuthSessionForMfaSetup, JsonBody, refuse_organization_session,
+    require_cookie_session,
+};
 use crate::audit::{self, action};
 use crate::auth::{mfa, passkeys, session};
 use crate::mail::notify::Event;
@@ -62,14 +65,25 @@ fn not_enabled() -> ApiError {
     )
 }
 
+/// 多要素認証を変える前の確認。組織の入口のセッションでは、CMS側のパスキー・TOTP・復旧コードでの再認証を求める。
+/// 多要素認証をまだ何も設定していない人は確かめる要素がないので、最初のパスキーの登録（`begin_passkey`）のほかは断る
+/// （13-security.md「組織のセッション」、INV-ORG-12）。
+fn require_mfa_change(current: &session::Current) -> Result<(), ApiError> {
+    if !current.mfa_enabled {
+        refuse_organization_session(current)?;
+    }
+    if !current.may_change_mfa() {
+        return Err(ApiError::reauth_required());
+    }
+    Ok(())
+}
+
 pub async fn begin_totp(
     State(state): State<AppState>,
     AuthSessionForMfaSetup(current): AuthSessionForMfaSetup,
 ) -> Result<Json<TotpSetup>, ApiError> {
     require_cookie_session(&current)?;
-    if !current.reauth_fresh {
-        return Err(ApiError::reauth_required());
-    }
+    require_mfa_change(&current)?;
     if mfa::totp_enabled(&state.pool, current.user_id).await? {
         return Err(already_enabled());
     }
@@ -100,9 +114,7 @@ pub async fn confirm_totp(
     JsonBody(req): JsonBody<ConfirmRequest>,
 ) -> Result<Json<RecoveryCodes>, ApiError> {
     require_cookie_session(&current)?;
-    if !current.reauth_fresh {
-        return Err(ApiError::reauth_required());
-    }
+    require_mfa_change(&current)?;
     if mfa::totp_enabled(&state.pool, current.user_id).await? {
         return Err(already_enabled());
     }
@@ -140,9 +152,7 @@ pub async fn disable_totp(
     AuthSession(current): AuthSession,
 ) -> Result<StatusCode, ApiError> {
     require_cookie_session(&current)?;
-    if !current.reauth_fresh {
-        return Err(ApiError::reauth_required());
-    }
+    require_mfa_change(&current)?;
     if !mfa::totp_enabled(&state.pool, current.user_id).await? {
         return Err(not_enabled());
     }
@@ -172,9 +182,7 @@ pub async fn regenerate_recovery_codes(
     AuthSession(current): AuthSession,
 ) -> Result<Json<RecoveryCodes>, ApiError> {
     require_cookie_session(&current)?;
-    if !current.reauth_fresh {
-        return Err(ApiError::reauth_required());
-    }
+    require_mfa_change(&current)?;
     if !current.mfa_enabled {
         return Err(not_enabled());
     }
@@ -349,9 +357,7 @@ pub async fn remove_passkey(
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     require_cookie_session(&current)?;
-    if !current.reauth_fresh {
-        return Err(ApiError::reauth_required());
-    }
+    require_mfa_change(&current)?;
     let id = uuid::Uuid::parse_str(&id).map_err(|_| ApiError::not_found())?;
     let mut tx = state.pool.begin().await.map_err(anyhow::Error::from)?;
     if !passkeys::remove(&mut tx, current.user_id, id).await? {

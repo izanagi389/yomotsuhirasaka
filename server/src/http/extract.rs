@@ -87,7 +87,7 @@ async fn check_admin_rate(
         .await?
         .map_err(rate_limited)?;
     if let Some(ws) = workspace_in_path(parts.uri.path())
-        && access::role_in(&state.pool, ws, current.user_id)
+        && access::own_role_in(&state.pool, ws, current)
             .await?
             .is_some()
     {
@@ -168,6 +168,14 @@ pub fn require_cookie_session(current: &session::Current) -> Result<(), ApiError
             "session_required",
             "This operation is only available from the admin screen, not with a personal token.",
         ));
+    }
+    Ok(())
+}
+
+/// 組織の入口でログインしたセッションではできない操作を断る（INV-ORG-12）。本人の所属や立場によらず同じに断る。
+pub fn refuse_organization_session(current: &session::Current) -> Result<(), ApiError> {
+    if current.entrance_organization_id.is_some() {
+        return Err(ApiError::organization_session_restricted());
     }
     Ok(())
 }

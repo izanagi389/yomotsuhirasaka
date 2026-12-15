@@ -29,7 +29,7 @@ use super::admin_auth::{Me, establish, set_login_cookies};
 use super::error::ApiError;
 use super::extract::{
     AuthSession, AuthSessionForMfaSetup, ClientIp, JsonBody, SESSION_COOKIE, check_origin, cookie,
-    require_cookie_session,
+    refuse_organization_session, require_cookie_session,
 };
 use crate::audit::{self, action};
 use crate::auth::oidc::{Oidc, OidcError, Verified};
@@ -237,6 +237,7 @@ pub async fn start_link(
     AuthSession(current): AuthSession,
 ) -> Result<Response, ApiError> {
     require_cookie_session(&current)?;
+    refuse_organization_session(&current)?;
     oidc(&state)?;
     if !current.reauth_fresh {
         return Err(ApiError::reauth_required());
@@ -278,6 +279,7 @@ pub async fn unlink(
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     require_cookie_session(&current)?;
+    refuse_organization_session(&current)?;
     if !current.reauth_fresh {
         return Err(ApiError::reauth_required());
     }
@@ -335,7 +337,7 @@ pub async fn start_reauth(
 ) -> Result<Response, ApiError> {
     require_cookie_session(&current)?;
     oidc(&state)?;
-    if !current.sso || current.admin_anywhere {
+    if !current.idp_reauth_allowed() {
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             "reauth_method_not_allowed",
@@ -579,10 +581,12 @@ async fn owner(state: &AppState, flow: &Flow) -> Result<(Uuid, Uuid), Fail> {
 }
 
 /// (iss, sub) にひも付いた利用者（無効にされた利用者は除く）。
+/// インスタンスの入口でひも付けた利用者を探す。組織の入口のひも付けは、発行者と `sub` が同じでも使わない
+/// （組織の管理者が偽れるIdPのアカウントで、範囲の制限のないセッションを作らせない。INV-ORG-12）。
 async fn find_identity(state: &AppState, v: &Verified) -> Result<Option<(Uuid, bool)>, Fail> {
     Ok(sqlx::query_as(
         "SELECT u.id, u.disabled FROM yomi.external_identities x JOIN yomi.users u ON u.id = x.user_id
-         WHERE x.issuer = $1 AND x.subject = $2",
+         WHERE x.issuer = $1 AND x.subject = $2 AND x.entrance_organization_id IS NULL",
     )
     .bind(&v.issuer)
     .bind(&v.subject)
@@ -617,7 +621,8 @@ async fn insert_identity<'e>(
 
 async fn touch_identity(state: &AppState, v: &Verified) -> Result<(), Fail> {
     sqlx::query(
-        "UPDATE yomi.external_identities SET last_login_at = now() WHERE issuer = $1 AND subject = $2",
+        "UPDATE yomi.external_identities SET last_login_at = now()
+         WHERE issuer = $1 AND subject = $2 AND entrance_organization_id IS NULL",
     )
     .bind(&v.issuer)
     .bind(&v.subject)
@@ -628,7 +633,8 @@ async fn touch_identity(state: &AppState, v: &Verified) -> Result<(), Fail> {
         sqlx::query(
             "UPDATE yomi.users SET display_name_suggestion = $3
              WHERE display_name IS NULL
-               AND id = (SELECT user_id FROM yomi.external_identities WHERE issuer = $1 AND subject = $2)",
+               AND id = (SELECT user_id FROM yomi.external_identities
+                         WHERE issuer = $1 AND subject = $2 AND entrance_organization_id IS NULL)",
         )
         .bind(&v.issuer)
         .bind(&v.subject)

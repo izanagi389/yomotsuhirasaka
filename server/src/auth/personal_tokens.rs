@@ -95,6 +95,8 @@ pub struct Scope<'a> {
     pub workspaces: &'a [Uuid],
     /// デプロイの範囲のトークンだけが選ぶ組織。
     pub organization_id: Option<Uuid>,
+    /// 組織の入口のセッションから発行するときの、入口の組織。使えるのもその組織の中だけになる（INV-ORG-12）。
+    pub entrance_organization_id: Option<Uuid>,
 }
 
 /// トークンを発行する。有効期限は [`check_expiry`] で確かめておくこと。
@@ -109,8 +111,8 @@ pub async fn issue<'e>(
     let id = Uuid::new_v4();
     let display_prefix: String = secret.chars().take(PREFIX.len() + 4).collect();
     let expires_at: String = sqlx::query_scalar(crate::sql!(
-        "INSERT INTO yomi.personal_tokens (id, user_id, name, token_hash, display_prefix, scopes, workspace_ids, organization_id, expires_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::timestamptz)
+        "INSERT INTO yomi.personal_tokens (id, user_id, name, token_hash, display_prefix, scopes, workspace_ids, organization_id, entrance_organization_id, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::timestamptz)
          RETURNING to_char(expires_at AT TIME ZONE 'UTC', {RFC3339})"
     ))
     .bind(id)
@@ -121,6 +123,7 @@ pub async fn issue<'e>(
     .bind(scope.scopes)
     .bind(scope.workspaces)
     .bind(scope.organization_id)
+    .bind(scope.entrance_organization_id)
     .bind(expires_at)
     .fetch_one(executor)
     .await?;
@@ -160,8 +163,8 @@ type SummaryRow = (
     Option<String>,
 );
 
-/// 本人の有効なトークンの一覧。
-pub async fn list(pool: &PgPool, user_id: Uuid) -> Result<Vec<Summary>> {
+/// 本人の有効なトークンの一覧。組織の入口のセッションには、同じ入口で発行したものだけを出す。
+pub async fn list(pool: &PgPool, current: &Current) -> Result<Vec<Summary>> {
     let rows: Vec<SummaryRow> = sqlx::query_as(crate::sql!(
         "SELECT id, name, display_prefix, scopes, workspace_ids, organization_id,
                 to_char(created_at AT TIME ZONE 'UTC', {RFC3339}),
@@ -169,9 +172,11 @@ pub async fn list(pool: &PgPool, user_id: Uuid) -> Result<Vec<Summary>> {
                 to_char(last_used_at AT TIME ZONE 'UTC', {RFC3339})
          FROM yomi.personal_tokens
          WHERE user_id = $1 AND revoked_at IS NULL AND expires_at > now()
+           AND ($2::uuid IS NULL OR entrance_organization_id = $2)
          ORDER BY created_at DESC"
     ))
-    .bind(user_id)
+    .bind(current.user_id)
+    .bind(current.entrance_organization_id)
     .fetch_all(pool)
     .await?;
     Ok(rows
@@ -202,17 +207,40 @@ pub async fn list(pool: &PgPool, user_id: Uuid) -> Result<Vec<Summary>> {
         .collect())
 }
 
-/// 本人のトークンを失効させる。本人のものでなければ false。
-pub async fn revoke(executor: impl sqlx::PgExecutor<'_>, user_id: Uuid, id: Uuid) -> Result<bool> {
+/// 本人のトークンを失効させる。本人のもの（組織の入口のセッションなら、同じ入口で発行したもの）でなければ false。
+pub async fn revoke(
+    executor: impl sqlx::PgExecutor<'_>,
+    current: &Current,
+    id: Uuid,
+) -> Result<bool> {
     let done = sqlx::query(
         "UPDATE yomi.personal_tokens SET revoked_at = now()
-         WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL",
+         WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
+           AND ($3::uuid IS NULL OR entrance_organization_id = $3)",
     )
     .bind(id)
-    .bind(user_id)
+    .bind(current.user_id)
+    .bind(current.entrance_organization_id)
     .execute(executor)
     .await?;
     Ok(done.rows_affected() == 1)
+}
+
+/// 組織から外した利用者の、その組織の入口で発行したトークンをすべて失効させる（`session::revoke_entrance` と同じ理由）。
+pub async fn revoke_entrance<'e>(
+    executor: impl PgExecutor<'e>,
+    user_id: Uuid,
+    organization_id: Uuid,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE yomi.personal_tokens SET revoked_at = now()
+         WHERE user_id = $1 AND entrance_organization_id = $2 AND revoked_at IS NULL",
+    )
+    .bind(user_id)
+    .bind(organization_id)
+    .execute(executor)
+    .await?;
+    Ok(())
 }
 
 /// 利用者のトークンをすべて失効させる（リセットの完了、サーバー上の復旧のコマンド、利用者を止めるとき）。
@@ -237,6 +265,7 @@ type ResolvedRow = (
     bool,
     bool,
     Option<String>,
+    Option<Uuid>,
 );
 
 /// `Authorization: Bearer` で受け取ったトークンを照合する。無効なら None。
@@ -248,9 +277,13 @@ pub async fn resolve(pool: &PgPool, presented: &str) -> Result<Option<Current>> 
         crate::sql!(
         "SELECT t.id, t.scopes, t.workspace_ids, t.organization_id,
                 t.last_used_at IS NULL OR t.last_used_at < now() - make_interval(secs => $2),
-                u.id, u.email, u.is_server_admin, {}, u.locale
+                u.id, u.email, u.is_server_admin AND t.entrance_organization_id IS NULL, {}, u.locale,
+                t.entrance_organization_id
          FROM yomi.personal_tokens t JOIN yomi.users u ON u.id = t.user_id
-         WHERE t.token_hash = $1 AND t.revoked_at IS NULL AND t.expires_at > now() AND NOT u.disabled",
+         WHERE t.token_hash = $1 AND t.revoked_at IS NULL AND t.expires_at > now() AND NOT u.disabled
+           AND (t.entrance_organization_id IS NULL
+                OR EXISTS (SELECT 1 FROM yomi.organization_members om
+                           WHERE om.organization_id = t.entrance_organization_id AND om.user_id = u.id))",
         crate::auth::mfa::MFA_ENABLED_U
     ),
     )
@@ -269,6 +302,7 @@ pub async fn resolve(pool: &PgPool, presented: &str) -> Result<Option<Current>> 
         is_server_admin,
         mfa_enabled,
         locale,
+        entrance_organization_id,
     )) = row
     else {
         return Ok(None);
@@ -285,6 +319,7 @@ pub async fn resolve(pool: &PgPool, presented: &str) -> Result<Option<Current>> 
         is_server_admin,
         mfa_enabled,
         locale.and_then(|l| l.parse().ok()),
+        entrance_organization_id,
         TokenGrant {
             token_id,
             scopes,

@@ -56,6 +56,7 @@ async fn emergency_cli() {
                 scopes: &["read".to_owned()],
                 workspaces: &[a],
                 organization_id: None,
+                entrance_organization_id: None,
             },
             "2999-01-01T00:00:00Z",
         )

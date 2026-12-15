@@ -23,7 +23,7 @@ use super::AppState;
 use super::error::ApiError;
 use super::extract::{
     AuthSession, AuthSessionForMfaSetup, ClientIp, JsonBody, SESSION_COOKIE, check_origin, cookie,
-    mfa_setup_pending, require_cookie_session,
+    mfa_setup_pending, refuse_organization_session, require_cookie_session,
 };
 use crate::audit::{self, action};
 use crate::auth::{devices, mfa, passkeys, password, session, throttle, users};
@@ -92,7 +92,7 @@ impl Me {
             sso: c.sso,
             passkey_required: c.sso && c.admin_anywhere && !c.has_passkey,
             second_factor_reauth: c.sso && c.mfa_enabled && !c.has_passkey,
-            idp_reauth_allowed: c.sso && !c.admin_anywhere,
+            idp_reauth_allowed: c.idp_reauth_allowed(),
             mfa_setup_required: mfa_setup_pending(state, c),
             locale: c.locale,
             effective_locale: c.locale.unwrap_or(state.config.default_locale),
@@ -669,12 +669,14 @@ pub struct ChangePasswordRequest {
 }
 
 /// パスワードの変更。再認証が必要で、現在のパスワードも確かめる。変更したら、他のセッションをすべて失効させる（Q107）。
+/// 組織の入口のセッションでは断る。アカウント全体に効く変更を、組織の管理者が偽れるログインからさせない（2026-12-15、持ち主の判断）。
 pub async fn change_password(
     State(state): State<AppState>,
     AuthSession(current): AuthSession,
     JsonBody(req): JsonBody<ChangePasswordRequest>,
 ) -> Result<StatusCode, ApiError> {
     require_cookie_session(&current)?;
+    refuse_organization_session(&current)?;
     if !current.reauth_fresh {
         return Err(ApiError::reauth_required());
     }
@@ -721,13 +723,7 @@ pub async fn list_sessions(
 ) -> Result<Json<Vec<session::Summary>>, ApiError> {
     require_cookie_session(&current)?;
     Ok(Json(
-        session::list_active(
-            &state.pool,
-            current.user_id,
-            current.id,
-            &state.config.session,
-        )
-        .await?,
+        session::list_active(&state.pool, &current, &state.config.session).await?,
     ))
 }
 
@@ -738,7 +734,7 @@ pub async fn revoke_session(
 ) -> Result<StatusCode, ApiError> {
     require_cookie_session(&current)?;
     let id = Uuid::parse_str(&id).map_err(|_| ApiError::not_found())?;
-    if session::revoke_own(&state.pool, current.user_id, id).await? {
+    if session::revoke_own(&state.pool, &current, id).await? {
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(ApiError::not_found())
@@ -754,7 +750,7 @@ pub async fn login_history(
     Ok(Json(
         devices::list(
             &state.pool,
-            current.user_id,
+            &current,
             state.config.login_history.retention_seconds,
         )
         .await?,
@@ -780,9 +776,13 @@ pub async fn list_identities(
         r#"SELECT id, issuer,
                   to_char(linked_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
                   to_char(last_login_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
-           FROM yomi.external_identities WHERE user_id = $1 ORDER BY linked_at"#,
+           FROM yomi.external_identities
+           WHERE user_id = $1 AND ($2::uuid IS NULL OR entrance_organization_id = $2)
+           ORDER BY linked_at"#,
     )
     .bind(current.user_id)
+    // 組織の入口のセッションなら、その入口でひも付けたものだけ（INV-ORG-12）
+    .bind(current.entrance_organization_id)
     .fetch_all(&state.pool)
     .await
     .map_err(anyhow::Error::from)?;
