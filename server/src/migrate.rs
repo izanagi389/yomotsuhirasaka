@@ -275,6 +275,11 @@ pub const MIGRATIONS: &[(i32, &str, &str)] = &[
         "entrance_second_factor_failures",
         include_str!("../migrations/0056_entrance_second_factor_failures.sql"),
     ),
+    (
+        57,
+        "organization_entrance_login",
+        include_str!("../migrations/0057_organization_entrance_login.sql"),
+    ),
 ];
 
 /// 共通のスキーマの名前。
@@ -310,6 +315,7 @@ pub const TABLE_PRIVILEGES: &[(&str, &str)] = &[
     ("api_keys", "SELECT, INSERT, UPDATE"),
     // 長く使われていない端末と、保存期間を過ぎた履歴を消す
     ("known_devices", "SELECT, INSERT, UPDATE, DELETE"),
+    ("entrance_devices", "SELECT, INSERT, UPDATE, DELETE"),
     ("login_history", "SELECT, INSERT, DELETE"),
     // 再認証に成功したら消す
     (

@@ -243,6 +243,22 @@ pub async fn revoke_entrance<'e>(
     Ok(())
 }
 
+/// 組織の入口で発行したトークンを、全員分すべて失効させる（組織の接続先を変えたか、消したとき。前の IdP で偽のログインをして
+/// 作ったトークンを残さない）。
+pub async fn revoke_entrance_of_everyone<'e>(
+    executor: impl PgExecutor<'e>,
+    organization_id: Uuid,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE yomi.personal_tokens SET revoked_at = now()
+         WHERE entrance_organization_id = $1 AND revoked_at IS NULL",
+    )
+    .bind(organization_id)
+    .execute(executor)
+    .await?;
+    Ok(())
+}
+
 /// 利用者のトークンをすべて失効させる（リセットの完了、サーバー上の復旧のコマンド、利用者を止めるとき）。
 pub async fn revoke_all<'e>(executor: impl sqlx::PgExecutor<'e>, user_id: Uuid) -> Result<()> {
     sqlx::query(

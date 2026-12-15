@@ -137,11 +137,10 @@ export function connectAdmin(baseUrl: string, todo: (what: string) => never): Yo
   }
 
   async function loginWithOidcRaw(options: LoginOptions = {}): Promise<{ response: HttpResponse; session: Session }> {
-    if (options.organizationSlug !== undefined) return todo("YomiClient.loginWithOidcRaw（組織の入口）");
     const cookies = new Map(options.cookies ?? []);
     const setCookieHeaders: string[] = [];
     const result = (response: HttpResponse, csrfToken = "") => ({ response, session: { cookies, csrfToken, setCookieHeaders } });
-    const start = await request("POST", `${ADMIN}/session/oidc/start`, { body: { invitationToken: options.invitationToken }, cookies, extras: options.extras });
+    const start = await request("POST", `${ADMIN}/session/oidc/start`, { body: { invitationToken: options.invitationToken, organizationSlug: options.organizationSlug }, cookies, extras: options.extras });
     applySetCookies(cookies, start.setCookies);
     setCookieHeaders.push(...start.setCookies);
     if (!isSuccess(start)) return result(start);

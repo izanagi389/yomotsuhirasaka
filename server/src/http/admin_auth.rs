@@ -30,6 +30,8 @@ use crate::auth::throttle::SecondFactorCounter;
 use crate::auth::{devices, mfa, passkeys, password, session, throttle, users};
 use crate::locale::Locale;
 use crate::mail::notify::Event;
+use crate::organization_oidc::{self, InUse};
+use crate::organizations;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -339,6 +341,25 @@ pub(super) struct Established {
     pub device_token: String,
 }
 
+/// どの入口でログインしたか。
+#[derive(Clone, Copy)]
+pub(super) enum Via<'a> {
+    Password,
+    /// インスタンスの IdP。
+    InstanceOidc,
+    /// 組織の IdP （組織の入口）。セッションは、その組織だけに届く（INV-ORG-12）。
+    OrganizationOidc(&'a InUse),
+}
+
+impl<'a> Via<'a> {
+    fn organization(self) -> Option<&'a InUse> {
+        match self {
+            Self::OrganizationOidc(in_use) => Some(in_use),
+            Self::Password | Self::InstanceOidc => None,
+        }
+    }
+}
+
 /// 本番のセッションを発行し、ログインを記録する（パスワードでもSSOでも共通）。
 /// 端末と国の判定、ログインの履歴を記録し、新しい端末や国の変化なら本人に知らせる（13-security.md「本人への通知」）。
 pub(super) async fn establish(
@@ -346,14 +367,24 @@ pub(super) async fn establish(
     user_id: Uuid,
     ip: std::net::IpAddr,
     headers: &HeaderMap,
-    sso: bool,
+    via: Via<'_>,
 ) -> Result<Established, ApiError> {
+    let entrance = via.organization().map(|in_use| in_use.organization);
     // セッションの発行と、ログインの記録は同じトランザクションで行う
     let mut tx = state.pool.begin().await.map_err(anyhow::Error::from)?;
-    let issued = if sso {
-        session::issue_sso(&mut *tx, user_id, &state.config.session).await?
-    } else {
-        session::issue(&mut *tx, user_id, &state.config.session).await?
+    if let Some(in_use) = via.organization() {
+        // 所属は、接続先の行をロックした後に確かめる（外す操作と同時でも、外した後にセッションを作らない）
+        let allowed = organization_oidc::still_connected(&mut tx, in_use).await?
+            && organizations::is_member(&mut *tx, in_use.organization, user_id).await?;
+        if !allowed {
+            return Err(ApiError::unauthenticated());
+        }
+    }
+    let issued = match via {
+        Via::Password => session::issue(&mut *tx, user_id, &state.config.session).await?,
+        Via::InstanceOidc | Via::OrganizationOidc(_) => {
+            session::issue_sso(&mut *tx, user_id, entrance, &state.config.session).await?
+        }
     };
     audit::record(&mut *tx, None, Some(user_id), audit::action::LOGIN, &[]).await?;
     tx.commit().await.map_err(anyhow::Error::from)?;
@@ -365,10 +396,13 @@ pub(super) async fn establish(
     let recorded = devices::record_login(
         &state.pool,
         user_id,
+        entrance,
         device.as_deref(),
-        ip,
-        user_agent,
-        country.as_deref(),
+        devices::Origin {
+            ip,
+            user_agent,
+            country: country.as_deref(),
+        },
     )
     .await?;
     let current = session::resolve(&state.pool, &issued.token, &state.config.session)
@@ -418,7 +452,7 @@ async fn complete_login(
     ip: std::net::IpAddr,
     headers: &HeaderMap,
 ) -> Result<Response, ApiError> {
-    let established = establish(state, user_id, ip, headers, false).await?;
+    let established = establish(state, user_id, ip, headers, Via::Password).await?;
     let mut res = Json(LoginResponse {
         mfa_required: false,
         csrf_token: Some(established.issued.csrf_token.clone()),

@@ -4,15 +4,18 @@
 //! - JITのドメインは、サーバー管理者だけが組織に割り当てる。1つのドメインは1つの組織にだけ。照合は完全一致で、
 //!   インスタンスの接続先のJITのドメイン（`auth.oidc.jit_domains`）とも重ねない。
 //! - 監査ログには、変えた項目の名前と、割り当てたドメインだけを残す。秘密の値は、応答・ログ・監査ログのどこにも出さない。
-//! - 組織の入口でのログイン（JIT、招待、ひも付け、再認証）と、そのセッションの範囲は、この後の変更で加える。
+//! - 発行者かクライアントIDを変えるか、接続先を消すと、その入口のセッションと、そこで発行した個人トークンをすべて失効させる。
+//!   ひも付けは残す（発行者ごとなので、別のIdPでは使えない）。秘密の値だけの入れ替えでは、何も失効させない。
+//! - 組織の入口でのログイン（JIT、招待）は `http::admin_oidc`。ひも付けと再認証は、この後の変更で加える。
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use serde::Serialize;
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::audit::{self, action};
-use crate::config::Config;
+use crate::auth::{personal_tokens, session};
+use crate::config::{Config, OidcConfig};
 use crate::keys::KeyRing;
 
 /// 発行者の URL の長さの上限（文字数）。
@@ -115,6 +118,160 @@ async fn domains(pool: &PgPool, organization: Uuid) -> Result<Vec<String>> {
     .await?)
 }
 
+/// ログインに使う組織の接続先。
+pub struct Entrance {
+    pub in_use: InUse,
+    /// `display_name` と `jit_domains` は空（JITのドメインは [`jit_allows`] で、使うときに確かめる）。
+    pub config: OidcConfig,
+}
+
+/// ログインに使っている接続先（途中で変わっていないかを、[`still_connected`] で確かめるため）。
+#[derive(Debug, Clone)]
+pub struct InUse {
+    pub organization: Uuid,
+    issuer: String,
+    client_id: String,
+}
+
+/// 短い名前の組織に、接続先が設定されているか（設定されていれば、組織のID）。
+pub async fn connected_organization(pool: &PgPool, slug: &str) -> Result<Option<Uuid>> {
+    Ok(sqlx::query_scalar(
+        "SELECT o.id FROM yomi.organizations o JOIN yomi.organization_oidc c ON c.organization_id = o.id
+         WHERE o.slug = $1 AND o.deleting_at IS NULL",
+    )
+    .bind(slug)
+    .fetch_optional(pool)
+    .await?)
+}
+
+/// ログインに使う接続先を読む。組織がないか、接続先が設定されていなければ None。
+pub async fn entrance(
+    pool: &PgPool,
+    keys: &KeyRing,
+    organization: Uuid,
+) -> Result<Option<Entrance>> {
+    let row: Option<(String, String, Vec<u8>)> = sqlx::query_as(
+        "SELECT c.issuer, c.client_id, c.client_secret
+         FROM yomi.organizations o JOIN yomi.organization_oidc c ON c.organization_id = o.id
+         WHERE o.id = $1 AND o.deleting_at IS NULL",
+    )
+    .bind(organization)
+    .fetch_optional(pool)
+    .await?;
+    let Some((issuer, client_id, sealed)) = row else {
+        return Ok(None);
+    };
+    let secret = keys
+        .decrypt(&sealed, &secret_aad(organization))
+        .context("decrypt the client secret of an organization's identity provider")?;
+    Ok(Some(Entrance {
+        in_use: InUse {
+            organization,
+            issuer: issuer.clone(),
+            client_id: client_id.clone(),
+        },
+        config: OidcConfig {
+            issuer,
+            client_id,
+            client_secret: String::from_utf8(secret)
+                .context("the client secret is not valid UTF-8")?,
+            display_name: String::new(),
+            jit_domains: Vec::new(),
+        },
+    }))
+}
+
+/// IdP とやり取りする間に、接続先が変わったり消えたりしていないか。セッションやアカウントを作るトランザクションの中で呼ぶ。
+/// 接続先の行をロックするので、確かめた後に変わったときは、変える側がこのセッションも失効させる。
+/// 組織の行を先にロックするのは、組織の削除とロックの順をそろえるため。
+pub async fn still_connected(conn: &mut sqlx::PgConnection, in_use: &InUse) -> Result<bool> {
+    let active: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM yomi.organizations WHERE id = $1 AND deleting_at IS NULL FOR KEY SHARE",
+    )
+    .bind(in_use.organization)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if active.is_none() {
+        return Ok(false);
+    }
+    let found: Option<Uuid> = sqlx::query_scalar(
+        "SELECT organization_id FROM yomi.organization_oidc
+         WHERE organization_id = $1 AND issuer = $2 AND client_id = $3 FOR SHARE",
+    )
+    .bind(in_use.organization)
+    .bind(&in_use.issuer)
+    .bind(&in_use.client_id)
+    .fetch_optional(conn)
+    .await?;
+    Ok(found.is_some())
+}
+
+/// 組織の入口で進んでいるログインが終わるのを待ち、トランザクションが終わるまで新しいログインを待たせる
+/// （[`still_connected`] のロックとぶつかる）。所属者を外すときに使い、外した人のセッションを失効させそこねないようにする。
+pub async fn pause_logins(conn: &mut sqlx::PgConnection, organization: Uuid) -> Result<()> {
+    sqlx::query("SELECT 1 FROM yomi.organization_oidc WHERE organization_id = $1 FOR UPDATE")
+        .bind(organization)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+/// 組織の入口で、このメールアドレスのアカウントを新しく作ってよいか（INV-ORG-08・13）。
+/// サーバー管理者が割り当てたドメインと、`@` より後ろが完全に一致するときだけ。
+/// 後からインスタンスの接続先のJITのドメインにも加えられたときは、インスタンスの設定を優先し、ここでは作らない。
+pub async fn jit_allows(
+    executor: impl sqlx::PgExecutor<'_>,
+    config: &Config,
+    organization: Uuid,
+    email: &str,
+) -> Result<bool> {
+    let Some((_, domain)) = email.rsplit_once('@') else {
+        return Ok(false);
+    };
+    if used_by_instance(config, domain) {
+        return Ok(false);
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM yomi.organization_jit_domains WHERE organization_id = $1 AND domain = $2)",
+    )
+    .bind(organization)
+    .bind(domain)
+    .fetch_one(executor)
+    .await?)
+}
+
+fn used_by_instance(config: &Config, domain: &str) -> bool {
+    config
+        .auth
+        .oidc
+        .as_ref()
+        .is_some_and(|oidc| oidc.jit_domains.iter().any(|d| d == domain))
+}
+
+/// 組織に割り当てたドメインのうち、インスタンスの接続先のJITのドメインと重なるもの（起動時に知らせる）。
+pub async fn domains_shared_with_instance(pool: &PgPool, config: &Config) -> Result<Vec<String>> {
+    let Some(oidc) = config.auth.oidc.as_ref() else {
+        return Ok(Vec::new());
+    };
+    Ok(sqlx::query_scalar(
+        "SELECT domain FROM yomi.organization_jit_domains WHERE domain = ANY($1) ORDER BY domain",
+    )
+    .bind(&oidc.jit_domains)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// 組織の入口のセッション、そこで発行したトークン、ログインの途中の状態をすべて使えなくする。
+async fn close_entrance(conn: &mut sqlx::PgConnection, organization: Uuid) -> Result<()> {
+    session::revoke_entrance_of_everyone(&mut *conn, organization).await?;
+    personal_tokens::revoke_entrance_of_everyone(&mut *conn, organization).await?;
+    sqlx::query("DELETE FROM yomi.oidc_logins WHERE entrance_organization_id = $1")
+        .bind(organization)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
 /// 組織の行をロックして、組織があるかを確かめる（削除と同時の保存で、消えた組織に設定が残るのを防ぐ）。
 async fn lock_organization(conn: &mut sqlx::PgConnection, organization: Uuid) -> Result<bool> {
     let found: Option<Uuid> = sqlx::query_scalar(
@@ -182,6 +339,9 @@ pub async fn save(
         .execute(&mut *tx)
         .await?;
     }
+    if before.is_some() && !same_client {
+        close_entrance(&mut tx, organization).await?;
+    }
     let fields = changed_fields(before.as_ref(), change);
     audit::record_in_organization(
         &mut *tx,
@@ -224,6 +384,7 @@ pub async fn remove(pool: &PgPool, organization: Uuid, user: Uuid) -> Result<Res
         .await?
         .rows_affected();
     if removed > 0 {
+        close_entrance(&mut tx, organization).await?;
         audit::record_in_organization(
             &mut *tx,
             organization,
@@ -266,12 +427,7 @@ pub async fn assign_domain(
     user: Uuid,
     domain: &str,
 ) -> Result<Result<(), Rejected>> {
-    if config
-        .auth
-        .oidc
-        .as_ref()
-        .is_some_and(|oidc| oidc.jit_domains.iter().any(|d| d == domain))
-    {
+    if used_by_instance(config, domain) {
         return Ok(Err(Rejected::DomainUsedByInstance));
     }
     let mut tx = pool.begin().await?;

@@ -202,15 +202,17 @@ pub async fn issue(
         config.absolute_lifetime_seconds,
         false,
         false,
+        None,
     )
     .await
 }
 
-/// SSOでログインしたセッションを発行する。
+/// SSOでログインしたセッションを発行する。`entrance` は、組織の入口でのログインなら、その組織（INV-ORG-12）。
 /// IdPからのリダイレクトで終わるので、CSRFトークンは、戻った画面が一度だけ受け取る（[`take_csrf_handoff`]）。
 pub async fn issue_sso(
     executor: impl sqlx::PgExecutor<'_>,
     user_id: Uuid,
+    entrance: Option<Uuid>,
     config: &SessionConfig,
 ) -> Result<Issued> {
     insert(
@@ -219,21 +221,24 @@ pub async fn issue_sso(
         config.absolute_lifetime_seconds,
         false,
         true,
+        entrance,
     )
     .await
 }
 
 /// 多要素認証の途中のセッションを発行する。多要素認証のコードを送ること以外には使えない。
 pub async fn issue_mfa_pending(pool: &PgPool, user_id: Uuid) -> Result<Issued> {
-    insert(pool, user_id, MFA_PENDING_SECONDS, true, false).await
+    insert(pool, user_id, MFA_PENDING_SECONDS, true, false, None).await
 }
 
+/// `entrance` は、組織の入口でのSSOのログインなら、その組織。
 async fn insert(
     executor: impl sqlx::PgExecutor<'_>,
     user_id: Uuid,
     lifetime: u32,
     mfa_pending: bool,
     sso: bool,
+    entrance: Option<Uuid>,
 ) -> Result<Issued> {
     let issued = Issued {
         id: Uuid::new_v4(),
@@ -242,8 +247,8 @@ async fn insert(
     };
     sqlx::query(
         "INSERT INTO yomi.sessions (id, user_id, token_hash, csrf_hash, expires_at, mfa_pending,
-                                   auth_method, reauth_method, csrf_handoff)
-         VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5), $6, $7, $8, $9)",
+                                   auth_method, reauth_method, csrf_handoff, entrance_organization_id)
+         VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5), $6, $7, $8, $9, $10)",
     )
     .bind(issued.id)
     .bind(user_id)
@@ -254,6 +259,7 @@ async fn insert(
     .bind(if sso { "oidc" } else { "password" })
     .bind(sso.then_some(Method::Oidc.as_str()))
     .bind(sso)
+    .bind(entrance)
     .execute(executor)
     .await?;
     Ok(issued)
@@ -433,6 +439,19 @@ pub async fn is_active(pool: &PgPool, session_id: Uuid, user_id: Uuid) -> Result
     .await?)
 }
 
+/// セッションがまだ失効していないことを確かめ、トランザクションが終わるまで失効させない。
+/// セッションから、失効の後も残るもの（個人トークン）を作るときに使う。認証を通ってから作るまでの間に失効していれば作らせず、
+/// 確かめた後に失効させる側は、ここで作ったものも見つけて失効させる（失効させる側は、セッションを先に失効させる）。
+pub async fn lock_active(executor: impl PgExecutor<'_>, session_id: Uuid) -> Result<bool> {
+    let found: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM yomi.sessions WHERE id = $1 AND revoked_at IS NULL AND expires_at > now() FOR SHARE",
+    )
+    .bind(session_id)
+    .fetch_optional(executor)
+    .await?;
+    Ok(found.is_some())
+}
+
 /// セッションを失効させる。
 pub async fn revoke(pool: &PgPool, session_id: Uuid) -> Result<()> {
     sqlx::query("UPDATE yomi.sessions SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL")
@@ -495,6 +514,21 @@ pub async fn revoke_entrance<'e>(
          WHERE user_id = $1 AND entrance_organization_id = $2 AND revoked_at IS NULL",
     )
     .bind(user_id)
+    .bind(organization_id)
+    .execute(executor)
+    .await?;
+    Ok(())
+}
+
+/// 組織の入口のセッションを、全員分すべて失効させる（組織の接続先を変えたか、消したとき）。
+pub async fn revoke_entrance_of_everyone<'e>(
+    executor: impl PgExecutor<'e>,
+    organization_id: Uuid,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE yomi.sessions SET revoked_at = now()
+         WHERE entrance_organization_id = $1 AND revoked_at IS NULL",
+    )
     .bind(organization_id)
     .execute(executor)
     .await?;
