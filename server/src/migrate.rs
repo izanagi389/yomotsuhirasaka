@@ -260,6 +260,11 @@ pub const MIGRATIONS: &[(i32, &str, &str)] = &[
         "former_embedding_models",
         include_str!("../migrations/0053_former_embedding_models.sql"),
     ),
+    (
+        54,
+        "organization_oidc",
+        include_str!("../migrations/0054_organization_oidc.sql"),
+    ),
 ];
 
 /// 共通のスキーマの名前。
@@ -307,6 +312,10 @@ pub const TABLE_PRIVILEGES: &[(&str, &str)] = &[
     ("workspace_llm", "SELECT, INSERT, UPDATE, DELETE"),
     // 組織の LLM の接続設定の上書き（キーは暗号化して持つ）
     ("organization_llm", "SELECT, INSERT, UPDATE, DELETE"),
+    // 組織のOIDCの接続先（組織の管理者が変える。クライアントの秘密は暗号化して持つ）
+    ("organization_oidc", "SELECT, INSERT, UPDATE, DELETE"),
+    // 組織のJITのドメイン（サーバー管理者が割り当て・外す。変えるときは外して割り当て直す）
+    ("organization_jit_domains", "SELECT, INSERT, DELETE"),
     // ワークスペースの埋め込みのモデルの切り替えの開始の記録（M4）
     (
         "workspace_embedding_switch",
