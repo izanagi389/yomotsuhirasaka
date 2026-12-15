@@ -7,6 +7,7 @@
 //! - 本人確認の2段目（多要素認証のコードと再認証）の失敗は、パスワードの失敗とは別に数える。
 //!   パスワードの成功で消えると、パスワードを知っている人がコードを総当たりできるため。
 //!   また、パスワードを知らない人の失敗で、ログイン中の人の再認証が止まらないようにするため。
+//! - 組織の入口のセッションでの2段目の失敗は、利用者と入口の組織の組ごとに数える（[`SecondFactorCounter`]）。
 //! - IPアドレス単位: 1分あたりの試行の回数を制限する（`crate::rate_limit`。プロセスをまたいでDBで数える）。
 
 use anyhow::Result;
@@ -85,6 +86,84 @@ pub async fn record_device_success(pool: &PgPool, user_id: Uuid, device_hash: &[
     )
     .bind(user_id)
     .bind(device_hash)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// 2段目の失敗をどこに数えるか。
+#[derive(Debug, Clone, Copy)]
+pub enum SecondFactorCounter {
+    /// アカウント全体（ログインの2段目と、組織の入口でないセッション）。待ち時間中は、ログインもできない。
+    Account,
+    /// この組織の入口のセッションだけ。組織の管理者は所属者のログインを偽れるので、その失敗で、本人のほかの手段での
+    /// ログインを止めさせない。
+    Entrance(Uuid),
+}
+
+impl SecondFactorCounter {
+    pub fn of(current: &super::session::Current) -> Self {
+        current
+            .entrance_organization_id
+            .map_or(Self::Account, Self::Entrance)
+    }
+}
+
+/// 組織の入口での2段目の失敗による、待ち時間中か。
+pub async fn entrance_second_factor_blocked(
+    pool: &PgPool,
+    user_id: Uuid,
+    organization_id: Uuid,
+) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM yomi.entrance_second_factor_failures
+                        WHERE user_id = $1 AND organization_id = $2 AND blocked_until > now())",
+    )
+    .bind(user_id)
+    .bind(organization_id)
+    .fetch_one(pool)
+    .await?)
+}
+
+/// 組織の入口での2段目の失敗を記録し、必要なら待ち時間を設定する（数え方はアカウントと同じ）。
+pub async fn record_entrance_second_factor_failure(
+    pool: &PgPool,
+    user_id: Uuid,
+    organization_id: Uuid,
+) -> Result<()> {
+    // 1回目（行を作るとき）は、`FREE_FAILURES` に届かないので待ち時間はない
+    sqlx::query(
+        "INSERT INTO yomi.entrance_second_factor_failures AS f (user_id, organization_id, failed_count)
+         VALUES ($1, $2, 1)
+         ON CONFLICT (user_id, organization_id) DO UPDATE SET
+            failed_count = f.failed_count + 1,
+            blocked_until = CASE
+                WHEN f.failed_count + 1 >= $3
+                THEN now() + make_interval(secs => LEAST($5, $4 * power(2::float8, LEAST(f.failed_count + 1 - $3, 30)::float8)))
+                ELSE f.blocked_until
+            END",
+    )
+    .bind(user_id)
+    .bind(organization_id)
+    .bind(FREE_FAILURES)
+    .bind(BASE_DELAY_SECONDS)
+    .bind(MAX_DELAY_SECONDS)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// 組織の入口で2段目に成功したら、その入口での失敗の記録を消す（アカウントの記録は消さない）。
+pub async fn record_entrance_second_factor_success(
+    pool: &PgPool,
+    user_id: Uuid,
+    organization_id: Uuid,
+) -> Result<()> {
+    sqlx::query(
+        "DELETE FROM yomi.entrance_second_factor_failures WHERE user_id = $1 AND organization_id = $2",
+    )
+    .bind(user_id)
+    .bind(organization_id)
     .execute(pool)
     .await?;
     Ok(())

@@ -73,17 +73,21 @@ fn rate_limited(retry: u64) -> ApiError {
 
 /// 管理APIの回数を数える（13-security.md「ワークスペースごとの上限」）。認証を通った後に数えるので、他人の枠は使えない。
 /// ワークスペースの回数は、所属する人のリクエストだけを数える（所属しない人が、よそのワークスペースの枠を使い切れないように）。
+/// 組織の入口のセッションでは、利用者の回数を、入口の組織ごとに分けて数える（同じ人のほかのセッションを止めさせない）。
 async fn check_admin_rate(
     parts: &Parts,
     state: &AppState,
     current: &session::Current,
 ) -> Result<(), ApiError> {
     let limits = &state.config.limits;
+    let user = current.user_id;
+    let per_user = current
+        .entrance_organization_id
+        .map_or(Subject::AdminUser(user), |organization| {
+            Subject::AdminEntranceUser { organization, user }
+        });
     state
-        .count_request(
-            Subject::AdminUser(current.user_id),
-            limits.admin_requests_per_user_per_minute,
-        )
+        .count_request(per_user, limits.admin_requests_per_user_per_minute)
         .await?
         .map_err(rate_limited)?;
     if let Some(ws) = workspace_in_path(parts.uri.path())
