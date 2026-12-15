@@ -71,7 +71,7 @@ impl FromRequestParts<AppState> for DeployToken {
             .filter(|_| current.mfa_enabled)
             .ok_or_else(deploy_forbidden)?;
         let admin = current.is_server_admin
-            || crate::organizations::is_admin(&state.pool, organization_id, current.user_id)
+            || crate::access::administers_organization(&state.pool, organization_id, &current)
                 .await?;
         if !admin {
             return Err(deploy_forbidden());

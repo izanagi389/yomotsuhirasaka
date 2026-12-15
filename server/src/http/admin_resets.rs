@@ -429,7 +429,7 @@ async fn issue_reset(
     if !matches!(scope, Scope::Instance)
         && !by_server_admin
         && (target_is_server_admin
-            || !access::reset_within_scope(&state.pool, current.user_id, target).await?)
+            || !access::reset_within_scope(&state.pool, current, target).await?)
     {
         return decline_outside_scope(state, current, scope, target, &email, locale.as_deref())
             .await;

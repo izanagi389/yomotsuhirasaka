@@ -137,10 +137,13 @@ pub async fn list_organizations(
          WHERE o.deleting_at IS NULL
            AND ($2 OR EXISTS (SELECT 1 FROM yomi.organization_admins a
                               WHERE a.organization_id = o.id AND a.user_id = $1))
+           AND ($3::uuid IS NULL OR o.id = $3)
          ORDER BY o.is_default DESC, o.created_at, o.id"
     ))
     .bind(current.user_id)
     .bind(server_admin)
+    // 組織の入口のセッションなら、その組織だけ（INV-ORG-12）
+    .bind(current.entrance_organization_id)
     .fetch_all(&state.pool)
     .await
     .map_err(anyhow::Error::from)?;

@@ -79,6 +79,15 @@ impl ApiError {
         )
     }
 
+    /// 組織の入口でログインしたセッションではできない操作（INV-ORG-12）。
+    pub fn organization_session_restricted() -> Self {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            "organization_session_restricted",
+            "This session signed in through an organization. Sign in another way to do this.",
+        )
+    }
+
     pub fn not_found() -> Self {
         Self::new(StatusCode::NOT_FOUND, "not_found", "Not found.")
     }
@@ -151,6 +160,7 @@ impl From<crate::access::Denied> for ApiError {
                 "forbidden",
                 "You do not have permission for this operation.",
             ),
+            Denied::OrganizationSession => Self::organization_session_restricted(),
             Denied::MfaRequired => Self::new(
                 StatusCode::FORBIDDEN,
                 "mfa_required",

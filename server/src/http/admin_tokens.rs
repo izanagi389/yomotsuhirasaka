@@ -21,7 +21,6 @@ use crate::audit::{self, action};
 use crate::auth::personal_tokens::{self, ExpiryError, SCOPES};
 use crate::auth::session;
 use crate::mail::notify::Event;
-use crate::organizations;
 
 /// 有効期限を指定しないときの日数。
 const DEFAULT_LIFETIME_DAYS: i32 = 90;
@@ -32,9 +31,7 @@ pub async fn list(
     AuthSession(current): AuthSession,
 ) -> Result<Json<Vec<personal_tokens::Summary>>, ApiError> {
     require_cookie_session(&current)?;
-    Ok(Json(
-        personal_tokens::list(&state.pool, current.user_id).await?,
-    ))
+    Ok(Json(personal_tokens::list(&state.pool, &current).await?))
 }
 
 #[derive(Deserialize)]
@@ -112,10 +109,11 @@ pub async fn create(
             "The deploy scope cannot be combined with other scopes.",
         ));
     }
-    // 選べるのは、本人が所属するワークスペースだけ（所属していなければ、存在しないものと同じ）
+    // 選べるのは、本人が所属するワークスペースだけ（所属していなければ、存在しないものと同じ）。
+    // 組織の入口のセッションなら、その組織のワークスペースだけ（INV-ORG-12）
     let mut workspaces: Vec<Uuid> = Vec::new();
     for ws in req.workspace_ids {
-        if access::role_in(&state.pool, ws, current.user_id)
+        if access::own_role_in(&state.pool, ws, &current)
             .await?
             .is_none()
         {
@@ -169,6 +167,7 @@ pub async fn create(
             scopes: &scopes,
             workspaces: &workspaces,
             organization_id,
+            entrance_organization_id: current.entrance_organization_id,
         },
         &expires_at,
     )
@@ -224,15 +223,15 @@ async fn deploy_organization(
     }
     let organization_id = match requested {
         Some(id) => id,
-        // 省略したときは既定の組織（組織を1つしか使わない導入では、今までと同じに使える）
-        None => organizations::default_id(&state.pool).await?,
+        None => access::default_organization(&state.pool, current).await?,
     };
     // 削除を始めた組織には発行しない。組織の管理者には、使うときと同じく多要素認証を求める（13-security.md「デプロイ」）
     let active = crate::organizations::is_active(&state.pool, organization_id).await?;
     let allowed = active
         && (current.is_server_admin
             || (current.mfa_enabled
-                && organizations::is_admin(&state.pool, organization_id, current.user_id).await?));
+                && access::administers_organization(&state.pool, organization_id, current)
+                    .await?));
     if !allowed {
         return Err(deploy_scope_forbidden());
     }
@@ -247,7 +246,7 @@ pub async fn revoke(
     require_cookie_session(&current)?;
     let id = Uuid::parse_str(&id).map_err(|_| ApiError::not_found())?;
     let mut tx = state.pool.begin().await.map_err(anyhow::Error::from)?;
-    if !personal_tokens::revoke(&mut *tx, current.user_id, id).await? {
+    if !personal_tokens::revoke(&mut *tx, &current, id).await? {
         return Err(ApiError::not_found());
     }
     audit::record(

@@ -361,12 +361,16 @@ pub async fn accept_as_member(
     if invitation.email != current.email {
         return Err(invalid_token());
     }
+    // 組織の入口のセッションでは、ほかの組織の招待を承諾できない（INV-ORG-12）
+    if !current.reaches_organization(invitation.target.organization_id) {
+        return Err(ApiError::organization_session_restricted());
+    }
     invitations::accept(&mut tx, &invitation, current.user_id).await?;
     tx.commit().await.map_err(anyhow::Error::from)?;
     let target = invitation.target;
     let role = match target.workspace {
         Some((ws, invited_role)) => Some(
-            access::role_in(&state.pool, ws, current.user_id)
+            access::own_role_in(&state.pool, ws, &current)
                 .await?
                 .unwrap_or(invited_role)
                 .as_str()

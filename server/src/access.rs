@@ -184,6 +184,8 @@ pub enum Denied {
     Forbidden,
     /// 管理操作に必要な多要素認証を設定していない。
     MfaRequired,
+    /// 組織の入口でログインしたセッションではできない（ほかの手段でログインし直す。INV-ORG-12）。
+    OrganizationSession,
 }
 
 /// あるワークスペースに対する、ログイン中の利用者の立場。
@@ -222,22 +224,72 @@ impl Access {
     }
 }
 
-/// 所属しているときのロールと、個人に付与した権限。
+/// ログイン中の利用者が所属しているときのロールと、個人に付与した権限。
+/// 組織の入口のセッションでは、入口の組織のワークスペースへの所属だけを見る（INV-ORG-12）。
 async fn membership(
     pool: &PgPool,
     workspace_id: Uuid,
-    user_id: Uuid,
+    current: &Current,
 ) -> Result<Option<(Role, Grants)>> {
     let row: Option<(String, Vec<String>)> = sqlx::query_as(
-        "SELECT role, grants FROM yomi.memberships WHERE workspace_id = $1 AND user_id = $2",
+        "SELECT role, grants FROM yomi.memberships
+         WHERE workspace_id = $1 AND user_id = $2 AND ($3::uuid IS NULL OR organization_id = $3)",
     )
     .bind(workspace_id)
-    .bind(user_id)
+    .bind(current.user_id)
+    .bind(current.entrance_organization_id)
     .fetch_optional(pool)
     .await?;
     Ok(row.and_then(|(r, g)| Some((r.parse().ok()?, Grants::from_names(&g)))))
 }
 
+/// ログイン中の利用者の、ワークスペースでのロール。操作の対象の利用者のロールは [`role_in`] で読む。
+/// 組織の入口のセッションでは、入口の組織の外のワークスペースには所属していないものとして扱う。
+pub async fn own_role_in(
+    pool: &PgPool,
+    workspace_id: Uuid,
+    current: &Current,
+) -> Result<Option<Role>> {
+    Ok(membership(pool, workspace_id, current)
+        .await?
+        .map(|(role, _)| role))
+}
+
+/// 操作で組織を省略したときの組織: 組織の入口のセッションならその組織、そうでなければ既定の組織
+/// （組織を1つしか使わない導入では、組織を意識せずに使える）。
+pub async fn default_organization(pool: &PgPool, current: &Current) -> Result<Uuid> {
+    match current.entrance_organization_id {
+        Some(id) => Ok(id),
+        None => crate::organizations::default_id(pool).await,
+    }
+}
+
+/// ログイン中の利用者が、その組織の管理者か。組織の入口のセッションでは、入口の組織だけ。
+pub async fn administers_organization(
+    pool: &PgPool,
+    organization_id: Uuid,
+    current: &Current,
+) -> Result<bool> {
+    Ok(current.reaches_organization(organization_id)
+        && crate::organizations::is_admin(pool, organization_id, current.user_id).await?)
+}
+
+/// ログイン中の利用者が、そのワークスペースの組織の管理者か。組織の入口のセッションでは、入口の組織だけ。
+async fn administers_organization_of(
+    pool: &PgPool,
+    workspace_id: Uuid,
+    current: &Current,
+) -> Result<bool> {
+    crate::organizations::is_admin_of_workspace(
+        pool,
+        workspace_id,
+        current.user_id,
+        current.entrance_organization_id,
+    )
+    .await
+}
+
+/// 操作の対象の利用者の、ワークスペースでのロール。ログイン中の本人のロールは [`own_role_in`] で読む。
 pub async fn role_in(pool: &PgPool, workspace_id: Uuid, user_id: Uuid) -> Result<Option<Role>> {
     let role: Option<String> = sqlx::query_scalar(
         "SELECT role FROM yomi.memberships WHERE workspace_id = $1 AND user_id = $2",
@@ -279,7 +331,7 @@ pub async fn member(
     {
         return Ok(Err(Denied::NotFound));
     }
-    let found = membership(pool, workspace_id, current.user_id).await?;
+    let found = membership(pool, workspace_id, current).await?;
     let role = found.map(|(r, _)| r);
     if role.is_none() && !acts_as_server_admin(current) {
         return Ok(Err(Denied::NotFound));
@@ -324,8 +376,7 @@ pub async fn administration(
         },
         Err(d) => return Ok(Err(d)),
     };
-    let organization_admin =
-        crate::organizations::is_admin_of_workspace(pool, workspace_id, current.user_id).await?;
+    let organization_admin = administers_organization_of(pool, workspace_id, current).await?;
     if base.role.is_none() {
         if !organization_admin {
             return Ok(Err(Denied::NotFound));
@@ -353,8 +404,7 @@ pub async fn acts_as_organization_admin(
     }
     Ok(access.role == Some(Role::Admin)
         && !current.via_token()
-        && crate::organizations::is_admin_of_workspace(pool, access.workspace_id, current.user_id)
-            .await?)
+        && administers_organization_of(pool, access.workspace_id, current).await?)
 }
 
 impl Access {
@@ -427,25 +477,31 @@ pub async fn member_list_viewer(
 /// ワークスペース・組織の管理者が、利用者のリセットを発行できるか（Q117、INV-AUTH-14、INV-ORG-06）。
 /// 対象が所属するすべてのワークスペースで、発行する人がそのワークスペースの管理者か、その組織の管理者であり、
 /// かつ、対象がワークスペースに所属せずに所属している組織があれば、発行する人がその組織の管理者であれば true。
-pub async fn reset_within_scope(pool: &PgPool, issuer: Uuid, target: Uuid) -> Result<bool> {
+/// 組織の入口のセッションでは、入口の組織での立場だけを数える（対象がほかの組織にも所属していれば、発行する人が
+/// その組織の管理者でもあっても false。リセットで、ほかの組織の人のアカウントに手を伸ばさせない。INV-ORG-12）。
+pub async fn reset_within_scope(pool: &PgPool, issuer: &Current, target: Uuid) -> Result<bool> {
     Ok(sqlx::query_scalar(
         "SELECT NOT EXISTS (
              SELECT 1 FROM yomi.memberships t
              WHERE t.user_id = $2
                AND NOT EXISTS (SELECT 1 FROM yomi.memberships c
-                               WHERE c.workspace_id = t.workspace_id AND c.user_id = $1 AND c.role = 'admin')
+                               WHERE c.workspace_id = t.workspace_id AND c.user_id = $1 AND c.role = 'admin'
+                                 AND ($3::uuid IS NULL OR c.organization_id = $3))
                AND NOT EXISTS (SELECT 1 FROM yomi.organization_admins oa
-                               WHERE oa.organization_id = t.organization_id AND oa.user_id = $1))
+                               WHERE oa.organization_id = t.organization_id AND oa.user_id = $1
+                                 AND ($3::uuid IS NULL OR oa.organization_id = $3)))
          AND NOT EXISTS (
              SELECT 1 FROM yomi.organization_members om
              WHERE om.user_id = $2
                AND NOT EXISTS (SELECT 1 FROM yomi.memberships t
                                WHERE t.user_id = $2 AND t.organization_id = om.organization_id)
                AND NOT EXISTS (SELECT 1 FROM yomi.organization_admins oa
-                               WHERE oa.organization_id = om.organization_id AND oa.user_id = $1))",
+                               WHERE oa.organization_id = om.organization_id AND oa.user_id = $1
+                                 AND ($3::uuid IS NULL OR oa.organization_id = $3)))",
     )
-    .bind(issuer)
+    .bind(issuer.user_id)
     .bind(target)
+    .bind(issuer.entrance_organization_id)
     .fetch_one(pool)
     .await?)
 }
@@ -476,7 +532,7 @@ pub async fn organization_admin(
             .fetch_one(pool)
             .await?
     } else {
-        crate::organizations::is_admin(pool, organization_id, current.user_id).await?
+        administers_organization(pool, organization_id, current).await?
     };
     if !allowed {
         return Ok(Err(Denied::NotFound));
@@ -492,6 +548,10 @@ pub async fn organization_admin(
 
 /// サーバー管理者で、多要素認証を設定していれば通す。
 pub fn server_admin(current: &Current) -> Result<(), Denied> {
+    // 本人がサーバー管理者かどうかによらず同じに断る（立場を推測させない。INV-ORG-12）
+    if current.entrance_organization_id.is_some() && !current.via_token() {
+        return Err(Denied::OrganizationSession);
+    }
     // インスタンス全体の操作は、個人トークンではできない（デプロイの範囲は、デプロイの機能とともに扱う）
     if !acts_as_server_admin(current) {
         return Err(Denied::Forbidden);
