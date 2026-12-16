@@ -22,7 +22,7 @@ const { preference, setPreference } = useTheme();
 const { mode: editorMode, setMode: setEditorMode } = useEditorMode();
 const THEMES = ["system", "light", "dark"] as const;
 
-// 組織の管理者には「組織の設定」を出す。サーバー管理者は「サーバーの管理」から開くので、ここには出さない（2026-12-16、持ち主の判断）。
+// 組織の管理者には「組織の設定」を出す。サーバー管理者は「サーバーの管理」の「組織」から開くので、ここには出さない（2026-12-16、持ち主の判断）。
 // 管理する組織が2つ以上なら、ワークスペースの一覧で選んでいる組織を開く（画面の中で切り替えられる）。
 // 多要素認証の設定が要る間は一覧を取れないので、設定が済んだら取り直す
 const { data: organizations, refresh: refreshOrganizations } = useOwnOrganizations();
