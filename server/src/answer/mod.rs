@@ -31,6 +31,7 @@ use self::check::{Checker, Step, Verdict};
 use crate::audit;
 use crate::budget::{self, Direction, Kind, Reservation, Reserved};
 use crate::content::freshness;
+use crate::content::unpublish_schedule::not_ended;
 use crate::http::AppState;
 use crate::llm::{Llm, LlmError};
 use crate::schema::manifest::Manifest;
@@ -701,10 +702,11 @@ async fn grounds(app: &AppState, req: &Request, masked: &str) -> Result<Grounds>
         if entries.contains_key(&f.entry_id) {
             continue;
         }
-        let row: Option<(Option<String>, Uuid, String)> = sqlx::query_as(
-            "SELECT url, published_version_id, content_type FROM entries
-             WHERE id = $1 AND deleted_at IS NULL AND published_version_id IS NOT NULL",
-        )
+        let row: Option<(Option<String>, Uuid, String)> = sqlx::query_as(crate::sql!(
+            "SELECT e.url, e.published_version_id, e.content_type FROM entries e
+             WHERE e.id = $1 AND e.deleted_at IS NULL AND e.published_version_id IS NOT NULL AND {}",
+            not_ended("e")
+        ))
         .bind(f.entry_id)
         .fetch_optional(&mut *tx)
         .await?;

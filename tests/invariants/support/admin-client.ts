@@ -716,6 +716,17 @@ export function connectAdmin(baseUrl: string, todo: (what: string) => never): Yo
     }),
     op("publishEntry", true, "workspace", (auth, t, extras) => publishRaw(auth, t.workspaceId, t.entryId, {}, extras)),
     op("publishAsCorrection", true, "workspace", (auth, t, extras) => publishRaw(auth, t.workspaceId, t.entryId, { correction: true }, extras)),
+    // 公開の終了の予約。日時は4年先（舞台の記事を終わらせないため）
+    op("scheduleUnpublish", true, "workspace", (auth, t, extras) =>
+      request("PUT", `${entriesPath(t.workspaceId)}/${t.entryId}/unpublish-schedule`, {
+        auth,
+        extras,
+        body: { unpublishAt: new Date(Date.now() + 4 * 365 * 24 * 60 * 60 * 1000).toISOString() },
+      }),
+    ),
+    op("cancelUnpublishSchedule", true, "workspace", (auth, t, extras) =>
+      request("DELETE", `${entriesPath(t.workspaceId)}/${t.entryId}/unpublish-schedule`, { auth, extras }),
+    ),
     op("unpublishEntry", true, "workspace", (auth, t, extras) => unpublishRaw(auth, t.workspaceId, t.entryId, extras)),
     // 対象は存在しない版（舞台の記事を変えないため）
     op("editCorrectionNote", true, "workspace", (auth, t, extras) => editCorrectionNoteRaw(auth, t.workspaceId, t.entryId, randomUUID(), "inv-op", extras)),

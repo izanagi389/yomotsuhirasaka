@@ -147,6 +147,9 @@
 | `cannot_schedule_correction` | 422 | 訂正は予約できません |
 | `invalid_publish_at` | 422 | 予約の時刻が正しくありません |
 | `no_schedule` | 409 | 予約がありません |
+| `invalid_unpublish_at` | 422 | 公開を終える日時が正しくありません。これから5年以内で、公開の予約の時刻より後にします |
+| `nothing_to_unpublish` | 409 | 公開中でも公開の予約の待ちでもない記事には、公開の終了を予約できません |
+| `no_unpublish_schedule` | 409 | 公開の終了の予約がありません |
 | `review_already_open` | 409 | 開いているレビューの依頼がすでにあります |
 | `no_open_review` | 409 | 開いているレビューの依頼がありません |
 | `invalid_reviewer` | 422 | 見てほしい人は、依頼した人以外の管理者か編集者です |

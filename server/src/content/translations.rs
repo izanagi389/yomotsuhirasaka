@@ -21,6 +21,7 @@ use super::entries::{self, Draft};
 use super::fields::{self, Column};
 use super::publishing::rich_text_fields;
 use super::sections::{self, ChangeKind};
+use super::unpublish_schedule::not_ended;
 use crate::schema::manifest::{FieldType, Manifest};
 
 /// 翻訳の情報。
@@ -174,10 +175,11 @@ pub async fn info(conn: &mut PgConnection, entry_id: Uuid) -> Result<Option<Tran
     else {
         return Ok(None);
     };
-    let members: Vec<(Uuid, String, bool)> = sqlx::query_as(
-        "SELECT id, locale, published_version_id IS NOT NULL FROM entries
-         WHERE translation_group_id = $1 AND deleted_at IS NULL ORDER BY locale",
-    )
+    let members: Vec<(Uuid, String, bool)> = sqlx::query_as(crate::sql!(
+        "SELECT e.id, e.locale, e.published_version_id IS NOT NULL AND {} FROM entries e
+         WHERE e.translation_group_id = $1 AND e.deleted_at IS NULL ORDER BY e.locale",
+        not_ended("e")
+    ))
     .bind(group_id)
     .fetch_all(&mut *conn)
     .await?;

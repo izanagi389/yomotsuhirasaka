@@ -16,6 +16,7 @@ use serde_json::Value;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
+use super::unpublish_schedule::not_ended;
 use crate::schema::manifest::Manifest;
 
 const RFC3339: &str = r#"'YYYY-MM-DD"T"HH24:MI:SS"Z"'"#;
@@ -424,9 +425,10 @@ pub async fn feed(
          JOIN entries e ON e.id = v.entry_id
          JOIN versions cur ON cur.id = e.published_version_id
          LEFT JOIN correction_notes n ON n.version_id = v.id
-         WHERE v.correction AND e.deleted_at IS NULL AND e.locale = $1
+         WHERE v.correction AND e.deleted_at IS NULL AND e.locale = $1 AND {}
          ORDER BY v.published_at DESC, v.id
-         LIMIT $2 OFFSET $3"
+         LIMIT $2 OFFSET $3",
+        not_ended("e")
     ))
     .bind(locale)
     .bind(limit)

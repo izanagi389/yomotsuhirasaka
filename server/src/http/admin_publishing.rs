@@ -2,7 +2,7 @@
 //!
 //! | メソッド | パス | 内容 |
 //! |---|---|---|
-//! | POST | /api/admin/workspaces/{ws}/entries/{id}/publish | 公開する（`{revision, correction?}`） |
+//! | POST | /api/admin/workspaces/{ws}/entries/{id}/publish | 公開する（`{revision, correction?, correctionNote?, unpublishAt?}`） |
 //! | GET | /api/admin/workspaces/{ws}/entries/{id}/publish-check | 公開の確認画面の情報（変わったセクション、代替テキストのない画像など） |
 //! | POST | /api/admin/workspaces/{ws}/entries/{id}/unpublish | 非公開にする |
 //! | DELETE | /api/admin/workspaces/{ws}/entries/{id} | 削除する（一定の期間は復元できる。`admin_restore.rs`） |
@@ -35,6 +35,7 @@ use uuid::Uuid;
 
 use super::AppState;
 use super::admin_entries::{db, invalid, parse, readable, reader, revision_conflict, writable};
+use super::admin_unpublish_schedule::{self, Change};
 use super::error::ApiError;
 use super::extract::{AuthSession, JsonBody};
 use crate::access::{self, Access, Permission, Role};
@@ -248,6 +249,9 @@ pub struct Publish {
     /// 訂正の説明（定型文の選択と自由記述。訂正として公開するときだけ。後から書いてもよい）。
     #[serde(default)]
     correction_note: Option<corrections::NoteInput>,
+    /// 公開を終える日時（項目がなければいまの予約のまま、null なら取り消す）。
+    #[serde(default)]
+    unpublish_at: Change,
 }
 
 pub async fn publish(
@@ -262,6 +266,10 @@ pub async fn publish(
     } else {
         publisher(&state, &current, ws).await?
     };
+    // 訂正だけを許された執筆者は、公開の終了を予約できない（予約できるのは公開できる人だけ）
+    if req.correction && !matches!(req.unpublish_at, Change::Keep) {
+        publisher(&state, &current, ws).await?;
+    }
     if req.correction_note.is_some() && !req.correction {
         return Err(invalid(vec![
             "correctionNote: only when publishing as a correction".to_owned(),
@@ -318,6 +326,8 @@ pub async fn publish(
     };
     let cancelled_schedule =
         super::admin_scheduling::cancel_in(&mut tx, id, schedule_reason, &current).await?;
+    admin_unpublish_schedule::apply(&state, &mut tx, &db, id, &req.unpublish_at, current.user_id)
+        .await?;
     // 開いているレビュー依頼は「公開済み」として閉じる（承認という段階は作らない。Q77）
     crate::content::reviews::close(
         &mut tx,
@@ -388,6 +398,7 @@ pub async fn unpublish(
     let was_published = publishing::unpublish(&mut tx, id)
         .await?
         .ok_or_else(ApiError::not_found)?;
+    admin_unpublish_schedule::cancel_if_idle(&mut tx, &db, id, Some(current.user_id)).await?;
     let entry = webhooks::entry_ref(&mut tx, id).await?;
     audit_if(
         &mut tx,
@@ -427,6 +438,7 @@ pub async fn delete(
         &current,
     )
     .await?;
+    admin_unpublish_schedule::cancel_if_idle(&mut tx, &db, id, Some(current.user_id)).await?;
     let entry = webhooks::entry_ref(&mut tx, id).await?;
     if let Some(s) = &cancelled_schedule {
         super::admin_scheduling::audit_cancel(

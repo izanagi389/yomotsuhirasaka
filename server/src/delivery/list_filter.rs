@@ -18,6 +18,7 @@ use yomi_schema::delivery::list_filter::{
 };
 
 use crate::content::datetime;
+use crate::content::unpublish_schedule::not_ended;
 
 /// 引数 `where`・`orderBy` を読む。条件の数・キーの数・値の書式が合わなければ、理由を返す。
 pub fn read(
@@ -302,7 +303,8 @@ impl ListQuery {
                     format!(
                         "{matches} AND EXISTS (SELECT 1 FROM entries r JOIN versions rv ON rv.id = r.published_version_id
                            WHERE r.translation_group_id = {id}::uuid AND r.content_type = {ct}::text
-                             AND r.locale = e.locale AND r.deleted_at IS NULL AND rv.fields IS NOT NULL)"
+                             AND r.locale = e.locale AND r.deleted_at IS NULL AND rv.fields IS NOT NULL AND {})",
+                        not_ended("r")
                     )
                 }
             };

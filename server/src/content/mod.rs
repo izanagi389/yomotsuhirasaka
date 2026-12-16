@@ -24,6 +24,7 @@ pub mod sections;
 pub mod settings;
 pub mod targets;
 pub mod translations;
+pub mod unpublish_schedule;
 pub mod urls;
 
 use anyhow::{Context, Result};

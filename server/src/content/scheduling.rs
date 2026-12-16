@@ -94,22 +94,26 @@ pub enum TimeCheck {
 }
 
 /// 予約の時刻を、DBの時計で確かめる（PostgreSQL 16 の `pg_input_is_valid` で、例外を出さずに解釈できるかを見る）。
-/// 形の正しい時刻を渡す。
-pub async fn check_time(conn: &mut PgConnection, publish_at: &str) -> Result<TimeCheck> {
+/// 形の正しい時刻と、いまからの上限（秒）を渡す。
+pub async fn check_time(
+    conn: &mut PgConnection,
+    at: &str,
+    max_ahead_seconds: i64,
+) -> Result<TimeCheck> {
     let valid: bool = sqlx::query_scalar("SELECT pg_input_is_valid($1, 'timestamptz')")
-        .bind(publish_at)
+        .bind(at)
         .fetch_one(&mut *conn)
         .await?;
     if !valid {
         return Ok(TimeCheck::Invalid);
     }
-    // 定数は約3千万秒なので、f64 で正確に表せる
+    // 上限はどれも数億秒までなので、f64 で正確に表せる
     #[allow(clippy::cast_precision_loss)]
-    let max_ahead_seconds = MAX_AHEAD_SECONDS as f64;
+    let max_ahead_seconds = max_ahead_seconds as f64;
     let in_range: bool = sqlx::query_scalar(
         "SELECT $1::timestamptz > now() AND $1::timestamptz <= now() + make_interval(secs => $2)",
     )
-    .bind(publish_at)
+    .bind(at)
     .bind(max_ahead_seconds)
     .fetch_one(conn)
     .await?;
@@ -118,6 +122,16 @@ pub async fn check_time(conn: &mut PgConnection, publish_at: &str) -> Result<Tim
     } else {
         TimeCheck::OutOfRange
     })
+}
+
+/// 確かめた時刻までの秒数（DBの時計で。過ぎていれば 0）。
+pub async fn seconds_until(conn: &mut PgConnection, at: &str) -> Result<f64> {
+    Ok(sqlx::query_scalar(
+        "SELECT greatest(extract(epoch FROM $1::timestamptz - now()), 0)::float8",
+    )
+    .bind(at)
+    .fetch_one(conn)
+    .await?)
 }
 
 /// 予約（予約版の中身を除く）。

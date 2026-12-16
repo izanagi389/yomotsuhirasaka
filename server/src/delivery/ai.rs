@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 use super::ai_groups;
 use super::data::{self, Entry};
+use crate::content::unpublish_schedule::not_ended;
 use crate::content::{corrections, freshness};
 use crate::schema::manifest::{ContentType, FieldType, Manifest};
 
@@ -365,9 +366,10 @@ pub async fn catalog(
          FROM entries e
          JOIN versions v ON v.id = e.published_version_id
          JOIN unnest($1::text[], $2::text[]) AS t(content_type, title_field) ON t.content_type = e.content_type
-         WHERE e.deleted_at IS NULL AND v.fields IS NOT NULL AND e.locale = $3 AND e.include_in_ai_materials
+         WHERE e.deleted_at IS NULL AND v.fields IS NOT NULL AND e.locale = $3 AND e.include_in_ai_materials AND {}
          ORDER BY v.published_at DESC, e.id
-         LIMIT $4 OFFSET $5"
+         LIMIT $4 OFFSET $5",
+        not_ended("e")
     ))
     .bind(&names)
     .bind(&titles)
@@ -393,13 +395,14 @@ pub async fn catalog(
 
 /// 学習への利用を拒否した公開中の記事のURL（すべてのロケール。素材のスイッチとは別。連携部品が robots.txt に書く）。
 pub async fn training_opt_outs(conn: &mut PgConnection) -> Result<Vec<String>> {
-    Ok(sqlx::query_scalar(
+    Ok(sqlx::query_scalar(crate::sql!(
         "SELECT e.url FROM entries e
          WHERE e.published_version_id IS NOT NULL AND e.deleted_at IS NULL AND e.opt_out_of_ai_training
-               AND e.url IS NOT NULL
+               AND e.url IS NOT NULL AND {}
          ORDER BY e.url
          LIMIT $1",
-    )
+        not_ended("e")
+    ))
     .bind(OPT_OUTS_LIMIT)
     .fetch_all(conn)
     .await?)
