@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 設定の一番下の「危険な操作」。サーバー管理者だけに出す。削除の確認は WorkspaceDeleteDialog が行う。
+// 設定の一番下の「危険な操作」。サーバー管理者と、その組織の管理者だけに出す。削除の確認は WorkspaceDeleteDialog が行う。
 import { Button } from "@/components/ui/button";
 
 defineProps<{ workspaceId: string; name: string }>();

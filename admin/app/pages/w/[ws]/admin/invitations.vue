@@ -10,6 +10,6 @@ const { workspace } = await useWorkspace(ws);
 <template>
   <div class="grid gap-6">
     <PageHeader :title="t('adminTabs.invitations')" :description="workspace?.name" />
-    <InvitationsPanel :workspace-id="ws" />
+    <InvitationsPanel :base-path="`/workspaces/${ws}`" with-role />
   </div>
 </template>

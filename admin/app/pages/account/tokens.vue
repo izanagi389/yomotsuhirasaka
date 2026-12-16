@@ -27,18 +27,8 @@ const { data: workspaces } = await useWorkspaces();
 const memberOf = computed(() => (workspaces.value ?? []).filter((w) => w.role !== null));
 const workspaceName = (id: string) => workspaces.value?.find((w) => w.id === id)?.name ?? id;
 
-interface OrganizationOption {
-  id: string;
-  name: string;
-}
-// デプロイ先に選べる組織（サーバー管理者はすべて、ほかの人は自分が管理者の組織）。
-// 多要素認証を設定していないサーバー管理者は一覧を取れない（mfa_required）。そのときだけ空として扱い、ほかの失敗は画面に出す
-const { data: organizations, error: organizationsError } = await useAsyncData("me:token-organizations", () =>
-  api.get<OrganizationOption[]>("/organizations").catch((e: unknown) => {
-    if (e instanceof ApiError && e.code === "mfa_required") return [];
-    throw e;
-  }),
-);
+// デプロイ先に選べる組織（サーバー管理者はすべて、ほかの人は自分が管理者の組織）
+const { data: organizations, error: organizationsError } = await useManagedOrganizations();
 const organizationName = (id: string) => organizations.value?.find((o) => o.id === id)?.name ?? id;
 const organizationId = ref(organizations.value?.[0]?.id ?? "");
 

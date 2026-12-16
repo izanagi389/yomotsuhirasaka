@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// ワークスペースの削除の確認（11-permissions-and-audit.md「ワークスペースと利用者」、INV-TEN-07・08）。サーバー管理者だけが使う。
+// ワークスペースの削除の確認（11-permissions-and-audit.md「ワークスペースと利用者」、INV-TEN-07・08）。サーバー管理者と、その組織の管理者だけが使う。
 // すぐに完全に消し、元に戻せない。ワークスペースの名前を打ち込んでもらい、本人の確認（再認証）をしてから消す
 // （名前の照合と再認証の判断はサーバーが行う。再認証は useApi がダイアログを出す）。
 import { TriangleAlert } from "@lucide/vue";

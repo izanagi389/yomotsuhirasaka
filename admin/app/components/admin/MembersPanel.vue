@@ -7,7 +7,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Switch } from "@/components/ui/switch";
-import { GRANTABLE_TO, SERVER_ADMIN_GRANTS_ONLY, type Issued, type MemberInfo, ROLES, type Role } from "~/utils/admin";
+import IssuedReset from "~/components/admin/IssuedReset.vue";
+import { GRANTABLE_TO, SERVER_ADMIN_GRANTS_ONLY, type MemberInfo, ROLES, type Role } from "~/utils/admin";
 import { HEAVY_PERMISSIONS, type HeavyPermission } from "~/utils/content";
 
 const props = defineProps<{ workspaceId: string }>();
@@ -69,40 +70,13 @@ async function remove() {
 }
 
 // リセットの発行（本人向けのリンク。SMTP がなければ一度だけ表示する）
-const issued = ref<{ email: string; kind: "password" | "mfa"; result: Issued } | null>(null);
-const { confirm } = useConfirm();
-async function issueReset(m: MemberInfo, kind: "password" | "mfa") {
-  const ok = await confirm({
-    title: t(kind === "password" ? "confirmations.passwordReset.title" : "confirmations.mfaReset.title", { email: m.email }),
-    description: t(kind === "password" ? "confirmations.passwordReset.description" : "confirmations.mfaReset.description"),
-    confirmLabel: t(kind === "password" ? "members.issuePasswordReset" : "members.issueMfaReset"),
-  });
-  if (!ok) return;
-  actionError.value = null;
-  issued.value = null;
-  try {
-    const result = await api.post<Issued>(`${base.value}/${m.userId}/${kind === "password" ? "password-reset" : "mfa-reset"}`);
-    issued.value = { email: m.email, kind, result };
-  } catch (e) {
-    actionError.value = e;
-  }
-}
+const { issued, issueReset } = useIssuedReset(() => base.value, actionError);
 </script>
 
 <template>
   <div class="grid gap-4 text-sm">
     <FormError :error="error ?? actionError" />
-    <template v-if="issued">
-      <p v-if="issued.result.delivery === 'email'" class="rounded-md border p-3" role="status">
-        {{ t(issued.kind === "password" ? "members.passwordResetSent" : "members.mfaResetSent", { email: issued.email }) }}
-      </p>
-      <SecretOnce
-        v-else-if="issued.result.resetUrl"
-        :value="issued.result.resetUrl"
-        :label="t(issued.kind === 'password' ? 'members.passwordResetLink' : 'members.mfaResetLink', { email: issued.email })"
-        @dismiss="issued = null"
-      />
-    </template>
+    <IssuedReset v-model="issued" />
     <div class="overflow-x-auto rounded-md border">
       <table class="w-full">
         <thead class="bg-muted/50 text-left">
@@ -161,8 +135,8 @@ async function issueReset(m: MemberInfo, kind: "password" | "mfa") {
                     <Button size="sm" variant="ghost" :aria-label="t('members.actionsFor', { email: m.email })">…</Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end">
-                    <DropdownMenuItem @select="issueReset(m, 'password')">{{ t("members.issuePasswordReset") }}</DropdownMenuItem>
-                    <DropdownMenuItem :disabled="!m.mfaEnabled" @select="issueReset(m, 'mfa')">{{ t("members.issueMfaReset") }}</DropdownMenuItem>
+                    <DropdownMenuItem @select="issueReset({ id: m.userId, email: m.email }, 'password')">{{ t("members.issuePasswordReset") }}</DropdownMenuItem>
+                    <DropdownMenuItem :disabled="!m.mfaEnabled" @select="issueReset({ id: m.userId, email: m.email }, 'mfa')">{{ t("members.issueMfaReset") }}</DropdownMenuItem>
                     <DropdownMenuItem variant="destructive" @select="removing = m">{{ t("members.remove") }}</DropdownMenuItem>
                   </DropdownMenuContent>
                 </DropdownMenu>

@@ -1,16 +1,18 @@
 <script setup lang="ts">
 // 招待（Q104, Q121, Q193, Q194）。所属者を加えるのは、招待の承諾だけ。
+// ワークスペースへの招待（ロールを選ぶ）と、組織への招待（所属だけ。ロールは付けない）で使う。
 // SMTP を設定していればメールで送る。設定していなければ、リンクをこの画面で一度だけ表示する（その場合はサーバー管理者だけが招待できる）。
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { type InvitationSummary, type Issued, ROLES, type Role } from "~/utils/admin";
 
-const props = defineProps<{ workspaceId: string }>();
+/** `basePath` は `/workspaces/{ws}` か `/organizations/{org}`。 */
+const props = defineProps<{ basePath: string; withRole?: boolean }>();
 const { t, locale } = useI18n();
 const api = useApi();
-const base = computed(() => `/workspaces/${props.workspaceId}/invitations`);
-const { data: pending, error, refresh } = useAsyncData(`invitations:${props.workspaceId}`, () => api.get<InvitationSummary[]>(base.value));
+const base = computed(() => `${props.basePath}/invitations`);
+const { data: pending, error, refresh } = useAsyncData(`invitations:${props.basePath}`, () => api.get<InvitationSummary[]>(base.value));
 
 const email = ref("");
 const role = ref<Role>("author");
@@ -22,7 +24,7 @@ async function invite() {
   actionError.value = null;
   issued.value = null;
   try {
-    const result = await api.post<Issued>(base.value, { email: email.value.trim(), role: role.value });
+    const result = await api.post<Issued>(base.value, { email: email.value.trim(), role: props.withRole ? role.value : undefined });
     issued.value = { email: email.value.trim(), result };
     email.value = "";
     await refresh();
@@ -53,12 +55,12 @@ async function revoke() {
 
 <template>
   <div class="grid gap-6 text-sm">
-    <form class="grid gap-3 rounded-md border p-4 sm:grid-cols-[1fr_auto_auto] sm:items-end" @submit.prevent="invite">
+    <form class="grid gap-3 rounded-md border p-4 sm:items-end" :class="withRole ? 'sm:grid-cols-[1fr_auto_auto]' : 'sm:grid-cols-[1fr_auto]'" @submit.prevent="invite">
       <div class="grid gap-2">
         <Label for="invite-email">{{ t("auth.email") }}</Label>
         <Input id="invite-email" v-model="email" type="email" autocomplete="off" required />
       </div>
-      <div class="grid gap-2">
+      <div v-if="withRole" class="grid gap-2">
         <Label for="invite-role">{{ t("members.role") }}</Label>
         <select id="invite-role" v-model="role" class="h-9 rounded-md border bg-background px-3">
           <option v-for="r in ROLES" :key="r" :value="r">{{ t(`roles.${r}`) }}</option>
@@ -83,7 +85,7 @@ async function revoke() {
       <ul class="grid gap-2">
         <li v-for="i in pending ?? []" :key="i.id" class="flex flex-wrap items-center gap-3 rounded-md border p-3">
           <span class="font-medium">{{ i.email }}</span>
-          <span>{{ t(`roles.${i.role}`) }}</span>
+          <span v-if="withRole">{{ t(`roles.${i.role}`) }}</span>
           <span class="text-muted-foreground">{{ t("invitations.expires", { at: formatDateTime(i.expiresAt, locale) }) }}</span>
           <Button size="sm" variant="outline" class="ml-auto text-destructive hover:text-destructive" @click="revoking = i">{{ t("invitations.revoke") }}</Button>
         </li>

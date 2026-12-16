@@ -84,6 +84,7 @@ export interface SchemaInfo {
 
 export interface WorkspaceInfo {
   id: string;
+  organizationId: string;
   name: string;
   template: string;
   role: "admin" | "editor" | "author" | "viewer" | null;

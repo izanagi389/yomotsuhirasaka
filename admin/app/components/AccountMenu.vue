@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 本人のメニュー（アカウントの設定、言語、サーバーの管理、ログアウト）。サイドバーの下と、上部の帯に置く。
-import { ChevronsUpDown, KeyRound, Languages, LogOut, Monitor, PenLine, Server, ShieldCheck, SunMoon, UserRound } from "@lucide/vue";
+import { Building2, ChevronsUpDown, KeyRound, Languages, LogOut, Monitor, PenLine, Server, ShieldCheck, SunMoon, UserRound } from "@lucide/vue";
 
 import {
   DropdownMenu,
@@ -21,6 +21,22 @@ const api = useApi();
 const { preference, setPreference } = useTheme();
 const { mode: editorMode, setMode: setEditorMode } = useEditorMode();
 const THEMES = ["system", "light", "dark"] as const;
+
+// 組織の管理者には「組織の設定」を出す。サーバー管理者は「サーバーの管理」から開くので、ここには出さない（2026-12-16、持ち主の判断）。
+// 管理する組織が2つ以上なら、ワークスペースの一覧で選んでいる組織を開く（画面の中で切り替えられる）。
+// 多要素認証の設定が要る間は一覧を取れないので、設定が済んだら取り直す
+const { data: organizations, refresh: refreshOrganizations } = useOwnOrganizations();
+watch(
+  () => me.value?.mfaSetupRequired,
+  (required) => {
+    if (required === false) void refreshOrganizations();
+  },
+);
+const { preferred } = usePreferredOrganization();
+const administered = computed(() => {
+  const mine = (organizations.value ?? []).filter((o) => o.isAdmin);
+  return mine.find((o) => o.id === preferred.value) ?? mine[0] ?? null;
+});
 
 const name = computed(() => me.value?.displayName || me.value?.email || "");
 const initial = computed(() => Array.from(name.value)[0]?.toUpperCase() ?? "?");
@@ -65,6 +81,10 @@ async function changeLocale(code: string) {
         <DropdownMenuItem @select="navigateTo('/account/profile')"><UserRound aria-hidden="true" />{{ t("account.nav.profile") }}</DropdownMenuItem>
         <DropdownMenuItem @select="navigateTo('/account/sessions')"><Monitor aria-hidden="true" />{{ t("account.nav.sessions") }}</DropdownMenuItem>
         <DropdownMenuItem @select="navigateTo('/account/tokens')"><KeyRound aria-hidden="true" />{{ t("account.nav.tokens") }}</DropdownMenuItem>
+      </template>
+      <template v-if="administered && !me.isServerAdmin && !me.mfaSetupRequired">
+        <DropdownMenuSeparator />
+        <DropdownMenuItem data-testid="organization-settings" @select="navigateTo(`/organizations/${administered.id}`)"><Building2 aria-hidden="true" />{{ t("organization.title") }}</DropdownMenuItem>
       </template>
       <template v-if="me.isServerAdmin && !me.mfaSetupRequired">
         <DropdownMenuSeparator />

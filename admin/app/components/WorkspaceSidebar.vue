@@ -1,7 +1,9 @@
 <script setup lang="ts">
 // ワークスペースの中のサイドバー。上でワークスペースを切り替え、真ん中に画面の一覧、下に本人のメニューを置く。
-// 管理は管理者とサーバー管理者だけ、予算とチャットボットは重い権限 manageLlm を持つ人とサーバー管理者だけ、
+// 管理は管理者・サーバー管理者・その組織の管理者だけ、予算とチャットボットは重い権限 manageLlm を持つ人とサーバー管理者だけ、
 // 質問ログは viewQuestionLog を持つ人だけに出す（権限の判断はサーバー）。
+// 自分のロールのない組織の管理者には、記事を扱う画面を出さない（管理の画面だけ）。
+// 切り替えの一覧には、今のワークスペースと同じ組織のものだけを出す。ほかの組織へは、ワークスペースの一覧の画面で移る。
 // 「やること」には、その人が対応できる項目の件数を出す（0件なら出さない）。
 import {
   Bot,
@@ -39,22 +41,39 @@ const route = useRoute();
 const api = useApi();
 
 const { data: workspace } = useAsyncData(`ws-nav:${props.workspaceId}`, () => api.get<WorkspaceInfo>(`/workspaces/${props.workspaceId}`));
-const { data: workspaces } = useWorkspaces();
+const { me } = useAuth();
+const { administers, administersByRole } = useWorkspaceAccess(workspace);
+const organizationAdminOnly = computed(() => isOrganizationAdminOnly(workspace.value, me.value));
+const { data: allWorkspaces } = useWorkspaces();
+const workspaces = computed(() => allWorkspaces.value?.filter((w) => !workspace.value || w.organizationId === workspace.value.organizationId));
+// 一覧の画面に戻ったときに、今いたワークスペースの組織が選ばれているようにする
+const { prefer } = usePreferredOrganization();
+watch(
+  () => workspace.value?.organizationId,
+  (id) => {
+    if (id) prefer(id);
+  },
+  { immediate: true },
+);
 const { data: todo, refresh: refreshTodo } = useTodo(props.workspaceId);
 // サイドバーは画面を移っても残るので、「やること」の件数は画面を移るたびに取り直す（記事の公開やレビューで変わる）。
 // 「やること」の画面は自分で取り直すので、ここでは取らない
 watch(
   () => route.path,
   (path) => {
-    if (path !== base.value) void refreshTodo();
+    if (path !== base.value && !organizationAdminOnly.value) void refreshTodo();
   },
 );
 
 const base = computed(() => `/w/${props.workspaceId}`);
 const main = computed(() => [
-  { to: base.value, label: t("nav.todo"), icon: CircleCheckBig, count: todo.value?.length ?? 0, exact: true },
-  { to: `${base.value}/entries`, label: t("nav.entries"), icon: FileText },
-  { to: `${base.value}/media`, label: t("nav.media"), icon: Image },
+  ...(organizationAdminOnly.value
+    ? []
+    : [
+        { to: base.value, label: t("nav.todo"), icon: CircleCheckBig, count: todo.value?.length ?? 0, exact: true },
+        { to: `${base.value}/entries`, label: t("nav.entries"), icon: FileText },
+        { to: `${base.value}/media`, label: t("nav.media"), icon: Image },
+      ]),
   ...(hasPermission(workspace.value, "manageLlm")
     ? [
         { to: `${base.value}/chatbot`, label: t("nav.chatbot"), icon: Bot },
@@ -63,7 +82,6 @@ const main = computed(() => [
     : []),
   ...(hasPermission(workspace.value, "viewQuestionLog") ? [{ to: `${base.value}/questions`, label: t("nav.questions"), icon: MessagesSquare }] : []),
 ]);
-const { me } = useAuth();
 const canSwitchTemplate = computed(
   () => isWorkspaceAdmin(workspace.value) && (!!me.value?.isServerAdmin || hasPermission(workspace.value, "switchTemplate")),
 );
@@ -76,16 +94,16 @@ const { data: templateOptions, error: templateOptionsError } = useAsyncData(
   () => (canSwitchTemplate.value ? api.get<unknown[]>(`/workspaces/${props.workspaceId}/template-options`) : Promise.resolve([])),
 );
 const showTemplate = computed(() => canSwitchTemplate.value && ((templateOptions.value?.length ?? 0) > 0 || !!templateOptionsError.value));
-// 管理の各画面（管理者とサーバー管理者だけ）。テンプレートの切り替えは、サーバー管理者と switchTemplate を持つ人だけ
+// 管理の各画面。フックの秘密は、管理者のロールを持つ人とサーバー管理者だけ。テンプレートの切り替えは、サーバー管理者と switchTemplate を持つ人だけ
 const admin = computed(() => {
-  if (!isWorkspaceAdmin(workspace.value)) return [];
+  if (!administers.value) return [];
   const a = `${base.value}/admin`;
   return [
     { to: `${a}/members`, label: t("adminTabs.members"), icon: Users },
     { to: `${a}/invitations`, label: t("adminTabs.invitations"), icon: Mail },
     { to: `${a}/api-keys`, label: t("adminTabs.apiKeys"), icon: KeyRound },
     { to: `${a}/webhooks`, label: t("adminTabs.webhooks"), icon: Webhook },
-    { to: `${a}/hook-secrets`, label: t("adminTabs.hookSecrets"), icon: LockKeyhole },
+    ...(administersByRole.value ? [{ to: `${a}/hook-secrets`, label: t("adminTabs.hookSecrets"), icon: LockKeyhole }] : []),
     { to: `${a}/correction-templates`, label: t("adminTabs.correctionTemplates"), icon: FilePen },
     ...(showTemplate.value
       ? [{ to: `${a}/template`, label: t("adminTabs.template"), icon: LayoutTemplate }]
