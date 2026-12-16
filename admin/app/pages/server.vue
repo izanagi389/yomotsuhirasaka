@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// サーバー管理者の画面: インスタンス単位の通知、利用者（リセットの発行）、同梱のテンプレートのデプロイ、埋め込みモデルの切り替え、インスタンス全体の監査ログ。
+// サーバー管理者の画面: 組織の一覧と作成、インスタンス単位の通知、利用者（リセットの発行）、同梱のテンプレートのデプロイ、埋め込みモデルの切り替え、インスタンス全体の監査ログ。
 // 権限の判断はサーバー。`?tab=embedding` などで開くタブを選べる（to-do のカードから飛ぶため）。
 // サーバー管理者自身のリセットは、どの経路でもできない（サーバーのCLIで行う。INV-AUTH-10）。
 import { Badge } from "@/components/ui/badge";
@@ -9,6 +9,7 @@ import AuditPanel from "~/components/admin/AuditPanel.vue";
 import BundledTemplatesPanel from "~/components/admin/BundledTemplatesPanel.vue";
 import EmbeddingSwitchPanel from "~/components/admin/EmbeddingSwitchPanel.vue";
 import IssuedReset from "~/components/admin/IssuedReset.vue";
+import OrganizationsPanel from "~/components/admin/OrganizationsPanel.vue";
 import ServerNotificationsPanel from "~/components/admin/ServerNotificationsPanel.vue";
 
 interface UserInfo {
@@ -22,13 +23,17 @@ interface UserInfo {
 const { t } = useI18n();
 const api = useApi();
 const { me } = useAuth();
-const TABS = ["workspaces", "users", "templates", "notifications", "embedding", "audit"];
+const TABS = ["workspaces", "organizations", "users", "templates", "notifications", "embedding", "audit"];
 const route = useRoute();
 const tab = ref(TABS.includes(String(route.query.tab)) ? String(route.query.tab) : "workspaces");
 const { data: users, error } = await useAsyncData("server:users", () =>
   me.value?.isServerAdmin ? api.get<UserInfo[]>("/users") : Promise.resolve([] as UserInfo[]),
 );
 const { data: workspaces, error: workspacesError } = await useWorkspaces();
+// 組織が2つ以上あるときだけ、ワークスペースの表に組織の名前を出す
+const { data: organizations } = await useManagedOrganizations();
+const showOrganization = computed(() => (organizations.value?.length ?? 0) > 1);
+const organizationName = (id: string) => organizations.value?.find((o) => o.id === id)?.name;
 const people = computed(() => Object.fromEntries((users.value ?? []).map((u) => [u.id, u.email])));
 
 const { issued, issueError, issuing, issueReset } = useIssuedReset(() => "/users");
@@ -41,6 +46,7 @@ const { issued, issueError, issuing, issueReset } = useIssuedReset(() => "/users
     <Tabs v-else v-model="tab">
       <TabsList>
         <TabsTrigger value="workspaces" data-testid="tab-workspaces">{{ t("workspaces.title") }}</TabsTrigger>
+        <TabsTrigger value="organizations" data-testid="tab-organizations">{{ t("organization.label") }}</TabsTrigger>
         <TabsTrigger value="users">{{ t("server.users") }}</TabsTrigger>
         <TabsTrigger value="templates" data-testid="tab-templates">{{ t("bundledTemplates.title") }}</TabsTrigger>
         <TabsTrigger value="notifications" data-testid="tab-notifications">{{ t("notifications.title") }}</TabsTrigger>
@@ -58,6 +64,7 @@ const { issued, issueError, issuing, issueReset } = useIssuedReset(() => "/users
             <thead class="bg-muted/50 text-left text-xs text-muted-foreground">
               <tr>
                 <th class="px-4 py-2.5 font-medium">{{ t("workspaces.name") }}</th>
+                <th v-if="showOrganization" class="px-3 py-2.5 font-medium">{{ t("organization.label") }}</th>
                 <th class="px-3 py-2.5 font-medium">{{ t("workspaces.template") }}</th>
                 <th class="px-3 py-2.5 font-medium">{{ t("workspaces.schemaColumn") }}</th>
                 <th class="px-3 py-2.5 font-medium">{{ t("workspaces.yourRole") }}</th>
@@ -69,6 +76,7 @@ const { issued, issueError, issuing, issueReset } = useIssuedReset(() => "/users
                 <td class="px-4 py-2.5">
                   <NuxtLink :to="`/w/${w.id}`" class="flex items-center gap-2.5 font-medium hover:underline"><Kamon :id="w.id" :crest="w.crest" :size="24" />{{ w.name }}</NuxtLink>
                 </td>
+                <td v-if="showOrganization" class="px-3 py-2.5">{{ organizationName(w.organizationId) }}</td>
                 <td class="px-3 py-2.5">{{ w.template }}</td>
                 <td class="px-3 py-2.5" :class="w.schemaState === 'ok' ? 'text-muted-foreground' : 'text-warning-text'">{{ t(`workspaces.schema.${w.schemaState}`) }}</td>
                 <td class="px-3 py-2.5 text-muted-foreground">{{ w.role ? t(`roles.${w.role}`) : t("roles.serverAdmin") }}</td>
@@ -78,6 +86,7 @@ const { issued, issueError, issuing, issueReset } = useIssuedReset(() => "/users
           </table>
         </div>
       </TabsContent>
+      <TabsContent value="organizations" class="mt-4"><OrganizationsPanel /></TabsContent>
       <TabsContent value="users" class="mt-4 grid gap-4">
         <FormError :error="error ?? issueError" />
         <IssuedReset v-model="issued" />

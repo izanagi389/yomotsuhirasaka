@@ -12,6 +12,10 @@ import { ROLES, type Role } from "~/utils/admin";
 import type { OrganizationInfo, OrganizationWorkspace } from "~/utils/organization";
 
 const props = defineProps<{ organization: OrganizationInfo }>();
+const emit = defineEmits<{
+  /** ワークスペースを作ったか消した（組織のワークスペースの数が変わった）。 */
+  changed: [];
+}>();
 const { t, te, locale } = useI18n();
 const api = useApi();
 const toast = useToast();
@@ -30,6 +34,7 @@ const canOpen = (id: string) => !!me.value?.isServerAdmin || roleOf(id) !== null
 
 const creating = ref(false);
 async function reload() {
+  emit("changed");
   await Promise.all([refresh(), refreshUsable()]);
 }
 async function created(w: { name: string }) {

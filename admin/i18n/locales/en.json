@@ -207,7 +207,12 @@
     "translation_exists": "This translation group already has an entry in that language.",
     "invalid_restore_settings": "The restore period is not valid.",
     "last_organization_admin": "An organization must keep at least one administrator.",
-    "workspace_limit_reached": "The organization has reached its limit on the number of workspaces."
+    "workspace_limit_reached": "The organization has reached its limit on the number of workspaces.",
+    "organization_slug_taken": "Another organization already uses this short name.",
+    "domain_taken": "This domain is already assigned to another organization.",
+    "domain_used_by_instance": "This domain is used by the server's own single sign-on (auth.oidc.jit_domains) and cannot be assigned to an organization.",
+    "too_many_domains": "No more domains can be assigned to this organization.",
+    "request_timeout": "This did not finish in time. Part of it may already be done. Try again."
   },
   "editor": {
     "toolbar": "Formatting",
@@ -1663,6 +1668,67 @@
       "assign": "Assign role",
       "roleAssigned": "Your role in \"{name}\" is now \"{role}\"",
       "created": "Created \"{name}\""
+    },
+    "list": {
+      "help": "Organizations divide one server between several companies or departments. If you use it for just one, keep the default organization.",
+      "new": "New organization",
+      "newHelp": "After creating it, invite the first person from \"Invitations\" in the organization settings. Once they accept, make them an administrator under \"Administrators\".",
+      "created": "Created the organization \"{name}\"",
+      "default": "Default",
+      "workspacesOf": "{n} of {cap}",
+      "open": "Settings",
+      "openOf": "Open the settings of \"{name}\""
+    },
+    "server": {
+      "title": "Basics and limits",
+      "help": "Only server administrators can change these settings. Organization administrators do not see this tab.",
+      "basics": "Basics",
+      "name": "Organization name",
+      "slug": "Short name",
+      "slugHelp": "Used in the URL of the organization's sign-in page. Lowercase letters, digits and hyphens, up to 64 characters, not starting or ending with a hyphen.",
+      "slugChange": "Change short name",
+      "slugChangeTitle": "Change the short name to \"{slug}\"?",
+      "slugChangeDescription": "The sign-in URL that uses \"{slug}\" will stop working, and invitation links already sent can no longer be accepted with the organization's single sign-on. Tell the people in the organization the new URL.",
+      "saved": "Saved the organization settings"
+    },
+    "caps": {
+      "title": "Limits",
+      "help": "Limits on the total for the whole organization. Once a limit is reached, new workspaces, LLM and embedding calls, or uploads are refused. Setting one below the current amount does not delete anything.",
+      "workspaces": "Number of workspaces",
+      "workspacesNow": "{n} now",
+      "answerTokensPerMonth": "Answers to visitors (tokens per month)",
+      "assistTokensPerMonth": "Assistance for editors (tokens per month)",
+      "embeddingTokensPerMonth": "Embeddings (tokens per month)",
+      "mediaBytes": "Total media size (GB)",
+      "unlimitedOf": "{name}: no limit",
+      "invalidSize": "Enter a number of 0 or more."
+    },
+    "domains": {
+      "title": "Email domains",
+      "help": "Domains for which an account may be created automatically when someone first signs in with the organization's single sign-on. Assign only domains you have confirmed belong to the organization. Subdomains are not included. A domain can be assigned to only one organization.",
+      "none": "No domains are assigned.",
+      "domain": "Domain",
+      "assign": "Assign",
+      "remove": "Remove",
+      "removeOf": "Remove {domain}",
+      "removeTitle": "Remove {domain}?",
+      "removeDescription": "New accounts for this domain can no longer be created through the organization's single sign-on. Existing accounts and memberships are kept."
+    },
+    "llm": {
+      "title": "LLM connection settings",
+      "help": "If allowed, organization administrators can choose an endpoint from the allowlist and set the organization's own API key and models. Otherwise the server settings are used.",
+      "allow": "Allow the organization to set its own LLM connection",
+      "revoke": "Withdraw permission",
+      "revokeTitle": "Withdraw the LLM settings permission of \"{name}\"?",
+      "revokeDescription": "This deletes the organization's LLM settings, including the API key, and cannot be undone. In workspaces that use the organization's embedding model, semantic search may stop until you start the embedding switch and the embeddings are rebuilt."
+    },
+    "delete": {
+      "title": "Delete organization",
+      "summary": "Immediately and permanently deletes all of its workspaces with their entries and media. This cannot be undone.",
+      "help": "Immediately and permanently deletes this organization and its {n} workspaces, with their entries, versions, media, delivery API keys, memberships, settings and templates. This cannot be undone (recover from a backup if needed). User accounts are kept. Audit log entries are kept until their retention. If it fails partway, run it again from this page to continue.",
+      "typeName": "To confirm, type the name of the organization: {name}",
+      "delete": "Delete organization",
+      "done": "Deleted the organization \"{name}\""
     }
   }
 }
