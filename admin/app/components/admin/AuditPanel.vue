@@ -9,14 +9,16 @@ import { Label } from "@/components/ui/label";
 import type { AuditEntry, AuditPage } from "~/utils/admin";
 
 const props = defineProps<{
-  /** ワークスペースの記録。省略するとインスタンス全体（サーバー管理者だけ）。 */
-  workspaceId?: string;
+  /** `/workspaces/{ws}` か `/organizations/{org}`。省略するとインスタンス全体（サーバー管理者だけ）。 */
+  basePath?: string;
   /** 利用者のID → 表示名（分かる人だけ）。 */
   people?: Record<string, string>;
+  /** ワークスペースのID → 名前。渡すと、どのワークスペースの記録かを出す（組織の記録には、組織の操作とワークスペースの記録が混ざる）。 */
+  workspaces?: Record<string, string>;
 }>();
 const { t, te, tm, locale } = useI18n();
 const api = useApi();
-const path = computed(() => (props.workspaceId ? `/workspaces/${props.workspaceId}/audit-log` : "/audit-log"));
+const path = computed(() => `${props.basePath ?? ""}/audit-log`);
 
 const entries = ref<AuditEntry[]>([]);
 const next = ref<string | null>(null);
@@ -122,6 +124,7 @@ const actor = (id: string | null) => (!id ? t("audit.system") : id === me.value?
           <tr>
             <th class="px-3 py-2 font-medium">{{ t("audit.at") }}</th>
             <th class="px-3 py-2 font-medium">{{ t("audit.action") }}</th>
+            <th v-if="workspaces" class="px-3 py-2 font-medium">{{ t("audit.workspace") }}</th>
             <th class="px-3 py-2 font-medium">{{ t("audit.actor") }}</th>
             <th class="px-3 py-2 font-medium">{{ t("audit.targets") }}</th>
           </tr>
@@ -130,6 +133,7 @@ const actor = (id: string | null) => (!id ? t("audit.system") : id === me.value?
           <tr v-for="e in entries" :key="e.id" class="border-t align-top">
             <td class="whitespace-nowrap px-3 py-2 text-muted-foreground">{{ formatDateTime(e.createdAt, locale) }}</td>
             <td class="px-3 py-2">{{ actionLabel(e.action) }}</td>
+            <td v-if="workspaces" class="break-words px-3 py-2">{{ e.workspaceId ? (workspaces[e.workspaceId] ?? e.workspaceId) : t("audit.organizationRecord") }}</td>
             <td class="break-all px-3 py-2">{{ actor(e.actorUserId) }}</td>
             <td class="px-3 py-2"><code v-for="id in e.targetIds" :key="id" class="block break-all text-xs text-muted-foreground">{{ id }}</code></td>
           </tr>

@@ -20,9 +20,7 @@ const { t, te, locale } = useI18n();
 const api = useApi();
 const toast = useToast();
 const { me } = useAuth();
-const { data: workspaces, error, refresh } = useFreshAsyncData(`organization-workspaces:${props.organization.id}`, () =>
-  api.get<OrganizationWorkspace[]>(`/organizations/${props.organization.id}/workspaces`),
-);
+const { data: workspaces, error, refresh } = useOrganizationWorkspaces(props.organization.id);
 // 自分のロールは、自分が使えるワークスペースの一覧から引く
 const { data: usable, error: usableError, refresh: refreshUsable } = useWorkspaces();
 const { data: own } = useOwnOrganizations();

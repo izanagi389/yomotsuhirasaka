@@ -52,6 +52,15 @@ export interface OrganizationWorkspace {
   createdAt: string;
 }
 
+/** GET /organizations/{org}/templates と GET /templates の1件。 */
+export interface TemplateOption {
+  name: string;
+  /** 最後にデプロイした日時（同梱でまだデプロイしていなければ null）。 */
+  deployedAt: string | null;
+  /** 同梱のテンプレートと同じ名前か。 */
+  bundled: boolean;
+}
+
 /** 1つの予算の、今月の使用量と上限（null は上限なし）。 */
 export interface OrganizationBudgetUsage {
   tokens: number;

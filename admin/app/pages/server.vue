@@ -9,8 +9,8 @@ import AuditPanel from "~/components/admin/AuditPanel.vue";
 import BundledTemplatesPanel from "~/components/admin/BundledTemplatesPanel.vue";
 import EmbeddingSwitchPanel from "~/components/admin/EmbeddingSwitchPanel.vue";
 import IssuedReset from "~/components/admin/IssuedReset.vue";
+import NotificationsPanel from "~/components/admin/NotificationsPanel.vue";
 import OrganizationsPanel from "~/components/admin/OrganizationsPanel.vue";
-import ServerNotificationsPanel from "~/components/admin/ServerNotificationsPanel.vue";
 
 interface UserInfo {
   id: string;
@@ -35,6 +35,11 @@ const { data: organizations } = await useManagedOrganizations();
 const showOrganization = computed(() => (organizations.value?.length ?? 0) > 1);
 const organizationName = (id: string) => organizations.value?.find((o) => o.id === id)?.name;
 const people = computed(() => Object.fromEntries((users.value ?? []).map((u) => [u.id, u.email])));
+
+// 組織の単位の通知には、対象に組織の ID が入る
+const notificationNames = computed(() => ({ ...people.value, ...Object.fromEntries((organizations.value ?? []).map((o) => [o.id, o.name])) }));
+const workspaceNames = computed(() => Object.fromEntries((workspaces.value ?? []).map((w) => [w.id, w.name])));
+const defaultOrganization = computed(() => organizations.value?.find((o) => o.isDefault));
 
 const { issued, issueError, issuing, issueReset } = useIssuedReset(() => "/users");
 </script>
@@ -104,8 +109,11 @@ const { issued, issueError, issuing, issueReset } = useIssuedReset(() => "/users
           </li>
         </ul>
       </TabsContent>
-      <TabsContent value="templates" class="mt-4"><BundledTemplatesPanel /></TabsContent>
-      <TabsContent value="notifications" class="mt-4"><ServerNotificationsPanel :people="people" /></TabsContent>
+      <TabsContent value="templates" class="mt-4 grid gap-4">
+        <p v-if="showOrganization && defaultOrganization" data-testid="templates-organization">{{ t("server.templatesOrganization", { name: defaultOrganization.name }) }}</p>
+        <BundledTemplatesPanel :workspaces="workspaceNames" />
+      </TabsContent>
+      <TabsContent value="notifications" class="mt-4"><NotificationsPanel :help="t('notifications.serverHelp')" :people="notificationNames" /></TabsContent>
       <TabsContent value="embedding" class="mt-4"><EmbeddingSwitchPanel /></TabsContent>
       <TabsContent value="audit" class="mt-4"><AuditPanel :people="people" /></TabsContent>
     </Tabs>

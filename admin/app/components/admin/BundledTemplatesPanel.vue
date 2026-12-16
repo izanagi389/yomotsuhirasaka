@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 同梱のテンプレート（13-security.md「デプロイ」の同梱のテンプレート）。サーバー管理者だけが使う。
+// 同梱のテンプレート（13-security.md「デプロイ」の同梱のテンプレート）。サーバー管理者（既定の組織）と、組織の管理者（自分の組織）が使う。
 // - リリースに同梱した見本のテンプレートを、CLI なしでデプロイする。中身はサーバーに埋め込んだもので、画面からは送れない
 // - まず試行（書き込まない）で、破壊的な変更と壊れるクエリを見せ、確認してからデプロイする
 // - デプロイは再認証が要る（サーバーが判断し、useApi が再認証のダイアログを出す）
@@ -28,9 +28,17 @@ interface Outcome {
   workspaces: string[];
 }
 
+const props = defineProps<{
+  /** デプロイ先の組織の `/organizations/{org}`。省略すると既定の組織（サーバー管理者だけ）。 */
+  basePath?: string;
+  /** ワークスペースのID → 名前（分かるものだけ）。 */
+  workspaces?: Record<string, string>;
+}>();
 const { t, locale } = useI18n();
 const api = useApi();
-const { data, error, refresh } = await useAsyncData("server:bundled-templates", () => api.get<Bundled[]>("/bundled-templates"));
+const base = `${props.basePath ?? ""}/bundled-templates`;
+const workspaceName = (id: string) => props.workspaces?.[id] ?? id;
+const { data, error, refresh } = await useAsyncData(`bundled-templates:${props.basePath ?? ""}`, () => api.get<Bundled[]>(base));
 // 記事の公開URLのサイト。見本の公開URLのひな形の先頭（https://example.com）を、これに置き換えてデプロイする
 const siteUrl = ref(data.value?.find((b) => b.siteUrl)?.siteUrl ?? "");
 
@@ -42,8 +50,11 @@ async function runCheck(name: string) {
   checkError.value = null;
   check.value = null;
   done.value = null;
+  // 前に確認したテンプレートへの許可を、別のテンプレートに持ち越さない
+  allowDestructive.value = false;
+  allowBrokenQueries.value = false;
   try {
-    check.value = { name, result: await api.post<Check>(`/bundled-templates/${name}/deploy`, { siteUrl: siteUrl.value.trim(), dryRun: true }) };
+    check.value = { name, result: await api.post<Check>(`${base}/${name}/deploy`, { siteUrl: siteUrl.value.trim(), dryRun: true }) };
   } catch (e) {
     checkError.value = e;
   } finally {
@@ -69,7 +80,7 @@ async function deploy() {
   busy.value = true;
   deployError.value = null;
   try {
-    const outcome = await api.post<Outcome>(`/bundled-templates/${check.value.name}/deploy`, {
+    const outcome = await api.post<Outcome>(`${base}/${check.value.name}/deploy`, {
       siteUrl: siteUrl.value.trim(),
       allowDestructive: allowDestructive.value,
       allowBrokenQueries: allowBrokenQueries.value,
@@ -130,7 +141,7 @@ async function deploy() {
       <div v-if="check.result.brokenQueries.length > 0" class="grid gap-1">
         <p class="text-destructive">{{ t("bundledTemplates.brokenQueries") }}</p>
         <ul class="list-disc pl-5">
-          <li v-for="q in check.result.brokenQueries" :key="q.workspaceId + q.queryId">{{ q.workspaceId }}: {{ q.queryId }}</li>
+          <li v-for="q in check.result.brokenQueries" :key="q.workspaceId + q.queryId">{{ workspaceName(q.workspaceId) }}: {{ q.queryId }}</li>
         </ul>
         <label class="flex items-center gap-2"><input v-model="allowBrokenQueries" type="checkbox" />{{ t("bundledTemplates.allowBrokenQueries") }}</label>
       </div>
@@ -145,7 +156,7 @@ async function deploy() {
     <section v-if="done" class="grid gap-1 rounded-md border p-4" role="status">
       <p>{{ t(done.outcome.unchanged ? "bundledTemplates.doneUnchanged" : "bundledTemplates.done", { name: done.name, at: formatDateTime(done.outcome.deployedAt, locale) }) }}</p>
       <ul class="list-disc pl-5">
-        <li v-for="w in done.outcome.workspaces" :key="w">{{ w }}: {{ t("bundledTemplates.migrated") }}</li>
+        <li v-for="w in done.outcome.workspaces" :key="w">{{ workspaceName(w) }}: {{ t("bundledTemplates.migrated") }}</li>
       </ul>
     </section>
 

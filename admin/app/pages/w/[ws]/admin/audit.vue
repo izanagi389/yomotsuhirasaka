@@ -31,7 +31,7 @@ const showSinks = ref(false);
         <Button variant="outline" :aria-expanded="showSinks" data-testid="audit-sinks-toggle" @click="showSinks = !showSinks">{{ t("auditSinks.toggle") }}</Button>
       </template>
     </PageHeader>
-    <AuditSinksPanel v-if="showSinks" :workspace-id="ws" />
-    <AuditPanel :workspace-id="ws" :people="people" />
+    <AuditSinksPanel v-if="showSinks" :base-path="`/workspaces/${ws}`" :help="t('auditSinks.helpWorkspace')" />
+    <AuditPanel :base-path="`/workspaces/${ws}`" :people="people" />
   </div>
 </template>

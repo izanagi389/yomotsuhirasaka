@@ -3,16 +3,14 @@
 // 組織の管理者は、ここから各ワークスペースの「予算」を開いて、天井を割り振る。割り振りの合計は、組織の上限を超えてもよい。
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import UsageBar from "~/components/admin/UsageBar.vue";
-import type { OrganizationInfo, OrganizationUsage, OrganizationWorkspace } from "~/utils/organization";
+import type { OrganizationInfo, OrganizationUsage } from "~/utils/organization";
 
 const props = defineProps<{ organization: OrganizationInfo }>();
 const { t, locale } = useI18n();
 const api = useApi();
 const base = `/organizations/${props.organization.id}`;
 const { data: usage, error } = useAsyncData(`organization-usage:${props.organization.id}`, () => api.get<OrganizationUsage>(`${base}/usage`));
-const { data: workspaces, error: workspacesError } = useFreshAsyncData(`organization-workspaces:${props.organization.id}`, () =>
-  api.get<OrganizationWorkspace[]>(`${base}/workspaces`),
-);
+const { data: workspaces, error: workspacesError } = useOrganizationWorkspaces(props.organization.id);
 
 const tokens = (n: number) => n.toLocaleString(locale.value);
 const BUDGETS = ["answer", "assist", "embedding", "visitorEmbedding"] as const;
