@@ -2,11 +2,12 @@
 // 1つの予算（埋め込みの作成、または回答の入力・出力）の使用量と、上限・天井のフォーム（10-llm-and-budget.md「予算」）。
 // - 今月・今日の使用量と効く上限（ワークスペースの上限と天井の小さいほう）、単価があれば今月の費用
 // - ワークスペースの上限（月・日。「上限なし」は天井がそのまま効く）。天井を超える値は入れられない
-// - 天井のフォームは、今はサーバー管理者にだけ出す（serverAdmin のとき）
+// - 天井のフォームは、天井を変えられる人（サーバー管理者と、その組織の管理者）にだけ出す（canSetCeiling のとき）
 // 保存は親が行う（送る先が予算の種類で違うため）。権限・天井の範囲・再認証の判断はサーバーが行う。
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import UsageBar from "~/components/admin/UsageBar.vue";
 import type { BudgetPart } from "~/utils/content";
 
 const props = defineProps<{
@@ -15,7 +16,7 @@ const props = defineProps<{
   idPrefix: string;
   /** 見出し（回答の「入力」「出力」など。なければ出さない）。 */
   heading?: string;
-  serverAdmin: boolean;
+  canSetCeiling: boolean;
   /** LLMの接続先（回答なら回答の生成のモデル）があるか。なければ使用量と上限を出さず、天井だけを出す。 */
   configured: boolean;
   saving: boolean;
@@ -31,7 +32,6 @@ const emit = defineEmits<{
 const { t, locale } = useI18n();
 
 const formatTokens = (n: number) => n.toLocaleString(locale.value);
-const percent = (used: number, limit: number) => (limit <= 0 ? 100 : Math.min(100, Math.round((used / limit) * 100)));
 
 /** 上限の入力（月・日）。「上限なし」（天井のフォームでは「既定値」）なら null を送る。 */
 interface LimitInput {
@@ -113,9 +113,7 @@ function saveCeiling() {
           <span class="font-medium">{{ t(`budget.used.${row.key}`) }}</span>
           <span class="ml-auto tabular-nums">{{ t("budget.usedOf", { used: formatTokens(row.used), limit: formatTokens(row.limit) }) }}</span>
         </div>
-        <div class="h-2 overflow-hidden rounded-full bg-muted" role="progressbar" :aria-valuenow="percent(row.used, row.limit)" aria-valuemin="0" aria-valuemax="100" :aria-label="`${heading ? `${heading} ` : ''}${t(`budget.used.${row.key}`)}`">
-          <div class="h-full rounded-full" :class="percent(row.used, row.limit) >= 100 ? 'bg-destructive' : 'bg-primary'" :style="{ width: `${percent(row.used, row.limit)}%` }" />
-        </div>
+        <UsageBar :used="row.used" :limit="row.limit" :label="`${heading ? `${heading} ` : ''}${t(`budget.used.${row.key}`)}`" />
       </div>
       <p v-if="part.costThisMonth !== null" class="text-muted-foreground" :data-testid="`${idPrefix}-cost`">
         {{ t("budget.cost", { cost: part.costThisMonth.toLocaleString(locale, { maximumFractionDigits: 4 }), price: part.pricePerMillionTokens }) }}
@@ -144,8 +142,8 @@ function saveCeiling() {
       </div>
     </form>
 
-    <!-- 天井（サーバー管理者） -->
-    <form v-if="serverAdmin" class="grid gap-3" :class="configured ? 'border-t pt-4' : ''" :data-testid="`${idPrefix}-ceiling`" @submit.prevent="saveCeiling">
+    <!-- 天井（サーバー管理者と、その組織の管理者） -->
+    <form v-if="canSetCeiling" class="grid gap-3" :class="configured ? 'border-t pt-4' : ''" :data-testid="`${idPrefix}-ceiling`" @submit.prevent="saveCeiling">
       <h4 class="font-medium">{{ t("budget.ceilingTitle") }}</h4>
       <p class="text-muted-foreground">{{ t("budget.ceilingHelp") }}</p>
       <div v-for="row in ceilingRows" :key="row.key" class="grid gap-1.5">

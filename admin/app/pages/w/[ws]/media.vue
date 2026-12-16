@@ -15,7 +15,7 @@ const api = useApi();
 const { confirm } = useConfirm();
 const { workspace, error: wsError } = await useWorkspace(ws);
 const { data: items, error, refresh } = await useAsyncData(`media:${ws}`, () => api.get<MediaInfo[]>(`/workspaces/${ws}/media`));
-const { data: limits, refresh: refreshLimits } = await useAsyncData(`limits:${ws}`, () => api.get<Limits>(`/workspaces/${ws}/limits`));
+const { data: limits, refresh: refreshLimits } = await useFreshAsyncData(`limits:${ws}`, () => api.get<Limits>(`/workspaces/${ws}/limits`));
 
 // アップロード
 const fileInput = ref<HTMLInputElement | null>(null);

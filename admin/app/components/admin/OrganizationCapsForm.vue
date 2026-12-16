@@ -13,7 +13,6 @@ const { busy, error, update } = useOrganizationUpdate(props.organization.id);
 
 type CapKey = keyof OrganizationCaps;
 const KEYS: CapKey[] = ["workspaces", "answerTokensPerMonth", "assistTokensPerMonth", "embeddingTokensPerMonth", "mediaBytes"];
-const BYTES_PER_GB = 1024 ** 3;
 /** サーバーの列の型の上限（ワークスペースの数は32ビット、ほかは JavaScript で正確に表せる範囲）。 */
 const maximum = (key: CapKey) => (key === "workspaces" ? 2 ** 31 - 1 : Number.MAX_SAFE_INTEGER);
 
@@ -24,14 +23,13 @@ interface CapInput {
 /** メディアの容量は GB で入力する。 */
 function toInput(key: CapKey, v: number | null): CapInput {
   if (v === null) return { unlimited: true, value: "" };
-  return { unlimited: false, value: String(key === "mediaBytes" ? v / BYTES_PER_GB : v) };
+  return { unlimited: false, value: key === "mediaBytes" ? toGigabytes(v) : String(v) };
 }
 function parse(key: CapKey, input: CapInput): number | null | "invalid" {
   if (input.unlimited) return null;
-  if (input.value.trim() === "") return "invalid";
+  if (key === "mediaBytes") return parseGigabytes(input.value) ?? "invalid";
   const n = Number(input.value);
-  const v = key === "mediaBytes" ? Math.round(n * BYTES_PER_GB) : n;
-  return Number.isInteger(v) && v >= 0 && v <= maximum(key) ? v : "invalid";
+  return input.value.trim() !== "" && Number.isInteger(n) && n >= 0 && n <= maximum(key) ? n : "invalid";
 }
 const inputsOf = (caps: OrganizationCaps) => Object.fromEntries(KEYS.map((k) => [k, toInput(k, caps[k])])) as Record<CapKey, CapInput>;
 

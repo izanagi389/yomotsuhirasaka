@@ -17,5 +17,8 @@ export function useWorkspaceAccess(workspace: Readonly<Ref<Workspace>>) {
   /** ワークスペースを削除できるか（サーバー管理者と、その組織の管理者。INV-TEN-07・INV-ORG-04）。 */
   const canDelete = computed(() => !!me.value?.isServerAdmin || organizationAdmin.value);
 
-  return { administers, administersByRole, canDelete, ready: own };
+  /** 天井を変えられるか（サーバー管理者と、その組織の管理者。組織の管理者は範囲の中でだけ）。 */
+  const canSetCeiling = canDelete;
+
+  return { administers, administersByRole, canDelete, canSetCeiling, ready: own };
 }
