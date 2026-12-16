@@ -32,9 +32,9 @@ mkdir -p ../yomi-packages && npm pack -w @yomotsuhirasaka/preview -w @yomotsuhir
 
 ## 2. テンプレートを作ってデプロイする
 
-`templates/<テンプレート名>/template.json` に記事の構造を書きます。例は `templates/blog/template.json` です。デプロイはサーバー管理者が、デプロイの範囲の個人トークンで行います。
+`templates/<テンプレート名>/template.json` に記事の構造を書きます。例は `templates/blog/template.json` です。デプロイはサーバー管理者か組織の管理者が、デプロイの範囲の個人トークンで行います。
 
-同梱の見本（`blog`・`docs`・`news`）をそのまま使うなら、サーバー管理者が管理画面の「サーバーの管理」→「テンプレート」からデプロイできます（CLI は要りません。[ワークスペースと利用者](../operator/workspaces.md#同梱の見本を管理画面からデプロイする)）。見本を変えたテンプレートは、CLI でデプロイします。
+同梱の見本（`blog`・`docs`・`news`）をそのまま使うなら、サーバー管理者が管理画面の「サーバーの管理」→「テンプレート」から、組織の管理者が「組織の設定」→「テンプレート」からデプロイできます（CLI は要りません。[ワークスペースと利用者](../operator/workspaces.md#同梱の見本を管理画面からデプロイする)）。見本を変えたテンプレートは、CLI でデプロイします。
 
 ```bash
 YOMI_TOKEN=<個人トークン> yomi deploy templates/blog --url https://yomi.example.com
@@ -44,7 +44,7 @@ YOMI_TOKEN=<個人トークン> yomi deploy templates/blog --url https://yomi.ex
 
 ## 3. ワークスペースを作る
 
-サーバー管理者が、管理画面の「新しいワークスペース」で、テンプレートの名前を指定して作ります（[ワークスペースの作成](../operator/workspaces.md)）。ワークスペースの ID は URL（`/admin/w/<ワークスペースID>/`）で分かります。
+サーバー管理者か組織の管理者が、管理画面の「新しいワークスペース」で、テンプレートの名前を指定して作ります（[ワークスペースの作成](../operator/workspaces.md)）。ワークスペースの ID は URL（`/admin/w/<ワークスペースID>/`）で分かります。
 
 ## 4. 配信APIのキーを発行する
 

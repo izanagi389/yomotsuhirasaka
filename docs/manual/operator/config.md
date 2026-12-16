@@ -109,8 +109,9 @@ jit_domains = []                  # 空なら招待制（既定）
 - IdP のリダイレクト先には `<public_url>/api/admin/session/oidc/callback` を登録します。
 - `jit_domains` を書くと、ID トークンの `email_verified` が真で、ドメインが一致する人のアカウントを初回のログインで作ります。
 - メールアドレスが同じというだけで、既存のアカウントにはひも付けません。招待の承諾か、ログイン中の本人の操作でひも付けます。
-- サーバー管理者とワークスペースの管理者は、SSO でも CMS 側のパスキーの登録が要ります。
-- **社内の IdP につなぐときは、そのホストを `[egress] internal_destination_exceptions` に入れてください。** OIDC の設定の取得も外部への送信の共通の仕組みを通るので、内部のアドレスには届きません。
+- サーバー管理者と、組織やワークスペースの管理者は、SSO でも CMS 側のパスキーの登録が要ります。
+- ここで設定するのは、サーバー全体の接続先です。アカウントを自動で作ったとき、その人は既定の組織に入ります。[組織](organizations.md)ごとの IdP は、組織の管理者が管理画面で設定します（設定ファイルには書きません）。
+- **社内の IdP につなぐときは、そのホストを `[egress] internal_destination_exceptions` に入れてください。** 組織の IdP なら `workspace_internal_destination_exceptions` に入れます。 OIDC の設定の取得も外部への送信の共通の仕組みを通るので、内部のアドレスには届きません。
 
 ## メール（`[smtp]`）
 
@@ -256,14 +257,14 @@ Webhook、監査ログの書き出し、フックからの通信、LLM、OIDC、
 | 項目 | 既定 | 内容 |
 |---|---|---|
 | `internal_destination_exceptions` | `[]` | サーバー管理者が設定した宛先（LLM、OIDC、インスタンスの監査ログの書き出し先、メディアの S3互換の保存先）で、例外として許す内部の宛先。http での送信も許します |
-| `workspace_internal_destination_exceptions` | `[]` | ワークスペースの管理者が決める宛先（Webhook、フックの送信、ワークスペースの監査ログの書き出し先）で、例外として許す内部の宛先。自前のビルドサーバーなどに使います |
+| `workspace_internal_destination_exceptions` | `[]` | ワークスペースや組織の管理者が決める宛先（Webhook、フックの送信、ワークスペースと組織の監査ログの書き出し先、組織の IdP）で、例外として許す内部の宛先。自前のビルドサーバーなどに使います |
 | `extra_ca_files` | `[]` | 追加で信頼する CA の証明書（PEM）のファイル |
 | `connect_timeout_seconds` | 10 | 接続の上限の時間 |
 | `request_timeout_seconds` | 30 | 1回の送信全体の上限の時間 |
 
 どちらも、ホスト名か IP アドレスで書きます。`ollama.internal:11434` や `[::1]:8080` のようにポートを付けると、そのポートだけを許します。
 
-例外には必要な宛先とポートだけを書いてください。`workspace_internal_destination_exceptions` に書いた宛先には、どのワークスペースの管理者も送れるようになります。
+例外には必要な宛先とポートだけを書いてください。`workspace_internal_destination_exceptions` に書いた宛先には、どのワークスペースや組織の管理者も送れるようになります。
 
 ### 出口のプロキシ（`[egress.proxy]`）
 
