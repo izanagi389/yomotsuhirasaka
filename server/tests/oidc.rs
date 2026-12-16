@@ -518,6 +518,7 @@ async fn organization_entrances_are_separate_from_the_instance_entrance() {
         let s = complete(&server, &login().await).await;
 
         // 既定の組織の入口でログインしたセッションは、インスタンスのIdPでは再認証できない
+        // （その組織の接続先がないので、再認証の手段がない）
         let reauth = async || {
             send(
                 &server,
@@ -542,7 +543,7 @@ async fn organization_entrances_are_separate_from_the_instance_entrance() {
         let res = reauth().await;
         assert_eq!(
             (res.status, res.json_str("error").as_deref()),
-            (422, Some("reauth_method_not_allowed"))
+            (404, Some("oidc_not_configured"))
         );
 
         // 発行者と sub が同じでも、組織の入口のひも付けでは、インスタンスの入口からログインできない

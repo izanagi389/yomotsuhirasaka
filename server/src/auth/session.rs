@@ -94,6 +94,7 @@ impl Current {
     /// 多要素認証が1つもないSSOの利用者は、確かめる要素がないので、IdPでのログインの直後なら登録できる。
     /// TOTPなどがあれば、その確認を求める（IdPのアカウントだけを奪っても、CMS側の多要素認証を素通りさせない）。
     /// 組織の入口のセッションでは、IdPでの再認証だけでは、多要素認証を設定した人のパスキーを増やせない。
+    /// 設定していない人も、ほかにログインする手段があれば断る（DBを見るので、呼び出す側の `admin_mfa` で確かめる）。
     pub fn may_enroll_passkey(&self) -> bool {
         if self.entrance_organization_id.is_some() {
             return self.authenticated_recently
@@ -113,10 +114,9 @@ impl Current {
     }
 
     /// IdPでの再ログインで再認証できるか。SSOでログインした、管理者でない人だけ（管理者はパスキー。Q131）。
-    /// 組織の入口のセッションは、その組織のIdPで再認証する。その入口ができるまでは使えない
-    /// （インスタンスのIdPでの再ログインは、組織の入口のセッションの本人確認にしない）。
+    /// 組織の入口のセッションは、その組織の IdP で再認証する（ほかの入口の IdP での再ログインは、本人確認にしない）。
     pub fn idp_reauth_allowed(&self) -> bool {
-        self.sso && !self.admin_anywhere && self.entrance_organization_id.is_none()
+        self.sso && !self.admin_anywhere
     }
 
     /// その組織に届くか（組織の入口のセッションは、入口の組織だけ。INV-ORG-12）。所属や権限は別に確かめる。
@@ -440,8 +440,9 @@ pub async fn is_active(pool: &PgPool, session_id: Uuid, user_id: Uuid) -> Result
 }
 
 /// セッションがまだ失効していないことを確かめ、トランザクションが終わるまで失効させない。
-/// セッションから、失効の後も残るもの（個人トークン）を作るときに使う。認証を通ってから作るまでの間に失効していれば作らせず、
-/// 確かめた後に失効させる側は、ここで作ったものも見つけて失効させる（失効させる側は、セッションを先に失効させる）。
+/// セッションから、失効の後も残るもの（個人トークン、外部のアカウントのひも付け）を作るときに使う。認証を通ってから作るまでの間に
+/// 失効していれば作らせず、確かめた後に失効させる側は、ここで作ったものも見つけて消す（セッションを先に失効させるため）。
+/// 作った後、確定する前に呼ぶ（利用者の行、セッションの行の順にロックする。多要素認証の変更と逆の順にしない）。
 pub async fn lock_active(executor: impl PgExecutor<'_>, session_id: Uuid) -> Result<bool> {
     let found: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM yomi.sessions WHERE id = $1 AND revoked_at IS NULL AND expires_at > now() FOR SHARE",

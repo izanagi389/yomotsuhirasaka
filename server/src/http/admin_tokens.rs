@@ -159,9 +159,6 @@ pub async fn create(
     }
 
     let mut tx = state.pool.begin().await.map_err(anyhow::Error::from)?;
-    if !session::lock_active(&mut *tx, current.id).await? {
-        return Err(ApiError::unauthenticated());
-    }
     let issued = personal_tokens::issue(
         &mut *tx,
         current.user_id,
@@ -175,6 +172,9 @@ pub async fn create(
         &expires_at,
     )
     .await?;
+    if !session::lock_active(&mut *tx, current.id).await? {
+        return Err(ApiError::unauthenticated());
+    }
     audit::record(
         &mut *tx,
         None,
