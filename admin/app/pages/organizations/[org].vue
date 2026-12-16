@@ -6,8 +6,10 @@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import InvitationsPanel from "~/components/admin/InvitationsPanel.vue";
 import OrganizationAdminsPanel from "~/components/admin/OrganizationAdminsPanel.vue";
+import OrganizationLlmPanel from "~/components/admin/OrganizationLlmPanel.vue";
 import OrganizationMembersPanel from "~/components/admin/OrganizationMembersPanel.vue";
 import OrganizationServerPanel from "~/components/admin/OrganizationServerPanel.vue";
+import OrganizationUsagePanel from "~/components/admin/OrganizationUsagePanel.vue";
 import OrganizationWorkspacesPanel from "~/components/admin/OrganizationWorkspacesPanel.vue";
 import type { OrganizationInfo } from "~/utils/organization";
 
@@ -20,7 +22,7 @@ const { data: organization, error, refresh } = await useAsyncData(`organization:
 const { data: managed, refresh: refreshManaged } = await useManagedOrganizations();
 const { me } = useAuth();
 
-const TABS = ["members", "invitations", "admins", "workspaces", ...(me.value?.isServerAdmin ? ["server"] : [])];
+const TABS = ["members", "invitations", "admins", "workspaces", "usage", "llm", ...(me.value?.isServerAdmin ? ["server"] : [])];
 const tab = ref(TABS.includes(String(route.query.tab)) ? String(route.query.tab) : "members");
 
 /** 変えた名前や上限を、見出しと組織を選ぶ欄にも反映する。 */
@@ -53,6 +55,8 @@ function open(id: string) {
         <TabsTrigger value="invitations" data-testid="tab-invitations">{{ t("adminTabs.invitations") }}</TabsTrigger>
         <TabsTrigger value="admins" data-testid="tab-admins">{{ t("organization.admins.title") }}</TabsTrigger>
         <TabsTrigger value="workspaces" data-testid="tab-workspaces">{{ t("workspaces.title") }}</TabsTrigger>
+        <TabsTrigger value="usage" data-testid="tab-usage">{{ t("organization.usage.title") }}</TabsTrigger>
+        <TabsTrigger value="llm" data-testid="tab-llm">{{ t("organization.llmSettings.tab") }}</TabsTrigger>
         <TabsTrigger v-if="me?.isServerAdmin" value="server" data-testid="tab-server">{{ t("organization.server.title") }}</TabsTrigger>
       </TabsList>
       <TabsContent value="members" class="mt-4"><OrganizationMembersPanel :organization="organization" /></TabsContent>
@@ -62,6 +66,8 @@ function open(id: string) {
       </TabsContent>
       <TabsContent value="admins" class="mt-4"><OrganizationAdminsPanel :organization="organization" /></TabsContent>
       <TabsContent value="workspaces" class="mt-4"><OrganizationWorkspacesPanel :organization="organization" @changed="workspacesChanged" /></TabsContent>
+      <TabsContent value="usage" class="mt-4"><OrganizationUsagePanel :organization="organization" /></TabsContent>
+      <TabsContent value="llm" class="mt-4"><OrganizationLlmPanel :organization="organization" /></TabsContent>
       <TabsContent v-if="me?.isServerAdmin" value="server" class="mt-4"><OrganizationServerPanel :organization="organization" @updated="updated" /></TabsContent>
     </Tabs>
   </div>

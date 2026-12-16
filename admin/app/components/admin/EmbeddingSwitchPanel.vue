@@ -4,9 +4,9 @@
 // - ワークスペースごとの状態と、作り直すチャンクの数・トークン数（単価があれば費用）の見積もりを見せ、確認してから始める
 // - 開始（止まっていれば再開）は再認証が要る（サーバーが判断し、useApi が再認証のダイアログを出す）
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import type { EmbeddingSwitch, EmbeddingSwitchState } from "~/utils/content";
+import EmbeddingSwitchTable from "~/components/admin/EmbeddingSwitchTable.vue";
+import type { EmbeddingSwitch } from "~/utils/content";
 
 const { t, locale } = useI18n();
 const api = useApi();
@@ -18,14 +18,13 @@ const total = computed(() => {
   const rows = data.value?.workspaces ?? [];
   const costs = rows.map((w) => w.estimatedCost);
   return {
-    chunks: rows.reduce((s, w) => s + w.chunksToEmbed, 0),
-    tokens: rows.reduce((s, w) => s + w.estimatedTokens, 0),
-    cost: costs.length > 0 && costs.every((c) => c !== null) ? costs.reduce((s, c) => s + (c ?? 0), 0) : null,
+    chunksToEmbed: rows.reduce((s, w) => s + w.chunksToEmbed, 0),
+    estimatedTokens: rows.reduce((s, w) => s + w.estimatedTokens, 0),
+    estimatedCost: costs.length > 0 && costs.every((c) => c !== null) ? costs.reduce((s, c) => s + (c ?? 0), 0) : null,
   };
 });
 const started = computed(() => !!data.value?.nextModel && data.value.startedModel === data.value.nextModel);
 const paused = computed(() => (data.value?.workspaces ?? []).some((w) => w.state === "paused"));
-const variant = (s: EmbeddingSwitchState) => (s === "needsMigration" || s === "paused" ? "destructive" : s === "switched" ? "secondary" : "outline");
 
 const confirming = ref(false);
 // 確認の画面を開いたときの「開始か再開か」（開始した直後に、閉じる途中の画面の文が変わらないように）
@@ -73,38 +72,7 @@ model = "…"
 dimensions = …</pre>
           </AlertDescription>
         </Alert>
-        <div class="overflow-x-auto rounded-md border">
-          <table class="w-full">
-            <thead class="bg-muted/50 text-left">
-              <tr>
-                <th class="px-3 py-2 font-medium">{{ t("embeddingSwitch.workspace") }}</th>
-                <th class="px-3 py-2 font-medium">{{ t("embeddingSwitch.state") }}</th>
-                <th class="px-3 py-2 font-medium">{{ t("embeddingSwitch.activeModel") }}</th>
-                <th class="px-3 py-2 text-right font-medium">{{ t("embeddingSwitch.chunks") }}</th>
-                <th class="px-3 py-2 text-right font-medium">{{ t("embeddingSwitch.tokens") }}</th>
-                <th class="px-3 py-2 text-right font-medium">{{ t("embeddingSwitch.cost") }}</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="w in data.workspaces" :key="w.workspaceId" class="border-t" :data-testid="`embedding-switch-${w.workspaceId}`">
-                <td class="px-3 py-2">{{ w.name }}</td>
-                <td class="px-3 py-2"><Badge :variant="variant(w.state)">{{ t(`embeddingSwitch.states.${w.state}`) }}</Badge></td>
-                <td class="px-3 py-2"><code class="text-xs">{{ w.activeModel }}</code></td>
-                <td class="px-3 py-2 text-right tabular-nums">{{ number(w.chunksToEmbed) }}</td>
-                <td class="px-3 py-2 text-right tabular-nums">{{ number(w.estimatedTokens) }}</td>
-                <td class="px-3 py-2 text-right tabular-nums">{{ w.estimatedCost === null ? "—" : cost(w.estimatedCost) }}</td>
-              </tr>
-            </tbody>
-            <tfoot v-if="data.workspaces.length > 0" class="border-t bg-muted/30">
-              <tr>
-                <th class="px-3 py-2 text-left font-medium" colspan="3">{{ t("embeddingSwitch.total") }}</th>
-                <td class="px-3 py-2 text-right tabular-nums">{{ number(total.chunks) }}</td>
-                <td class="px-3 py-2 text-right tabular-nums">{{ number(total.tokens) }}</td>
-                <td class="px-3 py-2 text-right tabular-nums">{{ total.cost === null ? "—" : cost(total.cost) }}</td>
-              </tr>
-            </tfoot>
-          </table>
-        </div>
+        <EmbeddingSwitchTable :workspaces="data.workspaces" :total="total" :total-label="t('embeddingSwitch.total')" />
         <p class="text-xs text-muted-foreground">{{ t("embeddingSwitch.estimateHelp") }}</p>
         <div v-if="data.nextModel" class="flex flex-wrap items-center gap-2">
           <Button v-if="!started || paused" data-testid="embedding-switch-start" @click="ask">
@@ -120,9 +88,9 @@ dimensions = …</pre>
       :title="resuming ? t('embeddingSwitch.confirmResumeTitle') : t('embeddingSwitch.confirmTitle', { model: data?.nextModel ?? '' })"
       :description="
         t('embeddingSwitch.confirmDescription', {
-          chunks: number(total.chunks),
-          tokens: number(total.tokens),
-          cost: total.cost === null ? t('embeddingSwitch.noPrice') : cost(total.cost),
+          chunks: number(total.chunksToEmbed),
+          tokens: number(total.estimatedTokens),
+          cost: total.estimatedCost === null ? t('embeddingSwitch.noPrice') : cost(total.estimatedCost),
         })
       "
       :confirm-label="resuming ? t('embeddingSwitch.resume') : t('embeddingSwitch.start')"

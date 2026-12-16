@@ -541,6 +541,29 @@ export interface RelatedView {
 /** 埋め込みモデルの切り替えの、ワークスペースごとの状態。 */
 export type EmbeddingSwitchState = "notStarted" | "inProgress" | "paused" | "switched" | "needsMigration";
 
+/** 埋め込みを作り直す量の見積もり。 */
+export interface EmbeddingEstimate {
+  chunksToEmbed: number;
+  estimatedTokens: number;
+  /** 単価を設定していれば、費用の見積もり。 */
+  estimatedCost: number | null;
+}
+
+/** 1つのワークスペースの、切り替えの状態と見積もり。 */
+export interface EmbeddingSwitchRow extends EmbeddingEstimate {
+  workspaceId: string;
+  name: string;
+  state: EmbeddingSwitchState;
+  activeModel: string;
+  /** 自分で埋め込みのモデルを選んでいるか（組織の切り替えでだけ返る。まとめての切り替えの対象外）。 */
+  ownModel?: boolean;
+  /** 切り替え先のモデルと、まとめて開始したら始まるか（組織の切り替えでだけ返る）。 */
+  desiredModel?: string;
+  willStart?: boolean;
+  /** 切り替えを止めた理由（組織の切り替えでだけ返る）。 */
+  failedCode?: string | null;
+}
+
 /** GET /embedding-switch（サーバー管理者）。 */
 export interface EmbeddingSwitch {
   llmConfigured: boolean;
@@ -549,17 +572,7 @@ export interface EmbeddingSwitch {
   nextDimensions: number | null;
   /** サーバー管理者が開始した切り替え先（設定の切り替え先と違えば、まだ始まっていない）。 */
   startedModel: string | null;
-  workspaces: {
-    workspaceId: string;
-    name: string;
-    state: EmbeddingSwitchState;
-    activeModel: string;
-    activeDimensions: number;
-    chunksToEmbed: number;
-    estimatedTokens: number;
-    /** 単価を設定していれば、費用の見積もり。 */
-    estimatedCost: number | null;
-  }[];
+  workspaces: EmbeddingSwitchRow[];
 }
 
 /** 1つの予算（埋め込みの作成、回答の入力・出力）の上限と使用量。トークン数、UTCの暦の月・日。 */
@@ -602,6 +615,31 @@ export interface AnswerSettings {
   refusal: { words: string[]; creditCard: boolean; myNumber: boolean };
 }
 
+/** 保存してある LLM の接続設定の上書き（組織とワークスペースで同じ形。キーそのものは返らない）。 */
+export interface LlmSettings {
+  /** 接続先の名前（モデル名だけの上書きなら null）。 */
+  endpoint: string | null;
+  chatModel: string | null;
+  chatInputPrice: number | null;
+  chatOutputPrice: number | null;
+  embeddingModel: string | null;
+  /** 画像を読むモデル（代替テキストの案。なければ上の段のモデル）。 */
+  visionModel: string | null;
+  apiKeySet: boolean;
+  apiKeyUpdatedAt: string | null;
+}
+
+/** 上書きしていない項目を引き継ぐ段（組織の設定なら名前だけ。決めていない項目は null）。 */
+export type LlmInherited =
+  | {
+      source: "organization";
+      endpoint: string | null;
+      chatModel: string | null;
+      visionModel: string | null;
+      embeddingModel: string | null;
+    }
+  | { source: "instance" };
+
 /** GET/PUT/DELETE /workspaces/{ws}/llm（LLMの接続設定の上書き。M4、Q26）。キーは読み出せない（設定済みかだけ）。 */
 export interface WorkspaceLlmView {
   /** サーバー管理者が上書きを許しているか。 */
@@ -611,28 +649,9 @@ export interface WorkspaceLlmView {
   embeddingModels: string[];
   /** 組織の管理者が、組織のワークスペースの上書きを禁止しているか。 */
   forbiddenByOrganization: boolean;
-  settings: {
-    /** 接続先の名前（モデル名だけの上書きなら null）。 */
-    endpoint: string | null;
-    chatModel: string | null;
-    chatInputPrice: number | null;
-    chatOutputPrice: number | null;
-    embeddingModel: string | null;
-    /** 画像を読むモデル（代替テキストの案。なければサーバーの設定のモデル）。 */
-    visionModel: string | null;
-    apiKeySet: boolean;
-    apiKeyUpdatedAt: string | null;
-  } | null;
-  /** 上書きしていない項目を引き継ぐ段（組織の設定なら名前だけ。決めていない項目は null）。 */
-  inherited:
-    | {
-        source: "organization";
-        endpoint: string | null;
-        chatModel: string | null;
-        visionModel: string | null;
-        embeddingModel: string | null;
-      }
-    | { source: "instance" };
+  settings: LlmSettings | null;
+  /** 上書きしていない項目を引き継ぐ段。 */
+  inherited: LlmInherited;
   /** 埋め込みのモデルの切り替えの状態と見積もり（LLM の設定がなければ null）。 */
   embedding: {
     state: "notStarted" | "inProgress" | "paused" | "switched" | "needsMigration";

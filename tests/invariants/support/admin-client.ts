@@ -158,7 +158,11 @@ export function connectAdmin(baseUrl: string, todo: (what: string) => never): Yo
   /**
    * TOTPのコードを作る。サーバーは同じ時間の区切りのコードを二度受け付けないので、
    * 秘密ごとに使った区切りを覚え、前後1区切りの中でまだ使っていないものを使う（なければ次の区切りまで待つ）。
+   * 区切りの終わり際には、1つ前の区切りのコードを使わない。送っている間に次の区切りに入ると、
+   * サーバーから見て2つ前のコードになり、正しく断られるため。
    */
+  const TOTP_STEP_MS = 30_000;
+  const TOTP_BOUNDARY_MARGIN_MS = 5_000;
   const usedSteps = new Map<string, number>();
   // 同じ時間の区切りのコードは一度しか使えない（サーバーが再利用を拒む）。テストのファイルごとに別のプロセスになるので、
   // 使った区切りはプロセスの外（一時ディレクトリのファイル）にも記録し、プロセスをまたいで同じコードを使わないようにする。
@@ -174,15 +178,18 @@ export function connectAdmin(baseUrl: string, todo: (what: string) => never): Yo
   };
   async function nextTotpCode(secret: string): Promise<string> {
     for (;;) {
-      const current = Math.floor(Date.now() / 30_000);
+      const now = Date.now();
+      const current = Math.floor(now / TOTP_STEP_MS);
+      const remaining = (current + 1) * TOTP_STEP_MS - now;
+      const oldest = remaining > TOTP_BOUNDARY_MARGIN_MS ? current - 1 : current;
       const last = lastUsedStep(secret);
-      const step = [current - 1, current, current + 1].find((s) => s > last);
+      const step = [oldest, current, current + 1].find((s) => s > last);
       if (step !== undefined) {
         usedSteps.set(secret, step);
         writeFileSync(stepFile(secret), String(step), { mode: 0o600 });
-        return totp(secret, new Date(step * 30_000));
+        return totp(secret, new Date(step * TOTP_STEP_MS));
       }
-      await new Promise((r) => setTimeout(r, (current + 1) * 30_000 - Date.now() + 50));
+      await new Promise((r) => setTimeout(r, remaining + 50));
     }
   }
 

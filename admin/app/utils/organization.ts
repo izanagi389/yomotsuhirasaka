@@ -1,4 +1,5 @@
 // 管理APIが返す、組織の形（server/src/http/admin_organizations.rs、server/src/organizations.rs）。
+import type { EmbeddingEstimate, EmbeddingSwitchRow, LlmSettings } from "./content";
 
 /** GET /me/organizations の1件（本人が所属する組織）。 */
 export interface OwnOrganization {
@@ -49,6 +50,45 @@ export interface OrganizationWorkspace {
   name: string;
   template: string;
   createdAt: string;
+}
+
+/** 1つの予算の、今月の使用量と上限（null は上限なし）。 */
+export interface OrganizationBudgetUsage {
+  tokens: number;
+  cap: number | null;
+  /** 今月、組織の上限で初めて断った時刻（上限を変えるまで）。 */
+  exhaustedAt: string | null;
+}
+
+/** GET /organizations/{org}/usage。 */
+export interface OrganizationUsage {
+  /** 月の初日（`YYYY-MM-DD`、UTC）。 */
+  monthStart: string;
+  answer: OrganizationBudgetUsage;
+  assist: OrganizationBudgetUsage;
+  embedding: OrganizationBudgetUsage;
+  /** 訪問者の検索語と質問文の埋め込み（上限は埋め込みと同じ値で、別に数える）。 */
+  visitorEmbedding: OrganizationBudgetUsage;
+  /** 今使っている容量（月ごとではない）。 */
+  media: { bytes: number; cap: number | null };
+}
+
+/** GET /organizations/{org}/llm。 */
+export interface OrganizationLlmView {
+  /** サーバー管理者が、組織の上書きを許しているか。 */
+  allowed: boolean;
+  /** 組織のワークスペースの上書きを禁止しているか。 */
+  workspaceOverridesForbidden: boolean;
+  endpoints: string[];
+  embeddingModels: string[];
+  settings: LlmSettings | null;
+}
+
+/** GET /organizations/{org}/llm/embedding-switch。 */
+export interface OrganizationEmbeddingSwitch {
+  /** まとめて開始したら始まる切り替えの合計。 */
+  total: EmbeddingEstimate & { workspaces: number };
+  workspaces: EmbeddingSwitchRow[];
 }
 
 /** 名前の長さの上限（server/src/organizations.rs の MAX_NAME_CHARS と同じ）。 */

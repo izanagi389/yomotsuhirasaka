@@ -1,11 +1,13 @@
 <script setup lang="ts">
 // LLMの予算（10-llm-and-budget.md「予算」）。「埋め込みの作成」と、「訪問者向けの回答」「編集者向けの支援」（M4。入力・出力別）。
 // 重い権限 manageLlm を持つ人とサーバー管理者が使う。1つの予算の使用量・上限・天井のフォームは BudgetPartForm。
-// - 天井のフォームは、今はサーバー管理者にだけ出す（PUT /workspaces/{ws}/limits）。組織の管理者も API では範囲の中で変えられる
+// - 天井のフォームは、サーバー管理者と、その組織の管理者にだけ出す（PUT /workspaces/{ws}/limits）。組織の管理者が
+//   上げられるのは、組織の上限（なければサーバーの既定値）まで
 // 権限・天井の範囲・再認証の判断はサーバーが行う。期間は UTC の暦の月・日で区切る。
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import BudgetPartForm from "~/components/admin/BudgetPartForm.vue";
 import LlmOverridePanel from "~/components/admin/LlmOverridePanel.vue";
+import MediaCeilingForm from "~/components/admin/MediaCeilingForm.vue";
 import type { AnswerBudget, EmbeddingBudget } from "~/utils/content";
 
 const route = useRoute();
@@ -14,6 +16,7 @@ const { t, locale } = useI18n();
 const api = useApi();
 const { me } = useAuth();
 const { workspace, error: wsError } = await useWorkspace(ws);
+const { canSetCeiling } = useWorkspaceAccess(workspace);
 const allowed = computed(() => hasPermission(workspace.value, "manageLlm"));
 const { data: budget, error, refresh } = await useAsyncData(`budget:${ws}`, () =>
   allowed.value ? api.get<EmbeddingBudget>(`/workspaces/${ws}/budgets/embedding`) : Promise.resolve(null),
@@ -24,6 +27,7 @@ const { data: answer, error: answerError, refresh: refreshAnswer } = await useAs
 const { data: assist, error: assistError, refresh: refreshAssist } = await useAsyncData(`assist-budget:${ws}`, () =>
   allowed.value ? api.get<AnswerBudget>(`/workspaces/${ws}/budgets/assist`) : Promise.resolve(null),
 );
+const refreshBudgets = () => Promise.all([refresh(), refreshAnswer(), refreshAssist()]);
 const { refresh: refreshTodo } = useTodo(ws);
 
 /** 保存の対象（予算の部分）と、保存できたもの。 */
@@ -38,7 +42,7 @@ async function run(part: PartKey, what: "limits" | "ceiling", call: () => Promis
   saved.value = null;
   try {
     await call();
-    await Promise.all([refresh(), refreshAnswer(), refreshAssist()]);
+    await refreshBudgets();
     await refreshTodo();
     saved.value = { part, what };
   } catch (e) {
@@ -108,7 +112,7 @@ const assistExhaustedAt = computed(() => exhaustedAt(assist.value));
           :part="budget"
           id-prefix="budget"
           :configured="budget.llmConfigured"
-          :server-admin="!!me?.isServerAdmin"
+          :can-set-ceiling="canSetCeiling"
           :saving="saving"
           :saved="savedOf('embedding')"
           @save-limits="saveEmbedding"
@@ -134,7 +138,7 @@ const assistExhaustedAt = computed(() => exhaustedAt(assist.value));
             id-prefix="answer-input"
             :heading="t('budget.direction.input')"
             :configured="answer.chatConfigured"
-            :server-admin="!!me?.isServerAdmin"
+            :can-set-ceiling="canSetCeiling"
             :saving="saving"
             :saved="savedOf('answerInput')"
             @save-limits="(l) => saveAnswer('answerInput', l)"
@@ -145,7 +149,7 @@ const assistExhaustedAt = computed(() => exhaustedAt(assist.value));
             id-prefix="answer-output"
             :heading="t('budget.direction.output')"
             :configured="answer.chatConfigured"
-            :server-admin="!!me?.isServerAdmin"
+            :can-set-ceiling="canSetCeiling"
             :saving="saving"
             :saved="savedOf('answerOutput')"
             @save-limits="(l) => saveAnswer('answerOutput', l)"
@@ -170,7 +174,7 @@ const assistExhaustedAt = computed(() => exhaustedAt(assist.value));
             id-prefix="assist-input"
             :heading="t('budget.assistDirection.input')"
             :configured="assist.chatConfigured"
-            :server-admin="!!me?.isServerAdmin"
+            :can-set-ceiling="canSetCeiling"
             :saving="saving"
             :saved="savedOf('assistInput')"
             @save-limits="(l) => saveAssist('assistInput', l)"
@@ -181,7 +185,7 @@ const assistExhaustedAt = computed(() => exhaustedAt(assist.value));
             id-prefix="assist-output"
             :heading="t('budget.assistDirection.output')"
             :configured="assist.chatConfigured"
-            :server-admin="!!me?.isServerAdmin"
+            :can-set-ceiling="canSetCeiling"
             :saving="saving"
             :saved="savedOf('assistOutput')"
             @save-limits="(l) => saveAssist('assistOutput', l)"
@@ -191,9 +195,11 @@ const assistExhaustedAt = computed(() => exhaustedAt(assist.value));
       </section>
       <p v-if="budget || answer" class="text-xs text-muted-foreground">{{ t("budget.utc") }}</p>
 
+      <div v-if="canSetCeiling" class="border-t pt-6"><MediaCeilingForm :workspace-id="ws" /></div>
+
       <!-- LLMの接続設定の上書き（M4） -->
       <div class="border-t pt-6">
-        <LlmOverridePanel :workspace-id="ws" :server-admin="!!me?.isServerAdmin" />
+        <LlmOverridePanel :workspace-id="ws" :server-admin="!!me?.isServerAdmin" @changed="refreshBudgets" />
       </div>
     </template>
   </div>

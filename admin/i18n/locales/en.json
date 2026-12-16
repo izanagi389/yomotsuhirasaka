@@ -212,7 +212,15 @@
     "domain_taken": "This domain is already assigned to another organization.",
     "domain_used_by_instance": "This domain is used by the server's own single sign-on (auth.oidc.jit_domains) and cannot be assigned to an organization.",
     "too_many_domains": "No more domains can be assigned to this organization.",
-    "request_timeout": "This did not finish in time. Part of it may already be done. Try again."
+    "request_timeout": "This did not finish in time. Part of it may already be done. Try again.",
+    "llm_override_not_allowed": "The server administrator does not allow changing the LLM connection here.",
+    "llm_override_forbidden_by_organization": "An organization administrator has forbidden LLM settings per workspace.",
+    "unknown_llm_endpoint": "This endpoint is not on the server administrator's allowlist.",
+    "unknown_embedding_model": "This embedding model is not on the server administrator's allowlist.",
+    "invalid_llm_settings": "The LLM connection settings are not valid. Choose an endpoint or at least one model, and check the model names and the API key.",
+    "no_embedding_switch": "There is no embedding model to switch to. Reload the page.",
+    "embedding_switch_organization_admin": "Only an organization administrator can start the switch to the organization's model, in the organization settings.",
+    "embedding_switch_server_admin": "Only a server administrator can start the switch to the server's next model."
   },
   "editor": {
     "toolbar": "Formatting",
@@ -1153,8 +1161,8 @@
     "invalidNumber": "Enter a whole number of 0 or more.",
     "exceedsCeiling": "This exceeds the ceiling ({ceiling}).",
     "saved": "Saved.",
-    "ceilingTitle": "Ceiling (server administrator)",
-    "ceilingHelp": "The highest limits this workspace can set. LLM charges go to the instance's key. With \"Default\", the default in the server config file applies (0 if none).",
+    "ceilingTitle": "Ceiling",
+    "ceilingHelp": "The highest limits this workspace can set. Organization administrators can raise it up to the organization limit, or the server default if there is none; only server administrators can go higher. With \"Default\", the default in the server config file applies (0 if none).",
     "useDefault": "Default",
     "answerTitle": "Visitor answer budget",
     "answerHelp": "The budget for answering visitors' questions through the answer API. Input (the question and entry fragments) and output (the answer) are counted separately in tokens. The LLM is called only within the budget; otherwise the API returns a budget error.",
@@ -1171,7 +1179,10 @@
     "assistDirection": {
       "input": "Input (drafts, article fragments, questions)",
       "output": "Output (assist results)"
-    }
+    },
+    "mediaTitle": "Media size",
+    "mediaHelp": "The ceiling on the total size of uploaded images. Setting it below the current amount does not delete images; only new uploads are refused.",
+    "mediaCeiling": "Ceiling (GB)"
   },
   "embeddingSwitch": {
     "title": "Embedding model",
@@ -1203,7 +1214,10 @@
       "paused": "Paused",
       "switched": "Switched",
       "needsMigration": "Needs migration"
-    }
+    },
+    "ownModel": "Chose its own model (not included)",
+    "switchingTo": "Switching to: {model}",
+    "startedByServer": "Started by the server administrator (not included)"
   },
   "related": {
     "note": "Related entries are chosen automatically by how close the whole entries are in content. Pinned entries come first, in the pinned order. Excluded entries are never shown. Pins and exclusions point to translation groups and are returned as the entry in this entry's locale. Changes take effect immediately.",
@@ -1287,26 +1301,24 @@
   },
   "llmOverride": {
     "title": "LLM settings (this workspace)",
-    "help": "Choose the LLM for this workspace's answers and embeddings from the endpoints the server administrator allows. If you do not choose, the server settings are used.",
+    "help": "Choose the LLM this workspace uses for answers and embeddings, from the endpoints the server administrator allows. Otherwise the organization settings are used, or the server settings if there are none.",
     "allow": "Allow this workspace to override the LLM settings (server administrator)",
-    "notAllowed": "This workspace uses the server's LLM settings (overrides are possible only when the server administrator allows them).",
+    "notAllowed": "This workspace uses the LLM of the organization or server settings (overriding requires permission from the server administrator).",
     "noEndpoints": "The server administrator has not allowed any endpoints.",
     "endpoint": "Endpoint",
     "apiKey": "API key",
     "apiKeySet": "Set ({at}). Enter a key only to change it. Saved keys are never shown.",
-    "apiKeyRequired": "An API key is required the first time. Saved keys are never shown.",
+    "apiKeyRequired": "An API key is required the first time you use this endpoint. Saved keys are never shown.",
     "chatModel": "Answer model",
-    "chatModelPlaceholder": "Leave empty to use the server's model",
     "inputPrice": "Input price (per million tokens)",
     "outputPrice": "Output price (per million tokens)",
     "priceInvalid": "Enter prices of 0 or more.",
     "embeddingModel": "Embedding model",
-    "embeddingInstance": "The server's model",
     "embeddingHelp": "Changing the model rebuilds the embeddings of every entry. Saving does not switch by itself; check the estimate below and start the switch.",
     "egressNote": "Entry text and visitors' questions (masked) are sent to the provider of the chosen endpoint.",
     "remove": "Stop overriding",
     "removeTitle": "Stop overriding the LLM settings?",
-    "removeDescription": "The saved API key is deleted and the server's LLM settings are used. If you changed the embedding model, a switch back to the server's model may be needed.",
+    "removeDescription": "The saved API key is deleted and the LLM of the organization or server settings is used again. If you changed the embedding model, semantic search may stop until the embedding switch is started and the embeddings are rebuilt.",
     "saved": "Saved.",
     "allowSaved": "Saved.",
     "removed": "The override was removed.",
@@ -1325,8 +1337,19 @@
     "startSwitch": "Check the estimate and start the switch",
     "apiKeyForNewEndpoint": "Enter the API key again when you change the endpoint (the saved key is never sent to another endpoint).",
     "visionModel": "Image model (optional)",
-    "visionModelPlaceholder": "Leave empty to use the server's model",
-    "visionModelHelp": "Used for alt text suggestions. If neither is set, alt text suggestions are unavailable. Uses the same endpoint and API key as the answer model."
+    "visionModelHelp": "Used to suggest alternative text. If it is not set anywhere, suggestions are unavailable. It uses the same endpoint and API key as the answer model.",
+    "fromOrganization": "Organization settings ({name})",
+    "fromServer": "Server settings",
+    "modelPlaceholder": "If empty: {inherited}",
+    "modelOnlyHelp": "Uses the endpoint and API key of the settings above this one, and changes only the model names.",
+    "priceNeedsModel": "To set prices, also choose an endpoint or an answer model.",
+    "endpointChangeTitle": "Change the endpoint?",
+    "endpointChangeDescription": "The API key saved for the current endpoint is deleted, and you must enter it again to go back. If search uses an embedding model at the current endpoint, semantic search may stop until you start the embedding switch and the embeddings are rebuilt.",
+    "endpointChange": "Change endpoint",
+    "revokeTitle": "Withdraw this workspace's LLM settings permission?",
+    "forbiddenByOrganization": "An organization administrator has forbidden LLM settings per workspace. The LLM of the organization or server settings is used.",
+    "startedByOrganization": "An organization administrator starts the switch to the organization's model, under \"LLM\" in the organization settings.",
+    "allowHelp": "They can also change only the model names; choosing an expensive model increases the charges on the API key of the organization or server."
   },
   "assist": {
     "settingsTitle": "AI assist for editors",
@@ -1716,7 +1739,7 @@
     },
     "llm": {
       "title": "LLM connection settings",
-      "help": "If allowed, organization administrators can choose an endpoint from the allowlist and set the organization's own API key and models. Otherwise the server settings are used.",
+      "help": "If allowed, organization administrators can choose an endpoint from the allowlist and set the organization's own API key and models. Otherwise the server settings are used. They can also change only the model names; choosing an expensive model increases the charges on the server's API key.",
       "allow": "Allow the organization to set its own LLM connection",
       "revoke": "Withdraw permission",
       "revokeTitle": "Withdraw the LLM settings permission of \"{name}\"?",
@@ -1729,6 +1752,43 @@
       "typeName": "To confirm, type the name of the organization: {name}",
       "delete": "Delete organization",
       "done": "Deleted the organization \"{name}\""
+    },
+    "usage": {
+      "title": "Usage",
+      "help": "Totals for all workspaces of the organization. Once a limit is reached, every workspace of the organization stops, even if its own budget is left. The server administrator sets the limits.",
+      "answer": "Answers to visitors",
+      "assist": "Assistance for editors",
+      "embedding": "Embeddings",
+      "visitorEmbedding": "Embeddings of visitors' searches and questions",
+      "media": "Media size",
+      "withoutCap": "{used} (no limit)",
+      "ofCap": "{used} / {cap}",
+      "exhaustedTitle": "{name}: the organization limit is reached",
+      "exhaustedHelp": "Refused since {at}. It resumes when the server administrator raises the limit or the next month (UTC) starts.",
+      "period": "Budgets are in tokens, from {from} to the end of the month (UTC). Media size is the amount in use now.",
+      "allocationTitle": "Allocation to workspaces",
+      "allocationHelp": "Set the ceilings on the \"Budget\" page of each workspace. You can raise them up to the organization limit, or the server default if there is none. The ceilings may add up to more than the organization limit.",
+      "openBudget": "Open the budget of \"{name}\""
+    },
+    "llmSettings": {
+      "tab": "LLM",
+      "title": "Organization's LLM connection",
+      "help": "Choose the LLM used for answers, assistance and embeddings in the organization's workspaces, from the endpoints the server administrator allows. Anything you leave out uses the server settings. Settings a workspace makes for itself take precedence.",
+      "notAllowed": "This organization uses the LLM in the server settings (organization settings are available only when the server administrator allows them).",
+      "removeTitle": "Stop using the organization's LLM connection?",
+      "removeDescription": "The saved API key is deleted and the server's LLM is used again. In workspaces that use the organization's embedding model, semantic search may stop until you start the embedding switch and the embeddings are rebuilt.",
+      "forbidHeading": "Settings per workspace",
+      "forbidHelp": "You can forbid all workspaces of the organization from using their own LLM endpoints and models.",
+      "forbid": "Forbid LLM settings per workspace",
+      "forbidTitle": "Forbid LLM settings per workspace?",
+      "forbidDescription": "This deletes all LLM settings saved by workspaces, including API keys, and cannot be undone. In workspaces that use their own embedding model, semantic search may stop until the embedding switch is started and the embeddings are rebuilt.",
+      "forbidConfirm": "Forbid"
+    },
+    "embedding": {
+      "help": "Switches the workspaces to the organization's embedding model together. Search keeps using the previous model until the embeddings are ready. Workspaces that chose their own embedding model are not included. After removing the organization's model, use this to go back to the server's current model.",
+      "none": "There are no workspaces to switch, or no LLM is configured on the server.",
+      "total": "Total for the {n} to start",
+      "confirmTitle": "Start the switch in {n} workspaces?"
     }
   }
 }
