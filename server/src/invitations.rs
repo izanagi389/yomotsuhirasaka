@@ -341,9 +341,14 @@ pub async fn revoke_involving_in_organization<'e>(
 }
 
 /// 招待のリンク。トークンはURLのフラグメントに入れ、サーバーやプロキシのアクセスログに残りにくくする。
-pub fn link(public_url: &str, token: &str) -> String {
+/// 組織に接続先（IdP）があれば、その組織の短い名前も渡す。画面が、組織の入口で承諾するボタンを出すため（2026-12-16）。
+pub fn link(public_url: &str, token: &str, organization_slug: Option<&str>) -> String {
+    // 短い名前は a-z・0-9・ハイフンだけなので、そのままつなげられる（`organizations::valid_slug`）
+    let organization = organization_slug
+        .map(|slug| format!("&org={slug}"))
+        .unwrap_or_default();
     format!(
-        "{}/admin/invitations/accept#token={token}",
+        "{}/admin/invitations/accept#token={token}{organization}",
         public_url.trim_end_matches('/')
     )
 }
@@ -355,8 +360,12 @@ mod tests {
     #[test]
     fn links_use_the_public_url() {
         assert_eq!(
-            link("https://yomi.example.com/", "abc"),
+            link("https://yomi.example.com/", "abc", None),
             "https://yomi.example.com/admin/invitations/accept#token=abc"
+        );
+        assert_eq!(
+            link("https://yomi.example.com", "abc", Some("x-org")),
+            "https://yomi.example.com/admin/invitations/accept#token=abc&org=x-org"
         );
     }
 }
