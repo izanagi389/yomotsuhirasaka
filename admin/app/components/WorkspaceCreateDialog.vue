@@ -9,6 +9,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import type { WorkspaceSummary } from "~/composables/useWorkspaces";
+import type { TemplateOption } from "~/utils/organization";
 
 const props = defineProps<{
   organization?: { id: string; name: string; isDefault?: boolean } | null;
@@ -19,15 +20,9 @@ const open = defineModel<boolean>("open", { required: true });
 const emit = defineEmits<{ created: [workspace: WorkspaceSummary] }>();
 const { t } = useI18n();
 const api = useApi();
-const { me } = useAuth();
-// 「サーバーの管理」からデプロイできるのは、サーバー管理者が既定の組織にだけ
-const canDeployBundled = computed(() => !!me.value?.isServerAdmin && (!props.organization || !!props.organization.isDefault));
+// 同梱のテンプレートをデプロイする画面。組織を選んでいなければ既定の組織なので、「サーバーの管理」から行う
+const deployPage = computed(() => (props.organization ? `/organizations/${props.organization.id}?tab=templates` : "/server?tab=templates"));
 
-interface TemplateOption {
-  name: string;
-  deployedAt: string | null;
-  bundled: boolean;
-}
 const OTHER = "__other__";
 const name = ref("");
 const templates = ref<TemplateOption[]>([]);
@@ -106,7 +101,7 @@ async function create() {
         </div>
         <div v-else-if="noTemplate" class="grid gap-2 rounded-md border border-warning/50 bg-warning/10 p-3 text-sm" data-testid="ws-no-template">
           <p>{{ t("workspaces.noTemplate") }}</p>
-          <NuxtLink v-if="canDeployBundled" to="/server?tab=templates" class="w-fit underline underline-offset-4" @click="open = false">{{ t("workspaces.noTemplateLink") }}</NuxtLink>
+          <NuxtLink :to="deployPage" class="w-fit underline underline-offset-4" @click="open = false">{{ t("workspaces.noTemplateLink") }}</NuxtLink>
         </div>
         <div v-else-if="!loadingTemplates" class="grid gap-2">
           <Label for="ws-template">{{ t("workspaces.template") }}</Label>
@@ -117,7 +112,7 @@ async function create() {
             <option :value="OTHER">{{ t("workspaces.templateOther") }}</option>
           </select>
           <Input v-if="choice === OTHER" v-model="otherName" autocomplete="off" placeholder="default" :aria-label="t('workspaces.templateOtherName')" />
-          <p id="ws-template-help" class="text-xs text-muted-foreground">{{ t(canDeployBundled ? "workspaces.templateHelp" : "workspaces.templateHelpOrganization") }}</p>
+          <p id="ws-template-help" class="text-xs text-muted-foreground">{{ t(organization ? "workspaces.templateHelpOrganization" : "workspaces.templateHelp") }}</p>
         </div>
         <FormError :error="createError" />
         <DialogFooter>

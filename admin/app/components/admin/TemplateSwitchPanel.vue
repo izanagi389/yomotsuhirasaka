@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // テンプレートの切り替え（02-schema-and-delivery-api.md「テンプレートの切り替え」、INV-SCH-08・09）。
-// サーバー管理者と、重い権限「テンプレートの切り替え」を付与されたワークスペースの管理者が使う（判断はサーバーが行う）。
+// サーバー管理者と、その組織の管理者と、重い権限「テンプレートの切り替え」を付与されたワークスペースの管理者が使う（判断はサーバーが行う）。
 // 1. 切り替え先（デプロイ済みのテンプレート）を選び、試行で対応づけの案を見る（既定は名前と型が同じもの）
 // 2. コンテンツタイプとフィールドの対応づけを直す（直すたびに試行し直す）
 // 3. 消えるデータがあれば、JSON で書き出してから、明示的に許して切り替える（書き出しと切り替えは再認証が要る）
@@ -37,7 +37,12 @@ interface Outcome {
   brokenQueries: { workspaceId: string; queryId: string; problems: string[] }[];
 }
 
-const props = defineProps<{ workspaceId: string }>();
+const props = defineProps<{
+  workspaceId: string;
+  organizationId: string;
+  /** 消えるデータを書き出せるか（ロールのない組織の管理者は、先に自分にロールを付ける。INV-ORG-05）。 */
+  canExport: boolean;
+}>();
 const { t } = useI18n();
 const api = useApi();
 const base = computed(() => `/workspaces/${props.workspaceId}`);
@@ -226,7 +231,11 @@ async function run() {
           <li v-for="l in lost" :key="l">{{ l }}</li>
         </ul>
         <p class="text-muted-foreground">{{ t("templateSwitch.pastVersions") }}</p>
-        <div>
+        <p v-if="!canExport" data-testid="switch-export-needs-role">
+          {{ t("templateSwitch.exportNeedsRole") }}
+          <NuxtLink :to="`/organizations/${organizationId}?tab=workspaces`" class="underline underline-offset-4">{{ t("templateSwitch.assignRole") }}</NuxtLink>
+        </p>
+        <div v-else>
           <Button variant="outline" size="sm" :disabled="exporting || result.plan.problems.length > 0" data-testid="switch-export" @click="exportLost">
             {{ t("templateSwitch.export") }}
           </Button>

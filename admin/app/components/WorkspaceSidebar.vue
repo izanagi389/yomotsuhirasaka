@@ -42,7 +42,7 @@ const api = useApi();
 
 const { data: workspace } = useAsyncData(`ws-nav:${props.workspaceId}`, () => api.get<WorkspaceInfo>(`/workspaces/${props.workspaceId}`));
 const { me } = useAuth();
-const { administers, administersByRole } = useWorkspaceAccess(workspace);
+const { administers, administersByRole, canSwitchTemplate } = useWorkspaceAccess(workspace);
 const organizationAdminOnly = computed(() => isOrganizationAdminOnly(workspace.value, me.value));
 const { data: allWorkspaces } = useWorkspaces();
 const workspaces = computed(() => allWorkspaces.value?.filter((w) => !workspace.value || w.organizationId === workspace.value.organizationId));
@@ -82,9 +82,6 @@ const main = computed(() => [
     : []),
   ...(hasPermission(workspace.value, "viewQuestionLog") ? [{ to: `${base.value}/questions`, label: t("nav.questions"), icon: MessagesSquare }] : []),
 ]);
-const canSwitchTemplate = computed(
-  () => isWorkspaceAdmin(workspace.value) && (!!me.value?.isServerAdmin || hasPermission(workspace.value, "switchTemplate")),
-);
 // 切り替え先（今のテンプレート以外のデプロイ済みのもの）がなければ、切り替えの画面ではできることがないので出さない。
 // 取得に失敗したときは出す（画面で理由がわかる）。サイドバーが外れるとキャッシュも消えるので、
 // サーバーの管理でテンプレートをデプロイして戻ってくれば取り直す。
@@ -94,7 +91,7 @@ const { data: templateOptions, error: templateOptionsError } = useAsyncData(
   () => (canSwitchTemplate.value ? api.get<unknown[]>(`/workspaces/${props.workspaceId}/template-options`) : Promise.resolve([])),
 );
 const showTemplate = computed(() => canSwitchTemplate.value && ((templateOptions.value?.length ?? 0) > 0 || !!templateOptionsError.value));
-// 管理の各画面。フックの秘密は、管理者のロールを持つ人とサーバー管理者だけ。テンプレートの切り替えは、サーバー管理者と switchTemplate を持つ人だけ
+// 管理の各画面。フックの秘密は、管理者のロールを持つ人とサーバー管理者だけ。テンプレートの切り替えは、切り替えられる人だけ
 const admin = computed(() => {
   if (!administers.value) return [];
   const a = `${base.value}/admin`;

@@ -88,7 +88,7 @@
     "newIn": "Organization: {name}",
     "emptyInOrganization": "There are no workspaces in this organization.",
     "emptyOrganizationAdmin": "Only workspaces where you have a role are shown here.",
-    "templateHelpOrganization": "Choose a template deployed to this organization. For a template that is not deployed yet, choose Other and enter its name (empty means default; it is applied when deployed)."
+    "templateHelpOrganization": "Choose a template deployed to this organization. The bundled samples (blog, docs, news) can be chosen after they are deployed under Organization settings → Templates. For a template that is not deployed yet, choose Other and enter its name (empty means default; it is applied when deployed)."
   },
   "roles": {
     "admin": "Admin",
@@ -229,7 +229,8 @@
     "embedding_switch_server_admin": "Only a server administrator can start the switch to the server's next model.",
     "client_secret_required": "Enter the client secret when you set up the provider or change the issuer or client ID.",
     "identity_provider_not_allowed": "This identity provider cannot be used. Check the issuer URL: it must start with https:// and be reachable from the internet. To use an internal identity provider, ask the server administrator to allow it.",
-    "identity_provider_changed": "Another administrator changed the provider. The current settings are now shown. Check them, then enter your changes again."
+    "identity_provider_changed": "Another administrator changed the provider. The current settings are now shown. Check them, then enter your changes again.",
+    "too_many_audit_sinks": "You can have at most 5 audit log destinations. Delete one you no longer use."
   },
   "editor": {
     "toolbar": "Formatting",
@@ -677,7 +678,9 @@
         "schedule_failed": "Scheduled publish failed",
         "scheduled": "Publish scheduled",
         "verified": "Marked as verified",
-        "related_changed": "Related entries changed"
+        "related_changed": "Related entries changed",
+        "restored": "Deleted entry restored",
+        "purged": "Contents removed after the restore period"
       },
       "invitation": {
         "revoked": "Invitation revoked"
@@ -799,6 +802,28 @@
       "hook_secret": {
         "saved": "Hook secret saved",
         "deleted": "Hook secret removed"
+      },
+      "restore": {
+        "settings_changed": "Restore period changed"
+      },
+      "organization": {
+        "created": "Organization created",
+        "updated": "Organization settings changed",
+        "deleted": "Organization deleted",
+        "member_invited": "Invited to the organization",
+        "member_joined": "Joined the organization",
+        "member_removed": "Removed from the organization",
+        "invitation_revoked": "Organization invitation revoked",
+        "admin_granted": "Organization administrator added",
+        "admin_revoked": "Organization administrator removed",
+        "llm_changed": "Organization LLM settings changed",
+        "llm_removed": "Organization LLM settings removed",
+        "workspace_llm_changed": "Workspace LLM override policy changed",
+        "embedding_switch_started": "Organization embedding model switch started",
+        "oidc_changed": "Organization single sign-on changed",
+        "oidc_removed": "Organization single sign-on removed",
+        "jit_domain_assigned": "Domain assigned to the organization",
+        "jit_domain_unassigned": "Domain unassigned from the organization"
       }
     },
     "you": "You",
@@ -808,7 +833,9 @@
     "filter": "Filter",
     "clear": "Clear",
     "download": "Download",
-    "downloadHelp": "Downloads the filtered records, newest first, up to 10,000, as JSON Lines (.jsonl)."
+    "downloadHelp": "Downloads the filtered records, newest first, up to 10,000, as JSON Lines (.jsonl).",
+    "workspace": "Workspace",
+    "organizationRecord": "(Organization)"
   },
   "server": {
     "title": "Server administration",
@@ -818,7 +845,8 @@
     "workspacesHelp": "Every workspace on this server. Only server administrators can delete them.",
     "workspacesEmpty": "No workspaces yet.",
     "workspacesEmptyHelp": "Create one from the Workspaces page.",
-    "openWorkspaces": "Open the workspace list"
+    "openWorkspaces": "Open the workspace list",
+    "templatesOrganization": "Deploys to \"{name}\" (the default organization). For another organization, deploy from its Organization settings → Templates."
   },
   "account": {
     "nav": {
@@ -1121,7 +1149,6 @@
   },
   "auditSinks": {
     "title": "Destinations (webhooks)",
-    "help": "Sends this workspace's audit log as JSON Lines. Only records after the destination is added are sent, signed like entry webhooks. A destination that fails for 7 days in a row is stopped.",
     "url": "Destination URL",
     "create": "Add",
     "created": "Added {url}. The signing secret is shown only now.",
@@ -1133,7 +1160,10 @@
     "failingSince": "Not delivering since {at}",
     "resume": "Resume",
     "delete": "Delete",
-    "toggle": "Export destinations"
+    "toggle": "Export destinations",
+    "helpWorkspace": "Sends this workspace's audit log as JSON Lines.",
+    "helpOrganization": "Sends the organization's own records and the audit logs of all its workspaces as JSON Lines.",
+    "rules": "Only records after the destination is added are sent, signed like entry webhooks. A destination that fails for 7 days in a row is stopped."
   },
   "notifications": {
     "title": "Notifications",
@@ -1144,7 +1174,8 @@
     "targets": "Targets: {targets}",
     "spike": "{count} in {minutes} minutes",
     "topIps": "Most frequent IP addresses",
-    "topUsers": "Most targeted accounts"
+    "topUsers": "Most targeted accounts",
+    "titleCount": "Notifications ({n})"
   },
   "budget": {
     "visitorUsage": "Embeddings of visitors' search terms and questions are counted separately under the same limits. When they run out, only keyword search works. This month: {month} tokens. Today: {day} tokens.",
@@ -1484,7 +1515,7 @@
   },
   "bundledTemplates": {
     "title": "Templates",
-    "help": "Deploy the sample templates bundled with this release from here. Deploy your own templates with the CLI (yomi deploy). Deploying updates every workspace that uses a template of the same name.",
+    "help": "Deploy the sample templates bundled with this release from here. Deploy your own templates with the CLI (yomi deploy). Deploying updates the workspaces of the target organization that use a template of the same name.",
     "notDeployed": "Not deployed",
     "upToDate": "Same as bundled",
     "differs": "Differs from bundled",
@@ -1513,7 +1544,7 @@
   "templateSwitch": {
     "title": "Switch template",
     "help": "Switch this workspace to another deployed template. Choose which content type and field of the new template each current one is carried over to (initially, the ones with the same name and type are chosen).",
-    "noOptions": "There is no template to switch to. A server administrator deploys a template first.",
+    "noOptions": "There is no template to switch to. An organization administrator or a server administrator deploys a template to this organization first.",
     "target": "Template to switch to",
     "choose": "Choose one",
     "from": "Current template",
@@ -1536,7 +1567,9 @@
     "confirmTitle": "Switch to {name}?",
     "confirmDescription": "The switch is recorded in the audit log and administrators are notified.",
     "confirmDestructive": "Data that is not carried over is removed and cannot be restored. Make sure you have exported it. The switch is recorded in the audit log and administrators are notified.",
-    "done": "Switched from {from} to {template}."
+    "done": "Switched from {from} to {template}.",
+    "exportNeedsRole": "The data to be removed includes entry bodies, so exporting it requires a role in this workspace.",
+    "assignRole": "Give yourself a role"
   },
   "workspaceDelete": {
     "title": "Delete workspace",
@@ -1830,6 +1863,15 @@
       "whoTitle": "Who can sign in",
       "whoLinked": "Members of the organization who have linked their organization account on the Account page can sign in.",
       "whoDomains": "People with an email address in the domains below who do not have an account yet get one automatically and become members when they first sign in or accept an invitation. People who already have an account must become members (for example, by invitation) and link their account first. The server administrator assigns the domains."
-    }
+    },
+    "templates": {
+      "bundledTitle": "Bundled templates",
+      "ownTitle": "Your own templates",
+      "ownHelp": "Templates deployed to this organization with the CLI (yomi deploy). Deploying needs a personal access token with the deploy scope issued for this organization. Templates with the same name as a bundled one are listed under Bundled templates above.",
+      "tokensLink": "Open personal access tokens",
+      "ownNone": "There are no templates with a name other than the bundled ones yet."
+    },
+    "auditHelp": "The organization's own records and the records of all its workspaces.",
+    "notificationsHelp": "Events of this organization (spikes in failed sign-ins, reached limits, single sign-on changes, and so on) from the last 7 days. Notifications of a workspace appear in the to-do list of its administrators. Marking as read removes it only from your list; the record stays in the audit log."
   }
 }

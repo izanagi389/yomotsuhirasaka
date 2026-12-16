@@ -5,11 +5,14 @@
 // `?tab=workspaces` などで開くタブを選べる。管理する組織が2つ以上なら、ここで切り替えられる。
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import InvitationsPanel from "~/components/admin/InvitationsPanel.vue";
+import NotificationsPanel from "~/components/admin/NotificationsPanel.vue";
 import OrganizationAdminsPanel from "~/components/admin/OrganizationAdminsPanel.vue";
+import OrganizationAuditPanel from "~/components/admin/OrganizationAuditPanel.vue";
 import OrganizationLlmPanel from "~/components/admin/OrganizationLlmPanel.vue";
 import OrganizationMembersPanel from "~/components/admin/OrganizationMembersPanel.vue";
 import OrganizationServerPanel from "~/components/admin/OrganizationServerPanel.vue";
 import OrganizationSsoPanel from "~/components/admin/OrganizationSsoPanel.vue";
+import OrganizationTemplatesPanel from "~/components/admin/OrganizationTemplatesPanel.vue";
 import OrganizationUsagePanel from "~/components/admin/OrganizationUsagePanel.vue";
 import OrganizationWorkspacesPanel from "~/components/admin/OrganizationWorkspacesPanel.vue";
 import type { OrganizationInfo } from "~/utils/organization";
@@ -23,8 +26,20 @@ const { data: organization, error, refresh } = await useAsyncData(`organization:
 const { data: managed, refresh: refreshManaged } = await useManagedOrganizations();
 const { me } = useAuth();
 
-const TABS = ["members", "invitations", "admins", "sso", "workspaces", "usage", "llm", ...(me.value?.isServerAdmin ? ["server"] : [])];
-const tab = ref(TABS.includes(String(route.query.tab)) ? String(route.query.tab) : "members");
+const TABS = ["members", "invitations", "admins", "sso", "workspaces", "templates", "usage", "llm", "notifications", "audit", ...(me.value?.isServerAdmin ? ["server"] : [])];
+// 開いているタブは URL で持つ（この画面の中のリンクでも、別のタブを開けるように）
+const tab = computed({
+  get: () => (TABS.includes(String(route.query.tab)) ? String(route.query.tab) : "members"),
+  set: (value) => void navigateTo({ query: { tab: value } }, { replace: true }),
+});
+
+// 監査ログ・通知・テンプレートに、ID の代わりに名前を出す（取れなければ ID のまま）
+const { data: members } = useOrganizationMembers(org);
+const { data: workspaces } = useOrganizationWorkspaces(org);
+const people = computed(() => Object.fromEntries((members.value ?? []).map((m) => [m.userId, m.email])));
+const workspaceNames = computed(() => Object.fromEntries((workspaces.value ?? []).map((w) => [w.id, w.name])));
+const names = computed(() => ({ ...people.value, ...workspaceNames.value, ...(organization.value ? { [org]: organization.value.name } : {}) }));
+const { data: notifications } = useNotifications(`/organizations/${org}`);
 
 /** 変えた名前や上限を、見出しと組織を選ぶ欄にも反映する。 */
 async function updated(o: OrganizationInfo) {
@@ -57,8 +72,13 @@ function open(id: string) {
         <TabsTrigger value="admins" data-testid="tab-admins">{{ t("organization.admins.title") }}</TabsTrigger>
         <TabsTrigger value="sso" data-testid="tab-sso">{{ t("organization.sso.tab") }}</TabsTrigger>
         <TabsTrigger value="workspaces" data-testid="tab-workspaces">{{ t("workspaces.title") }}</TabsTrigger>
+        <TabsTrigger value="templates" data-testid="tab-templates">{{ t("bundledTemplates.title") }}</TabsTrigger>
         <TabsTrigger value="usage" data-testid="tab-usage">{{ t("organization.usage.title") }}</TabsTrigger>
         <TabsTrigger value="llm" data-testid="tab-llm">{{ t("organization.llmSettings.tab") }}</TabsTrigger>
+        <TabsTrigger value="notifications" data-testid="tab-notifications">
+          {{ notifications && notifications.length > 0 ? t("notifications.titleCount", { n: notifications.length }) : t("notifications.title") }}
+        </TabsTrigger>
+        <TabsTrigger value="audit" data-testid="tab-audit">{{ t("adminTabs.audit") }}</TabsTrigger>
         <TabsTrigger v-if="me?.isServerAdmin" value="server" data-testid="tab-server">{{ t("organization.server.title") }}</TabsTrigger>
       </TabsList>
       <TabsContent value="members" class="mt-4"><OrganizationMembersPanel :organization="organization" /></TabsContent>
@@ -69,8 +89,13 @@ function open(id: string) {
       <TabsContent value="admins" class="mt-4"><OrganizationAdminsPanel :organization="organization" /></TabsContent>
       <TabsContent value="sso" class="mt-4"><OrganizationSsoPanel :organization="organization" /></TabsContent>
       <TabsContent value="workspaces" class="mt-4"><OrganizationWorkspacesPanel :organization="organization" @changed="workspacesChanged" /></TabsContent>
+      <TabsContent value="templates" class="mt-4"><OrganizationTemplatesPanel :organization="organization" :workspaces="workspaceNames" /></TabsContent>
       <TabsContent value="usage" class="mt-4"><OrganizationUsagePanel :organization="organization" /></TabsContent>
       <TabsContent value="llm" class="mt-4"><OrganizationLlmPanel :organization="organization" /></TabsContent>
+      <TabsContent value="notifications" class="mt-4">
+        <NotificationsPanel :base-path="`/organizations/${org}`" :help="t('organization.notificationsHelp')" :people="names" />
+      </TabsContent>
+      <TabsContent value="audit" class="mt-4"><OrganizationAuditPanel :organization="organization" :people="people" :workspaces="workspaceNames" /></TabsContent>
       <TabsContent v-if="me?.isServerAdmin" value="server" class="mt-4"><OrganizationServerPanel :organization="organization" @updated="updated" /></TabsContent>
     </Tabs>
   </div>

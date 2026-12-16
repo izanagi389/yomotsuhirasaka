@@ -1,6 +1,6 @@
 <script setup lang="ts">
-// 監査ログの書き出し先（ワークスペースの Webhook。11-permissions-and-audit.md「外部への書き出し」、計画の14番）。
-// - 届くのは、このワークスペースの記録の、作った時点より後のものだけ（1行1件の JSON。記事の Webhook と同じ形式の署名）
+// 監査ログの書き出し先（ワークスペースか組織の Webhook。11-permissions-and-audit.md「外部への書き出し」、計画の14番）。
+// - 届くのは、ワークスペースのものにはそのワークスペースの記録、組織のものには組織の操作と組織のワークスペースの記録。作った時点より後のものだけ（1行1件の JSON。記事の Webhook と同じ形式の署名）
 // - 署名用の秘密は、作成の応答でだけ受け取り、この画面で一度だけ表示する
 // - 7日間続けて送れなければ停止になる。停止したものは、再開するまで送らない（再開すると続きから送る）
 import { Badge } from "@/components/ui/badge";
@@ -9,12 +9,17 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import type { AuditSink } from "~/utils/admin";
 
-const props = defineProps<{ workspaceId: string }>();
+const props = defineProps<{
+  /** `/workspaces/{ws}` か `/organizations/{org}`。 */
+  basePath: string;
+  /** 何が届くかの説明。 */
+  help: string;
+}>();
 const { t, te, locale } = useI18n();
 const api = useApi();
 const { confirm } = useConfirm();
-const base = computed(() => `/workspaces/${props.workspaceId}/audit-sinks`);
-const { data: sinks, error, refresh } = useAsyncData(`audit-sinks:${props.workspaceId}`, () => api.get<AuditSink[]>(base.value));
+const base = computed(() => `${props.basePath}/audit-sinks`);
+const { data: sinks, error, refresh } = useAsyncData(`audit-sinks:${props.basePath}`, () => api.get<AuditSink[]>(base.value));
 
 const url = ref("");
 const busy = ref(false);
@@ -55,7 +60,7 @@ const errorText = (code: string) => (te(`webhooks.error.${code}`) ? t(`webhooks.
 <template>
   <div class="grid gap-4 text-sm" data-testid="audit-sinks">
     <h3 class="font-medium">{{ t("auditSinks.title") }}</h3>
-    <p class="text-muted-foreground">{{ t("auditSinks.help") }}</p>
+    <p class="text-muted-foreground">{{ help }} {{ t("auditSinks.rules") }}</p>
     <form class="grid gap-3 rounded-md border p-4 sm:grid-cols-[1fr_auto] sm:items-end" @submit.prevent="create">
       <div class="grid gap-2">
         <Label for="audit-sink-url">{{ t("auditSinks.url") }}</Label>

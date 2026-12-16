@@ -2,7 +2,9 @@
 // 権限の判断はサーバーがリクエストのたびに行う。ここでは、開いてもエラーになるだけの画面や欄を出さないために使う。
 import type { Ref } from "vue";
 
-type Workspace = { role: string | null; organizationId: string } | null | undefined;
+import type { HeavyPermission } from "~/utils/content";
+
+type Workspace = { role: string | null; organizationId: string; permissions?: HeavyPermission[] } | null | undefined;
 
 /** `ready` は、組織の一覧を取り終えるまで待つための Promise（待たずに出すと、組織の管理者に一瞬「権限がありません」が出る）。 */
 export function useWorkspaceAccess(workspace: Readonly<Ref<Workspace>>) {
@@ -20,5 +22,13 @@ export function useWorkspaceAccess(workspace: Readonly<Ref<Workspace>>) {
   /** 天井を変えられるか（サーバー管理者と、その組織の管理者。組織の管理者は範囲の中でだけ）。 */
   const canSetCeiling = canDelete;
 
-  return { administers, administersByRole, canDelete, canSetCeiling, ready: own };
+  /**
+   * テンプレートを切り替えられるか（サーバー管理者と、その組織の管理者と、重い権限 switchTemplate を付与された管理者。INV-SCH-09）。
+   * `permissions` は1件の取得のときだけ入るので、一覧のワークスペースでは使わない。
+   */
+  const canSwitchTemplate = computed(
+    () => canDelete.value || (workspace.value?.role === "admin" && !!workspace.value.permissions?.includes("switchTemplate")),
+  );
+
+  return { administers, administersByRole, canDelete, canSetCeiling, canSwitchTemplate, ready: own };
 }
