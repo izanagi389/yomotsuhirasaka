@@ -40,6 +40,7 @@ pub mod admin_todo;
 pub mod admin_tokens;
 pub mod admin_translations;
 pub mod admin_ui;
+pub mod admin_unpublish_schedule;
 pub mod admin_webhooks;
 pub mod admin_workspace_llm;
 pub mod admin_workspaces;
@@ -782,6 +783,10 @@ pub fn router(state: AppState) -> Router {
             get(admin_scheduling::get_schedule)
                 .put(admin_scheduling::put_schedule)
                 .delete(admin_scheduling::delete_schedule),
+        )
+        .route(
+            "/workspaces/{ws}/entries/{id}/unpublish-schedule",
+            put(admin_unpublish_schedule::put).delete(admin_unpublish_schedule::delete),
         )
         .route("/workspaces/{ws}/schedules", get(admin_scheduling::lists))
         .route("/workspaces/{ws}/todo", get(admin_todo::todo))

@@ -11,6 +11,7 @@ use sqlx::{PgConnection, Postgres, query::Query};
 use uuid::Uuid;
 
 use super::fields::Column;
+use super::unpublish_schedule::not_ended;
 use crate::db::Ident;
 use crate::schema::manifest::{ContentType, FieldType, Manifest};
 use crate::schema::migrate::{column_name, table_name};
@@ -43,7 +44,10 @@ pub struct Draft {
     pub locale: String,
     pub translation_group_id: Uuid,
     pub revision: i64,
+    /// 公開中の版（公開の終了の日時を過ぎていれば、非公開と同じく None）。
     pub published_version_id: Option<Uuid>,
+    /// 公開を終える日時（予約していなければ、または過ぎていれば None）。
+    pub unpublish_at: Option<String>,
     pub created_at: String,
     pub updated_at: String,
     pub fields: Map<String, Value>,
@@ -59,6 +63,8 @@ pub struct Summary {
     pub translation_group_id: Uuid,
     pub revision: i64,
     pub published: bool,
+    /// 公開を終える日時（予約していなければ、または過ぎていれば None）。
+    pub unpublish_at: Option<String>,
     pub updated_at: String,
     /// 1行の文字列とスラッグのフィールドだけ（本文などの大きな値は含めない）。
     pub fields: Map<String, Value>,
@@ -116,6 +122,10 @@ pub(super) async fn field_values(
     Ok(out)
 }
 
+/// 公開を終える日時の式（`e` は entries）。過ぎた予約は、終わったものとして出さない。
+const UNPUBLISH_AT: &str = r#"CASE WHEN e.unpublish_at > now()
+    THEN to_char(e.unpublish_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') END"#;
+
 type EntryRow = (
     Uuid,
     String,
@@ -123,6 +133,7 @@ type EntryRow = (
     Uuid,
     i64,
     Option<Uuid>,
+    Option<String>,
     String,
     String,
 );
@@ -134,9 +145,11 @@ pub async fn draft(
     entry_id: Uuid,
 ) -> Result<Option<Draft>> {
     let row: Option<EntryRow> = sqlx::query_as(crate::sql!(
-        "SELECT id, content_type, locale, translation_group_id, draft_revision, published_version_id,
-                to_char(created_at AT TIME ZONE 'UTC', {RFC3339}), to_char(updated_at AT TIME ZONE 'UTC', {RFC3339})
-         FROM entries WHERE id = $1 AND deleted_at IS NULL"
+        "SELECT e.id, e.content_type, e.locale, e.translation_group_id, e.draft_revision,
+                CASE WHEN {} THEN e.published_version_id END, {UNPUBLISH_AT},
+                to_char(e.created_at AT TIME ZONE 'UTC', {RFC3339}), to_char(e.updated_at AT TIME ZONE 'UTC', {RFC3339})
+         FROM entries e WHERE e.id = $1 AND e.deleted_at IS NULL",
+        not_ended("e")
     ))
     .bind(entry_id)
     .fetch_optional(&mut *conn)
@@ -148,6 +161,7 @@ pub async fn draft(
         translation_group_id,
         revision,
         published_version_id,
+        unpublish_at,
         created_at,
         updated_at,
     )) = row
@@ -165,23 +179,47 @@ pub async fn draft(
         translation_group_id,
         revision,
         published_version_id,
+        unpublish_at,
         created_at,
         updated_at,
         fields,
     }))
 }
 
+type SummaryRow = (
+    Uuid,
+    String,
+    String,
+    Uuid,
+    i64,
+    bool,
+    Option<String>,
+    String,
+);
+
 /// 記事の一覧（新しく更新した順）。
 pub async fn list(conn: &mut PgConnection, manifest: &Manifest) -> Result<Vec<Summary>> {
-    let rows: Vec<(Uuid, String, String, Uuid, i64, bool, String)> = sqlx::query_as(crate::sql!(
-        "SELECT id, content_type, locale, translation_group_id, draft_revision, published_version_id IS NOT NULL,
-                to_char(updated_at AT TIME ZONE 'UTC', {RFC3339})
-         FROM entries WHERE deleted_at IS NULL ORDER BY updated_at DESC, id"
+    let rows: Vec<SummaryRow> = sqlx::query_as(crate::sql!(
+        "SELECT e.id, e.content_type, e.locale, e.translation_group_id, e.draft_revision,
+                e.published_version_id IS NOT NULL AND {}, {UNPUBLISH_AT},
+                to_char(e.updated_at AT TIME ZONE 'UTC', {RFC3339})
+         FROM entries e WHERE e.deleted_at IS NULL ORDER BY e.updated_at DESC, e.id",
+        not_ended("e")
     ))
     .fetch_all(&mut *conn)
     .await?;
     let mut out = Vec::with_capacity(rows.len());
-    for (id, content_type, locale, translation_group_id, revision, published, updated_at) in rows {
+    for (
+        id,
+        content_type,
+        locale,
+        translation_group_id,
+        revision,
+        published,
+        unpublish_at,
+        updated_at,
+    ) in rows
+    {
         let Some(ct) = manifest.content_type(&content_type) else {
             continue;
         };
@@ -193,6 +231,7 @@ pub async fn list(conn: &mut PgConnection, manifest: &Manifest) -> Result<Vec<Su
             translation_group_id,
             revision,
             published,
+            unpublish_at,
             updated_at,
             fields,
         });

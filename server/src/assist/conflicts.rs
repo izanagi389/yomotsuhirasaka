@@ -25,6 +25,7 @@ use super::llm::Called;
 use super::settings;
 use crate::answer::format::{self, FORMAT};
 use crate::answer::prompt::one_line;
+use crate::content::unpublish_schedule::not_ended;
 use crate::content::{applied_schema, entries, publishing, sections};
 use crate::http::AppState;
 use crate::jobs::{self, Outcome};
@@ -120,11 +121,13 @@ pub async fn view(conn: &mut PgConnection, entry_id: Uuid) -> Result<Option<View
     let stored: Vec<Conflict> = serde_json::from_str(&conflicts).unwrap_or_default();
     let mut shown = Vec::new();
     for c in stored {
-        let visible: bool = sqlx::query_scalar(
+        let visible: bool = sqlx::query_scalar(crate::sql!(
             "SELECT EXISTS (
                SELECT 1 FROM entries e JOIN versions v ON v.id = e.published_version_id
-               WHERE e.id = $1 AND e.deleted_at IS NULL AND e.published_version_id = $2 AND v.erased_at IS NULL)",
-        )
+               WHERE e.id = $1 AND e.deleted_at IS NULL AND e.published_version_id = $2 AND v.erased_at IS NULL
+                 AND {})",
+            not_ended("e")
+        ))
         .bind(c.entry_id)
         .bind(c.version_id)
         .fetch_one(&mut *conn)
@@ -497,9 +500,10 @@ pub(crate) async fn nearby(
             if !seen.insert((f.entry_id, f.content.clone())) {
                 continue;
             }
-            let version: Option<Uuid> = sqlx::query_scalar(
-                "SELECT published_version_id FROM entries WHERE id = $1 AND deleted_at IS NULL",
-            )
+            let version: Option<Uuid> = sqlx::query_scalar(crate::sql!(
+                "SELECT e.published_version_id FROM entries e WHERE e.id = $1 AND e.deleted_at IS NULL AND {}",
+                not_ended("e")
+            ))
             .bind(f.entry_id)
             .fetch_optional(&mut *tx)
             .await?

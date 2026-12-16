@@ -18,6 +18,7 @@ use super::list_filter::{ListQuery, Param};
 use crate::content::body::IMAGE;
 use crate::content::entries;
 use crate::content::publishing::{self, Scripts};
+use crate::content::unpublish_schedule::not_ended;
 use crate::schema::manifest::Manifest;
 
 const RFC3339: &str = r#"'YYYY-MM-DD"T"HH24:MI:SS"Z"'"#;
@@ -65,13 +66,14 @@ fn columns(first: &str) -> String {
     )
 }
 
-/// 公開中の記事（`e`）と公開中の版（`v`）、最初に公開した日時（`f.first`）の FROM と WHERE。
+/// 公開中の（公開の終了の日時を過ぎていない）記事（`e`）と公開中の版（`v`）、最初に公開した日時（`f.first`）の FROM と WHERE。
 fn published(filter: &str) -> String {
     format!(
         "FROM entries e
          JOIN versions v ON v.id = e.published_version_id
          CROSS JOIN LATERAL (SELECT min(published_at) AS first FROM versions WHERE entry_id = e.id) f
-         WHERE e.deleted_at IS NULL AND v.fields IS NOT NULL AND {filter}"
+         WHERE e.deleted_at IS NULL AND v.fields IS NOT NULL AND {} AND {filter}",
+        not_ended("e")
     )
 }
 

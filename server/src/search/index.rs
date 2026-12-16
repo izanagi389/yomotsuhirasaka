@@ -29,6 +29,7 @@ use super::switch;
 use crate::budget::{self, Embedded};
 use crate::config::Config;
 use crate::content::groups;
+use crate::content::unpublish_schedule::not_ended;
 use crate::jobs::Outcome;
 use crate::keys::KeyRing;
 use crate::llm::Llm;
@@ -116,9 +117,14 @@ type CandidateRow = (
     Option<String>,
 );
 
-/// 対象の記事の条件（`e` は entries、`v` は公開中の版）。
-const ELIGIBLE: &str = "e.deleted_at IS NULL AND e.use_for_chatbot AND v.erased_at IS NULL
-     AND v.fields IS NOT NULL AND e.content_type = ANY($1)";
+/// 対象の記事の条件（`e` は entries、`v` は公開中の版）。公開の終了の日時を過ぎた記事の本文も、埋め込みの接続先に送らない。
+fn eligible() -> String {
+    format!(
+        "e.deleted_at IS NULL AND e.use_for_chatbot AND v.erased_at IS NULL
+         AND v.fields IS NOT NULL AND e.content_type = ANY($1) AND {}",
+        not_ended("e")
+    )
+}
 
 /// ジョブを1つ実行する。
 pub async fn run(
@@ -150,12 +156,13 @@ pub async fn run(
         CONVERTER_VERSION,
     ))?);
 
+    let eligible = eligible();
     // 1. 対象でなくなった記事の行を消す（物理削除）
     let mut tx = workspace_db::begin(pool, &db).await?;
     sqlx::query(crate::sql!(
         "DELETE FROM search_chunks c WHERE NOT EXISTS (
            SELECT 1 FROM entries e JOIN versions v ON v.id = e.published_version_id
-           WHERE e.id = c.entry_id AND {ELIGIBLE})"
+           WHERE e.id = c.entry_id AND {eligible})"
     ))
     .bind(&types)
     .execute(&mut *tx)
@@ -182,7 +189,7 @@ pub async fn run(
             sqlx::query_as(crate::sql!(
                 "SELECT e.id, e.content_type, e.locale, v.id, v.fields::text, v.rendered::text, v.rendered_with
                  FROM entries e JOIN versions v ON v.id = e.published_version_id
-                 WHERE {ELIGIBLE} AND e.id > $2
+                 WHERE {eligible} AND e.id > $2
                    AND ($3 OR NOT EXISTS (
                      SELECT 1 FROM search_chunks c WHERE c.entry_id = e.id AND c.version_id = v.id))
                  ORDER BY e.id
@@ -394,9 +401,11 @@ async fn index_entry(
         return Ok(true);
     }
     // 書き直す（その間に記事が変わっていたら、何もしない。次の実行で見直す）
-    let still: Option<Uuid> = sqlx::query_scalar(
-        "SELECT published_version_id FROM entries WHERE id = $1 AND deleted_at IS NULL AND use_for_chatbot FOR UPDATE",
-    )
+    let still: Option<Uuid> = sqlx::query_scalar(crate::sql!(
+        "SELECT e.published_version_id FROM entries e
+         WHERE e.id = $1 AND e.deleted_at IS NULL AND e.use_for_chatbot AND {} FOR UPDATE",
+        not_ended("e")
+    ))
     .bind(c.entry_id)
     .fetch_optional(&mut *tx)
     .await?

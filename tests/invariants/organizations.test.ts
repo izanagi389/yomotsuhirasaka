@@ -43,6 +43,8 @@ const CONTENT_OPERATIONS = new Set([
   "publishEntry",
   "publishAsCorrection",
   "unpublishEntry",
+  "scheduleUnpublish",
+  "cancelUnpublishSchedule",
   "editCorrectionNote",
   "markVerified",
   "deleteEntry",

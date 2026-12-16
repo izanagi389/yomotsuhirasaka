@@ -4,12 +4,13 @@
 //! - 旧URLは、その記事の**いまの**URLへ直接向ける。A→B→C と変わっても A→C・B→C にする（連鎖を作らない。INV-RED-01）。
 //! - 削除した記事のURLは、過去のものも含めて「消えた（410）」にする（INV-RED-02）。復元した記事も、公開し直すまでは
 //!   「消えた」のまま（INV-DEL-01。`content/restore.rs`）。
-//! - 非公開にした（削除していない）記事のURLは含めない（公開し直せば戻るため。サイトでは404になる）。
+//! - 非公開にした・公開の終了の日時を過ぎた（削除していない）記事のURLは含めない（公開し直せば戻るため。サイトでは404になる）。
 //! - いまどこかの公開中の記事が使っているURLは、転送しない（元のURLに戻った場合を含む）。
 //! - 同じURLを複数の記事が使ったことがあるときは、そのURLの記録がいちばん新しい記事に従う。
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use super::unpublish_schedule::not_ended;
 use anyhow::Result;
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -25,11 +26,12 @@ pub struct Rule {
 /// 一覧を作る。ワークスペースのロールのトランザクションの中で呼ぶ。
 pub async fn list(conn: &mut PgConnection) -> Result<Vec<Rule>> {
     // 記事の状態: (いまのURL, 公開中か, URLが「消えた」か（削除済み、または復元して公開し直していない。公開で url_gone は下りる）)
-    let entries: Vec<(Uuid, Option<String>, bool, bool)> = sqlx::query_as(
-        "SELECT id, url, published_version_id IS NOT NULL AND deleted_at IS NULL,
-                deleted_at IS NOT NULL OR url_gone
-         FROM entries",
-    )
+    let entries: Vec<(Uuid, Option<String>, bool, bool)> = sqlx::query_as(crate::sql!(
+        "SELECT e.id, e.url, e.published_version_id IS NOT NULL AND e.deleted_at IS NULL AND {},
+                e.deleted_at IS NOT NULL OR e.url_gone
+         FROM entries e",
+        not_ended("e")
+    ))
     .fetch_all(&mut *conn)
     .await?;
     // URLの変更履歴（古い順）

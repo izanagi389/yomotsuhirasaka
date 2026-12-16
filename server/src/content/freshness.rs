@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
+use super::unpublish_schedule::not_ended;
 use crate::schema::manifest::Manifest;
 
 const RFC3339: &str = r#"'YYYY-MM-DD"T"HH24:MI:SS"Z"'"#;
@@ -231,12 +232,13 @@ pub async fn expired(conn: &mut PgConnection, manifest: &Manifest) -> Result<Vec
                         COALESCE(e.last_verified_at, (SELECT min(published_at) FROM versions WHERE entry_id = e.id)) AS last,
                         CASE WHEN e.review_disabled THEN NULL ELSE COALESCE(e.review_interval_days, $2) END AS days
                  FROM entries e JOIN versions cur ON cur.id = e.published_version_id
-                 WHERE e.content_type = $1 AND e.deleted_at IS NULL
+                 WHERE e.content_type = $1 AND e.deleted_at IS NULL AND {}
              )
              SELECT id, locale, to_char((last + make_interval(days => days)) AT TIME ZONE 'UTC', {RFC3339}), fields::text
              FROM base WHERE days IS NOT NULL AND last + make_interval(days => days) < now()
              ORDER BY last + make_interval(days => days), id
-             LIMIT 500"
+             LIMIT 500",
+            not_ended("e")
         ))
         .bind(&ct.name)
         .bind(default)

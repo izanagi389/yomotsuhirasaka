@@ -3,7 +3,7 @@
 //! | メソッド | パス | 内容 | 誰が |
 //! |---|---|---|---|
 //! | GET | /api/admin/workspaces/{ws}/entries/{id}/schedule | 開いている予約と、最後の予約 | 所属者・サーバー管理者 |
-//! | PUT | /api/admin/workspaces/{ws}/entries/{id}/schedule | 予約する・予約し直す（`{revision, publishAt}`） | 公開できる人 |
+//! | PUT | /api/admin/workspaces/{ws}/entries/{id}/schedule | 予約する・予約し直す（`{revision, publishAt, unpublishAt?}`） | 公開できる人 |
 //! | DELETE | /api/admin/workspaces/{ws}/entries/{id}/schedule | 予約を取り消す | 公開できる人 |
 //! | GET | /api/admin/workspaces/{ws}/schedules | 「要対応」用: やり直している予約（公開できる人に）と、自分の予約で訂正による取り消しか失敗になったもの | 所属者・サーバー管理者 |
 //!
@@ -28,6 +28,7 @@ use super::admin_publishing::{
     notify_webhooks, publish_events, publisher, refused, schedule_hooks,
 };
 use super::admin_reviews::{Person, publisher_people};
+use super::admin_unpublish_schedule::{self, Change};
 use super::error::ApiError;
 use super::extract::{AuthSession, JsonBody};
 use crate::access::{Access, Role};
@@ -36,7 +37,7 @@ use crate::auth::session::Current;
 use crate::content::entries::{self, Summary};
 use crate::content::publishing::{self, Refused, Scripts};
 use crate::content::scheduling::{self, Reason, Schedule, TimeCheck};
-use crate::content::{applied_schema, reviews};
+use crate::content::{applied_schema, reviews, unpublish_schedule};
 use crate::jobs::{self, Outcome};
 use crate::script::Host;
 use crate::webhooks::{self, ScheduleEvent};
@@ -121,6 +122,9 @@ pub struct ScheduleRequest {
     correction: bool,
     #[serde(default)]
     correction_note: Option<serde_json::Value>,
+    /// 公開を終える日時（項目がなければいまの予約のまま、null なら取り消す）。
+    #[serde(default)]
+    unpublish_at: Change,
 }
 
 fn invalid_time(message: &'static str) -> ApiError {
@@ -154,8 +158,10 @@ pub async fn put_schedule(
     let applied = writable(&state, ws).await?;
     let db = db(&state, ws).await?;
     let _hook_slot = state.hook_slot().await?;
+    // 公開の終了の日時を過ぎて、まだ非公開にしていなければ、先に終わらせる（終わった予約が、新しい予約を失敗にしないように）
+    admin_unpublish_schedule::finish(&state, &db, id).await?;
     let mut tx = workspace_db::begin(&state.pool, &db).await?;
-    match scheduling::check_time(&mut tx, &req.publish_at).await? {
+    match scheduling::check_time(&mut tx, &req.publish_at, scheduling::MAX_AHEAD_SECONDS).await? {
         TimeCheck::Ok => {}
         TimeCheck::Invalid => {
             return Err(invalid_time("`publishAt` is not a valid date and time."));
@@ -178,12 +184,7 @@ pub async fn put_schedule(
             Err(r) => return Err(refused(r)),
         };
     let schedule_id = Uuid::new_v4();
-    let delay: f64 =
-        sqlx::query_scalar("SELECT extract(epoch FROM $1::timestamptz - now())::float8")
-            .bind(&req.publish_at)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(anyhow::Error::from)?;
+    let delay = scheduling::seconds_until(&mut tx, &req.publish_at).await?;
     let (_, created) = scheduling::create(
         &mut tx,
         schedule_id,
@@ -194,6 +195,11 @@ pub async fn put_schedule(
         current.user_id,
     )
     .await?;
+    admin_unpublish_schedule::apply(&state, &mut tx, &db, id, &req.unpublish_at, current.user_id)
+        .await?;
+    if !unpublish_schedule::is_after_publish(&mut tx, id).await? {
+        return Err(admin_unpublish_schedule::before_publish());
+    }
     reviews::close(
         &mut tx,
         id,
@@ -203,9 +209,10 @@ pub async fn put_schedule(
     )
     .await?;
     let entry = webhooks::entry_ref(&mut tx, id).await?;
-    // 公開のジョブは、予約を確定する前に積む（確定できなければ、ジョブは予約を見つけずに何もしない）
+    // 公開のジョブは、予約と同じトランザクションで積む（確定の前に動いて、予約を見つけられずに終わらないように）
+    workspace_db::leave_role(&mut tx).await?;
     jobs::enqueue_debounced(
-        &state.pool,
+        &mut *tx,
         &state.keys,
         Some(ws),
         JOB_KIND,
@@ -216,9 +223,10 @@ pub async fn put_schedule(
         .map_err(anyhow::Error::from)?,
         MAX_ATTEMPTS,
         &format!("{JOB_KIND}:{schedule_id}"),
-        delay.max(0.0),
+        delay,
     )
     .await?;
+    workspace_db::enter_role(&mut tx, &db).await?;
     workspace_db::audit(
         &mut tx,
         &db,
@@ -249,6 +257,7 @@ pub async fn delete_schedule(
     publisher(&state, &current, ws).await?;
     let db = db(&state, ws).await?;
     let mut tx = workspace_db::begin(&state.pool, &db).await?;
+    unpublish_schedule::lock(&mut tx, id).await?;
     let cancelled = scheduling::cancel(&mut tx, id, Reason::Cancelled, current.user_id)
         .await?
         .ok_or_else(|| {
@@ -269,6 +278,7 @@ pub async fn delete_schedule(
         cancelled.id,
     )
     .await?;
+    admin_unpublish_schedule::cancel_if_idle(&mut tx, &db, id, Some(current.user_id)).await?;
     tx.commit().await.map_err(anyhow::Error::from)?;
     after_cancel(&state, ws, id, entry, Reason::Cancelled).await;
     Ok(StatusCode::NO_CONTENT)
@@ -394,6 +404,12 @@ pub async fn run(state: &AppState, payload: &[u8], attempts: i32) -> anyhow::Res
         // 取り消し・予約し直し・公開済み
         return Ok(Outcome::Done);
     };
+    // やり直しているうちに公開の終了の日時を過ぎたら、公開せずに失敗にする
+    if unpublish_schedule::is_ended(&mut tx, entry_id).await? {
+        drop(tx);
+        admin_unpublish_schedule::finish(state, &db, entry_id).await?;
+        return Ok(Outcome::Done);
+    }
     let failure: &'static str = match publishing::publish_prepared(
         &mut tx,
         &applied.manifest,
@@ -420,23 +436,12 @@ pub async fn run(state: &AppState, payload: &[u8], attempts: i32) -> anyhow::Res
         Err(_) => "cannot_publish",
     };
     if elapsed >= scheduling::GIVE_UP_AFTER_SECONDS {
-        let failed = scheduling::mark_failed(&mut tx, job.schedule_id, failure).await?;
+        let failed =
+            fail_publish_schedule(&mut tx, &db, entry_id, job.schedule_id, failure).await?;
+        admin_unpublish_schedule::cancel_if_idle(&mut tx, &db, entry_id, None).await?;
         let entry = webhooks::entry_ref(&mut tx, entry_id).await?;
-        if failed.is_some() {
-            workspace_db::audit(
-                &mut tx,
-                &db,
-                Some(ws),
-                None,
-                action::SCHEDULE_FAILED,
-                &[entry_id, job.schedule_id],
-            )
-            .await?;
-        }
         tx.commit().await?;
-        if failed.is_some()
-            && let Some(entry) = entry
-        {
+        if failed && let Some(entry) = entry {
             let event = ScheduleEvent::Cancelled { reason: "failed" };
             webhooks::emit_schedule(&state.pool, &state.keys, ws, &entry, event).await?;
         }
@@ -452,6 +457,32 @@ pub async fn run(state: &AppState, payload: &[u8], attempts: i32) -> anyhow::Res
     .await?;
     tx.commit().await?;
     Ok(Outcome::Retry(failure))
+}
+
+/// 予約を失敗にし、監査ログに残す（呼び出し側のトランザクションの中で）。もう閉じていれば false。
+pub(super) async fn fail_publish_schedule(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    db: &workspace_db::WorkspaceDb,
+    entry_id: Uuid,
+    schedule_id: Uuid,
+    error: &str,
+) -> anyhow::Result<bool> {
+    if scheduling::mark_failed(tx, schedule_id, error)
+        .await?
+        .is_none()
+    {
+        return Ok(false);
+    }
+    workspace_db::audit(
+        tx,
+        db,
+        Some(db.workspace_id),
+        None,
+        action::SCHEDULE_FAILED,
+        &[entry_id, schedule_id],
+    )
+    .await?;
+    Ok(true)
 }
 
 /// その場の公開・訂正としての公開・削除で、開いている予約を取り消す（呼び出し側のトランザクションの中で）。

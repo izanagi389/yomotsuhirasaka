@@ -108,6 +108,9 @@ pub mod action {
     pub const SCHEDULE_CANCELLED: &str = "entry.schedule_cancelled";
     pub const SCHEDULE_CANCELLED_BY_CORRECTION: &str = "entry.schedule_cancelled_by_correction";
     pub const SCHEDULE_FAILED: &str = "entry.schedule_failed";
+    /// 公開の終了の予約と、その取り消し（03-content-and-editing.md）。対象は記事のID。
+    pub const ENTRY_UNPUBLISH_SCHEDULED: &str = "entry.unpublish_scheduled";
+    pub const UNPUBLISH_SCHEDULE_CANCELLED: &str = "entry.unpublish_schedule_cancelled";
     pub const REVIEW_REVIEWER_CHANGED: &str = "review.reviewer_changed";
     pub const REVIEW_REJECTED: &str = "review.rejected";
     pub const REVIEW_WITHDRAWN: &str = "review.withdrawn";

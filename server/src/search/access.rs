@@ -12,6 +12,7 @@
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 
+use crate::content::unpublish_schedule::not_ended;
 use crate::schema::manifest::{FieldType, Manifest};
 
 /// コンテンツタイプごとの、検索の対象のフィールド（テンプレートの順。richtext か）と、パンくずに使うタイトルのフィールド。
@@ -102,7 +103,9 @@ pub fn visible(types: usize, keys: usize, locale: usize) -> String {
          AND e.use_for_chatbot
          AND e.locale = ${locale} AND c.locale = ${locale}
          AND (e.content_type, c.fields_key) IN (SELECT * FROM unnest(${types}::text[], ${keys}::text[]))
-         AND EXISTS (SELECT 1 FROM versions v WHERE v.id = c.version_id AND v.erased_at IS NULL)"
+         AND EXISTS (SELECT 1 FROM versions v WHERE v.id = c.version_id AND v.erased_at IS NULL)
+         AND {}",
+        not_ended("e")
     )
 }
 
@@ -123,7 +126,7 @@ pub fn visible_embedded(
 }
 
 /// 検索用データから選んだ記事（関連記事の候補など）を見せてよいかの、記事の条件。`e` は entries。
-/// 削除されておらず、公開中の版があって本文が抹消されておらず、記事ごとのスイッチ（チャットボットに使う）が ON で、
+/// 削除されておらず、公開中の版があって本文が抹消されておらず、公開の終了の日時を過ぎておらず、記事ごとのスイッチ（チャットボットに使う）が ON で、
 /// ロケールが `{locale}` のパラメーターと同じ（[`visible`] の記事の側と同じ照合。INV-REL-01）。
 pub fn visible_entry(locale: usize) -> String {
     visible_entry_as("e", locale)
@@ -135,7 +138,9 @@ fn visible_entry_as(alias: &'static str, locale: usize) -> String {
         "{alias}.deleted_at IS NULL
          AND {alias}.use_for_chatbot
          AND {alias}.locale = ${locale}
-         AND EXISTS (SELECT 1 FROM versions v WHERE v.id = {alias}.published_version_id AND v.erased_at IS NULL)"
+         AND EXISTS (SELECT 1 FROM versions v WHERE v.id = {alias}.published_version_id AND v.erased_at IS NULL)
+         AND {}",
+        not_ended(alias)
     )
 }
 
@@ -190,6 +195,7 @@ mod tests {
         );
         assert!(sql.contains("e.published_version_id = c.version_id"));
         assert!(sql.contains("e.use_for_chatbot"));
+        assert!(sql.contains(&not_ended("e")));
         assert!(sql.contains("x.content_hash = c.content_hash"));
         // キーワード検索の条件は、モデルによらない（同じ照合を含む）
         let text = visible(1, 2, 3);

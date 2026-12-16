@@ -23,7 +23,7 @@ Nuxt モジュールを使うなら、受け口は [モジュールが持って�
 |---|---|
 | `entry.published` | 初めて公開したとき |
 | `entry.updated` | 公開中の記事を更新したとき |
-| `entry.unpublished` | 非公開にしたとき |
+| `entry.unpublished` | 非公開にしたとき（予約した公開の終了も含む） |
 | `entry.deleted` | 削除したとき |
 | `entry.corrected` | 訂正として公開したとき |
 | `entry.version_erased` | 版の本文を抹消したとき |

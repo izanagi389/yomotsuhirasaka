@@ -19,6 +19,7 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::entries::{self, Draft};
+use super::unpublish_schedule::not_ended;
 use super::{acyclic, fields, groups, sections};
 use crate::schema::manifest::{ContentType, FieldType, Manifest};
 use crate::script::{Engine, Failure, Host};
@@ -174,15 +175,16 @@ pub struct Published {
     pub was_published: bool,
 }
 
-/// 記事の行をロックして読む（削除済みは None）。(リビジョン番号, 公開中の版, 前に公開したURL)
+/// 記事の行をロックして読む（削除済みは None）。(リビジョン番号, 公開中の版（公開の終了の日時を過ぎていれば None）, 前に公開したURL)
 async fn lock(
     conn: &mut PgConnection,
     entry_id: Uuid,
 ) -> Result<Option<(i64, Option<Uuid>, Option<String>)>> {
-    Ok(sqlx::query_as(
-        "SELECT draft_revision, published_version_id, url FROM entries
-         WHERE id = $1 AND deleted_at IS NULL FOR UPDATE",
-    )
+    Ok(sqlx::query_as(crate::sql!(
+        "SELECT e.draft_revision, CASE WHEN {} THEN e.published_version_id END, e.url FROM entries e
+         WHERE e.id = $1 AND e.deleted_at IS NULL FOR UPDATE",
+        not_ended("e")
+    ))
     .bind(entry_id)
     .fetch_optional(conn)
     .await?)
@@ -392,13 +394,15 @@ pub async fn check_before_publish(
     scripts: &Scripts<'_>,
     entry_id: Uuid,
 ) -> Result<Option<PublishCheck>> {
-    let row: Option<(i64, Option<Uuid>, Option<String>)> = sqlx::query_as(
-        "SELECT draft_revision, published_version_id, url FROM entries WHERE id = $1 AND deleted_at IS NULL",
-    )
+    let row: Option<(i64, bool, Option<String>)> = sqlx::query_as(crate::sql!(
+        "SELECT e.draft_revision, e.published_version_id IS NOT NULL AND {}, e.url
+         FROM entries e WHERE e.id = $1 AND e.deleted_at IS NULL",
+        not_ended("e")
+    ))
     .bind(entry_id)
     .fetch_optional(&mut *conn)
     .await?;
-    let Some((revision, current, previous_url)) = row else {
+    let Some((revision, published, previous_url)) = row else {
         return Ok(None);
     };
     let Some(draft) = entries::draft(conn, manifest, entry_id).await? else {
@@ -463,7 +467,7 @@ pub async fn check_before_publish(
     };
     Ok(Some(PublishCheck {
         revision,
-        published: current.is_some(),
+        published,
         can_correct: latest.is_some(),
         problems,
         images_missing_alt: missing_alt(ct, &draft),
@@ -718,10 +722,14 @@ async fn insert_version(
     .bind(crate::script::CONVERTER_VERSION)
     .execute(&mut *conn)
     .await?;
-    // 公開し直したので、復元した記事のURLの「消えた」の印を下ろす（INV-DEL-01）
-    sqlx::query(
-        "UPDATE entries SET published_version_id = $2, url = $3, url_gone = false WHERE id = $1",
-    )
+    // 公開し直したので、復元した記事のURLの「消えた」の印を下ろし（INV-DEL-01）、日時を過ぎた公開の終了の予約を閉じる
+    // （新しい公開を取り下げないように）
+    sqlx::query(crate::sql!(
+        "UPDATE entries e SET published_version_id = $2, url = $3, url_gone = false,
+                unpublish_at = CASE WHEN {} THEN e.unpublish_at END
+         WHERE e.id = $1",
+        not_ended("e")
+    ))
     .bind(entry_id)
     .bind(version_id)
     .bind(&url)
@@ -753,16 +761,17 @@ async fn insert_version(
 
 /// 非公開にする。記事がなければ None、公開中だったかを返す。
 pub async fn unpublish(conn: &mut PgConnection, entry_id: Uuid) -> Result<Option<bool>> {
-    let Some((_, current, _)) = lock(conn, entry_id).await? else {
+    if lock(conn, entry_id).await?.is_none() {
         return Ok(None);
-    };
-    if current.is_some() {
-        sqlx::query("UPDATE entries SET published_version_id = NULL WHERE id = $1")
-            .bind(entry_id)
-            .execute(&mut *conn)
-            .await?;
     }
-    Ok(Some(current.is_some()))
+    // 公開の終了の日時を過ぎて、まだ非公開にしていない記事も、公開中だったと数える（Webhook を送るため）
+    let done = sqlx::query(
+        "UPDATE entries SET published_version_id = NULL WHERE id = $1 AND published_version_id IS NOT NULL",
+    )
+    .bind(entry_id)
+    .execute(&mut *conn)
+    .await?;
+    Ok(Some(done.rows_affected() == 1))
 }
 
 /// 記事を削除する（公開も止める）。記事がなければ false。

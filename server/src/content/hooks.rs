@@ -14,6 +14,7 @@ use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use super::unpublish_schedule::not_ended;
 use super::{applied_schema, entries, fields, publishing};
 use crate::egress::Egress;
 use crate::hook_secrets;
@@ -280,11 +281,12 @@ pub async fn run(
 
 /// 公開中の版の記事（`{id, contentType, locale, fields}`）。公開されていなければ None。
 async fn published_entry(conn: &mut sqlx::PgConnection, entry_id: Uuid) -> Result<Option<Value>> {
-    let row: Option<(Uuid, String, String, Option<String>)> = sqlx::query_as(
+    let row: Option<(Uuid, String, String, Option<String>)> = sqlx::query_as(crate::sql!(
         "SELECT e.id, e.content_type, e.locale, v.fields::text
          FROM entries e JOIN versions v ON v.id = e.published_version_id
-         WHERE e.id = $1 AND e.deleted_at IS NULL",
-    )
+         WHERE e.id = $1 AND e.deleted_at IS NULL AND {}",
+        not_ended("e")
+    ))
     .bind(entry_id)
     .fetch_optional(conn)
     .await?;

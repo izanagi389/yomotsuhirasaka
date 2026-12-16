@@ -58,6 +58,14 @@ pub async fn run_once(state: &AppState) -> Result<bool> {
                     Outcome::Retry("internal_error")
                 })
         }
+        (Some(payload), crate::http::admin_unpublish_schedule::JOB_KIND) => {
+            crate::http::admin_unpublish_schedule::run(state, payload)
+                .await
+                .unwrap_or_else(|e| {
+                    tracing::error!(job_id = %job.id, "scheduled end of publication: {e:#}");
+                    Outcome::Retry("internal_error")
+                })
+        }
         (Some(payload), crate::content::rerender::JOB_KIND) => {
             crate::content::rerender::run(&state.pool, &state.scripts, payload)
                 .await

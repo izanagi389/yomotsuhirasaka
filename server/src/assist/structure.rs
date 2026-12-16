@@ -24,6 +24,7 @@ use super::language;
 use crate::answer::format::{self, FORMAT};
 use crate::answer::prompt::one_line;
 use crate::content::sections;
+use crate::content::unpublish_schedule::not_ended;
 use crate::llm::ChatMessage;
 use crate::schema::manifest::Manifest;
 
@@ -374,10 +375,11 @@ pub async fn show(
                 let (Some(entry_id), Some(version_id)) = (f.entry_id, f.version_id) else {
                     continue;
                 };
-                let row: Option<(String, String)> = sqlx::query_as(
+                let row: Option<(String, String)> = sqlx::query_as(crate::sql!(
                     "SELECT e.content_type, v.fields::text FROM entries e JOIN versions v ON v.id = e.published_version_id
-                     WHERE e.id = $1 AND e.deleted_at IS NULL AND e.published_version_id = $2 AND v.erased_at IS NULL",
-                )
+                     WHERE e.id = $1 AND e.deleted_at IS NULL AND e.published_version_id = $2 AND v.erased_at IS NULL AND {}",
+                    not_ended("e")
+                ))
                 .bind(entry_id)
                 .bind(version_id)
                 .fetch_optional(&mut *conn)

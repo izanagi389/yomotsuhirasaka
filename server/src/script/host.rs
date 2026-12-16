@@ -32,6 +32,7 @@ use tokio::runtime::Handle;
 use uuid::Uuid;
 
 use super::Permission;
+use crate::content::unpublish_schedule::not_ended;
 use crate::egress::{Egress, EgressRequest};
 use crate::workspace_db::{self, WorkspaceDb};
 
@@ -242,11 +243,12 @@ pub(super) fn install<'js>(
 /// 公開中の記事を、公開した版のフィールドで返す（下書きの内容は公開URLに使わない）。
 async fn read_entry(host: &Host, id: Uuid) -> anyhow::Result<Option<String>> {
     let mut tx = workspace_db::begin(&host.pool, &host.db).await?;
-    let row: Option<(Uuid, String, String, Option<String>)> = sqlx::query_as(
+    let row: Option<(Uuid, String, String, Option<String>)> = sqlx::query_as(crate::sql!(
         "SELECT e.id, e.content_type, e.locale, v.fields::text
          FROM entries e JOIN versions v ON v.id = e.published_version_id
-         WHERE e.id = $1 AND e.deleted_at IS NULL",
-    )
+         WHERE e.id = $1 AND e.deleted_at IS NULL AND {}",
+        not_ended("e")
+    ))
     .bind(id)
     .fetch_optional(&mut *tx)
     .await?;

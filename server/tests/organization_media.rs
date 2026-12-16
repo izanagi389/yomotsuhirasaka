@@ -186,6 +186,14 @@ async fn media_uploaded_before_the_migration_is_counted() {
             .execute(&server.state.migration)
             .await
             .unwrap();
+        // 控えの移行より後の移行が変えたものも戻す（移行をやり直せるように）
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE ws_{}.entries DROP COLUMN unpublish_at",
+            ws.simple()
+        )))
+        .execute(&server.state.migration)
+        .await
+        .unwrap();
         sqlx::query("UPDATE yomi.workspaces SET base_version = 31")
             .execute(&server.state.migration)
             .await
