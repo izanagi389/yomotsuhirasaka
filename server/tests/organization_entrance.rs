@@ -1,4 +1,4 @@
-//! 組織の入口（その組織のIdP）でのログイン・アカウントの自動作成・招待の承諾の結合テスト
+//! 組織の入口（その組織のIdP）でのログイン・アカウントの自動作成・招待の承諾・ひも付け・再認証の結合テスト
 //! （本物のPostgreSQLとHTTPを使う。IdPはテストの中の擬似IdP。13-security.md「OIDC/SSO」の「組織の入口」）。
 //! セッションの範囲は `organization_sessions.rs` と、約束のテスト `tests/invariants/organizations.test.ts` で確かめる。
 //!
@@ -658,6 +658,293 @@ async fn organization_identity_providers_use_the_workspace_destination_rules() {
             (res.status, res.json_str("error").as_deref()),
             (502, Some("idp_unreachable"))
         );
+    })
+    .await;
+}
+
+/// 本人のセッション `s` で、ひも付けか再認証（`path`）を始める。
+async fn start_as(server: &Server, s: &Login, path: &str, body: Option<&Value>) -> Resp {
+    let body = body.map(Value::to_string);
+    send(server, "POST", path, s, body.as_deref()).await
+}
+
+/// 始めたものを、IdPのクレームを使って、組織の入口の戻り先で終える。
+async fn finish_as(server: &Server, org: Uuid, started: &Resp, idp: &Idp, claims: Value) -> Resp {
+    assert_eq!(started.status, 200, "{}", started.body);
+    let browser = cookie_value(started, "__Host-yomi_oidc").expect("flow cookie");
+    let url = started.json_str("authorizationUrl").unwrap();
+    let (code, state) = idp.authorize(&url, claims);
+    back(server, &org_callback(org), &browser, &state, &code).await
+}
+
+#[track_caller]
+fn assert_code(res: &Resp, expected: (u16, &str)) {
+    assert_eq!(
+        (res.status, res.json_str("error").as_deref()),
+        (expected.0, Some(expected.1)),
+        "{}",
+        res.body
+    );
+}
+
+async fn linked(server: &Server, user: Uuid) -> Vec<(Uuid, Option<Uuid>)> {
+    sqlx::query_as(
+        "SELECT id, entrance_organization_id FROM yomi.external_identities WHERE user_id = $1 ORDER BY linked_at",
+    )
+    .bind(user)
+    .fetch_all(&server.pool)
+    .await
+    .unwrap()
+}
+
+async fn remove_from_org(server: &Server, root: &Login, org: Uuid, user: Uuid) {
+    let path = format!("/api/admin/organizations/{org}/members/{user}");
+    let res = send(server, "DELETE", &path, root, None).await;
+    assert!(res.status < 300, "{} {}", res.status, res.body);
+}
+
+const LINK: &str = "/api/admin/me/identities/oidc/start";
+const REAUTH: &str = "/api/admin/session/reauth/oidc";
+
+#[tokio::test]
+async fn members_link_their_account_at_the_entrance() {
+    with_scratch(|app, migration| async move {
+        let (instance, idp) = (start_idp().await, start_idp().await);
+        let server = start(cfg(&app, &migration, &instance)).await;
+        let (_, root) = user(&server, "root@example.test", true, true).await;
+        let org = connected_org(&server, &root, "xorg", &idp, DOMAIN).await;
+        create_org(&server, &root, "unconnected", "{}").await;
+        // メールアドレスのドメインは、ひも付けには関係しない
+        let email = "member@elsewhere.example.test";
+        let (id, s) = join_org(&server, &root, org, email).await;
+        let (_, outsider) = user(&server, "outsider@example.test", false, true).await;
+        let at = |slug: &str| json!({ "organizationSlug": slug });
+
+        // 所属していない組織、接続先のない組織、存在しない組織は、同じ応答
+        for (who, slug) in [(&outsider, "xorg"), (&s, "unconnected"), (&s, "missing")] {
+            let res = start_as(&server, who, LINK, Some(&at(slug))).await;
+            assert_code(&res, (404, "oidc_not_configured"));
+        }
+
+        // 確認していないメールアドレスではひも付けない。確認済みなら、その入口だけにひも付ける
+        let link = async |claims: Value| {
+            let started = start_as(&server, &s, LINK, Some(&at("xorg"))).await;
+            finish_as(&server, org, &started, &idp, claims).await
+        };
+        let mut unverified = claims("s1", email);
+        unverified["email_verified"] = json!(false);
+        assert_refused(&link(unverified).await, "email_not_verified");
+        let res = link(claims("s1", email)).await;
+        assert!(
+            location(&res).ends_with("?purpose=link"),
+            "{}",
+            location(&res)
+        );
+        assert!(cookie_value(&res, "__Host-yomi_session").is_none());
+        let entrances: Vec<_> = linked(&server, id)
+            .await
+            .into_iter()
+            .map(|(_, e)| e)
+            .collect();
+        assert_eq!(entrances, [Some(org)]);
+        assert_refused(&link(claims("s2", email)).await, "already_linked");
+
+        // 組織の入口でログインでき、そのセッションからは、どの入口のひも付けも始められない
+        let res = sign_in(&server, org, "xorg", &idp, claims("s1", email)).await;
+        let sso = complete(&server, &res).await;
+        for body in [None, Some(at("xorg"))] {
+            let res = start_as(&server, &sso, LINK, body.as_ref()).await;
+            assert_code(&res, (403, "organization_session_restricted"));
+        }
+
+        // 組織の入口で始めたひも付けは、インスタンスの戻り先では終えられない
+        let started = start_as(&server, &s, LINK, Some(&at("xorg"))).await;
+        let browser = cookie_value(&started, "__Host-yomi_oidc").unwrap();
+        let url = started.json_str("authorizationUrl").unwrap();
+        let (code, state) = idp.authorize(&url, claims("s3", email));
+        let res = back(&server, INSTANCE_CALLBACK, &browser, &state, &code).await;
+        assert_refused(&res, "invalid_state");
+
+        // ひも付けには再認証が要る
+        expire_reauth(&server.pool, email).await;
+        let res = start_as(&server, &s, LINK, Some(&at("xorg"))).await;
+        assert_code(&res, (403, "reauth_required"));
+    })
+    .await;
+}
+
+/// IdPとやり取りする間に、組織から外されるか、始めたセッションが失効したら、ひも付けを残さない。
+#[tokio::test]
+async fn links_in_flight_stop_when_the_person_loses_access() {
+    with_scratch(|app, migration| async move {
+        let (instance, idp) = (start_idp().await, start_idp().await);
+        let server = start(cfg(&app, &migration, &instance)).await;
+        let (_, root) = user(&server, "root@example.test", true, true).await;
+        let org = connected_org(&server, &root, "xorg", &idp, DOMAIN).await;
+        let body = json!({"organizationSlug": "xorg"});
+
+        let email = format!("leaver@{DOMAIN}");
+        let (id, s) = join_org(&server, &root, org, &email).await;
+        let started = start_as(&server, &s, LINK, Some(&body)).await;
+        remove_from_org(&server, &root, org, id).await;
+        let res = finish_as(&server, org, &started, &idp, claims("s1", &email)).await;
+        assert_refused(&res, "oidc_not_configured");
+        assert!(linked(&server, id).await.is_empty());
+
+        // 接続先が変わったときも同じ
+        let email = format!("member@{DOMAIN}");
+        let (id, s) = join_org(&server, &root, org, &email).await;
+        let started = start_as(&server, &s, LINK, Some(&body)).await;
+        let hold = idp.hold_tokens.write().await;
+        let finish = finish_as(&server, org, &started, &idp, claims("s3", &email));
+        let change = async {
+            wait_until_flows_are_taken(&server).await;
+            let mut changed = connection(&idp);
+            changed["clientId"] = json!("another-client");
+            connect(&server, &root, org, &changed).await;
+            drop(hold);
+        };
+        let (res, ()) = tokio::join!(finish, change);
+        assert_refused(&res, "oidc_not_configured");
+        assert!(linked(&server, id).await.is_empty());
+        connect(&server, &root, org, &connection(&idp)).await;
+
+        let email = format!("stolen@{DOMAIN}");
+        let (id, s) = join_org(&server, &root, org, &email).await;
+        let started = start_as(&server, &s, LINK, Some(&body)).await;
+        let hold = idp.hold_tokens.write().await;
+        let finish = finish_as(&server, org, &started, &idp, claims("s2", &email));
+        let revoke = async {
+            wait_until_flows_are_taken(&server).await;
+            sqlx::query("UPDATE yomi.sessions SET revoked_at = now() WHERE user_id = $1")
+                .bind(id)
+                .execute(&server.pool)
+                .await
+                .unwrap();
+            drop(hold);
+        };
+        let (res, ()) = tokio::join!(finish, revoke);
+        assert_refused(&res, "session_expired");
+        assert!(linked(&server, id).await.is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn entrance_sessions_reauthenticate_with_the_identity_provider_of_the_organization() {
+    with_scratch(|app, migration| async move {
+        let (instance, idp) = (start_idp().await, start_idp().await);
+        let server = start(cfg(&app, &migration, &instance)).await;
+        let (_, root) = user(&server, "root@example.test", true, true).await;
+        let org = connected_org(&server, &root, "xorg", &idp, DOMAIN).await;
+        let email = format!("a@{DOMAIN}");
+        let res = sign_in(&server, org, "xorg", &idp, claims("s1", &email)).await;
+        let s = complete(&server, &res).await;
+        let other = format!("b@{DOMAIN}");
+        let res = sign_in(&server, org, "xorg", &idp, claims("s2", &other)).await;
+        complete(&server, &res).await;
+        let me = async || parse(&get(&server, "/api/admin/me", &s).await);
+        assert_eq!(me().await["idpReauthAllowed"], json!(true));
+
+        expire_reauth(&server.pool, &email).await;
+        let fresh = async || me().await["reauthSecondsLeft"].as_i64().unwrap() > 0;
+        assert!(!fresh().await);
+        let login_again = |sub: &str, email: &str, auth_time: i64| {
+            let mut c = claims(sub, email);
+            c["auth_time"] = json!(auth_time);
+            c
+        };
+        let now = chrono_now();
+        // ほかの人のアカウントと、前のログインのままの応答では、再認証にならない
+        for (again, reason) in [
+            (login_again("s2", &other, now + 5), "identity_mismatch"),
+            (login_again("s1", &email, now - 3600), "invalid_id_token"),
+        ] {
+            let started = start_as(&server, &s, REAUTH, None).await;
+            let res = finish_as(&server, org, &started, &idp, again).await;
+            assert_refused(&res, reason);
+            assert!(!fresh().await, "{reason}");
+        }
+        // 組織の IdP へ送る。インスタンスの IdP の戻り先では終えられない
+        let started = start_as(&server, &s, REAUTH, None).await;
+        let url = started.json_str("authorizationUrl").unwrap();
+        assert!(url.starts_with(&idp.issuer), "{url}");
+        let browser = cookie_value(&started, "__Host-yomi_oidc").unwrap();
+        let (code, state) = idp.authorize(&url, login_again("s1", &email, now + 5));
+        let res = back(&server, INSTANCE_CALLBACK, &browser, &state, &code).await;
+        assert_refused(&res, "invalid_state");
+        let res = back(&server, &org_callback(org), &browser, &state, &code).await;
+        assert!(
+            location(&res).ends_with("?purpose=reauth"),
+            "{}",
+            location(&res)
+        );
+        assert!(fresh().await);
+
+        // IdPでの再認証だけでは、多要素認証は変えられない（ほかにログインする手段がない人の最初のパスキーを除く）
+        let res = start_as(&server, &s, "/api/admin/me/mfa/totp", None).await;
+        assert_eq!(res.status, 403, "{}", res.body);
+
+        // 組織の管理者は、パスキーだけ
+        sqlx::query(
+            "INSERT INTO yomi.organization_admins (organization_id, user_id)
+             SELECT $1, id FROM yomi.users WHERE email = $2",
+        )
+        .bind(org)
+        .bind(&email)
+        .execute(&server.pool)
+        .await
+        .unwrap();
+        assert_eq!(me().await["idpReauthAllowed"], json!(false));
+        let res = start_as(&server, &s, REAUTH, None).await;
+        assert_code(&res, (422, "reauth_method_not_allowed"));
+    })
+    .await;
+}
+
+/// 組織の入口のひも付けは、その組織にしか届かないので、最後のログイン手段を消せる理由にならない。
+#[tokio::test]
+async fn organization_links_do_not_count_as_a_way_to_sign_in() {
+    with_scratch(|app, migration| async move {
+        let (instance, idp) = (start_idp().await, start_idp().await);
+        let server = start(cfg(&app, &migration, &instance)).await;
+        let (_, root) = user(&server, "root@example.test", true, true).await;
+        let org = connected_org(&server, &root, "xorg", &idp, DOMAIN).await;
+        // パスワードのない人が、インスタンスの入口でログインし、組織の入口にもひも付ける
+        let email = format!("a@{INSTANCE_DOMAIN}");
+        let res = run_flow(&server, &instance, LOGIN, "{}", &[], claims("i1", &email)).await;
+        let s = complete(&server, &res).await;
+        let id: Uuid = sqlx::query_scalar("SELECT id FROM yomi.users WHERE email = $1")
+            .bind(&email)
+            .fetch_one(&server.pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO yomi.organization_members (organization_id, user_id) VALUES ($1, $2)",
+        )
+        .bind(org)
+        .bind(id)
+        .execute(&server.pool)
+        .await
+        .unwrap();
+        let body = json!({"organizationSlug": "xorg"});
+        let started = start_as(&server, &s, LINK, Some(&body)).await;
+        let res = finish_as(&server, org, &started, &idp, claims("o1", &email)).await;
+        assert!(
+            location(&res).ends_with("?purpose=link"),
+            "{}",
+            location(&res)
+        );
+
+        let links = linked(&server, id).await;
+        let of = |entrance| links.iter().find(|(_, e)| *e == entrance).unwrap().0;
+        let unlink = async |identity: Uuid| {
+            let path = format!("/api/admin/me/identities/{identity}");
+            send(&server, "DELETE", &path, &s, None).await
+        };
+        assert_code(&unlink(of(None)).await, (409, "last_sign_in_method"));
+        assert_eq!(unlink(of(Some(org))).await.status, 204);
+        assert_eq!(linked(&server, id).await.len(), 1);
     })
     .await;
 }

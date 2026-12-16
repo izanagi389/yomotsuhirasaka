@@ -1686,8 +1686,8 @@ export function connectAdmin(baseUrl: string, todo: (what: string) => never): Yo
     },
     loginWithOidcRaw,
     async startOidcLinkRaw(auth: Auth, options: { organizationSlug?: string } = {}): Promise<HttpResponse> {
-      if (options.organizationSlug !== undefined) return todo("YomiClient.startOidcLinkRaw（組織の入口）");
-      return request("POST", `${ADMIN}/me/identities/oidc/start`, { auth });
+      const body = options.organizationSlug === undefined ? undefined : { organizationSlug: options.organizationSlug };
+      return request("POST", `${ADMIN}/me/identities/oidc/start`, { auth, body });
     },
     async linkOidcIdentity(s: Session, options: { organizationSlug?: string } = {}): Promise<void> {
       const start = ensure("SSOのひも付けの開始", await implemented.startOidcLinkRaw(session(s), options));

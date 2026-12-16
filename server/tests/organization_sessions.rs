@@ -97,6 +97,30 @@ async fn pretend_passkey(server: &Server, user: Uuid) {
     .unwrap();
 }
 
+/// パスワードのない人にする（IdPでだけログインする人）。
+async fn forget_password(server: &Server, user: Uuid) {
+    sqlx::query("UPDATE yomi.users SET password_hash = NULL WHERE id = $1")
+        .bind(user)
+        .execute(&server.pool)
+        .await
+        .unwrap();
+}
+
+/// 外部のアカウントをひも付ける。`entrance` は組織の入口なら、その組織。
+async fn link(server: &Server, user: Uuid, entrance: Option<Uuid>) {
+    sqlx::query(
+        "INSERT INTO yomi.external_identities (id, user_id, issuer, subject, entrance_organization_id)
+         VALUES ($1, $2, 'https://idp.example.test', $3, $4)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(user)
+    .bind(user.to_string())
+    .bind(entrance)
+    .execute(&server.pool)
+    .await
+    .unwrap();
+}
+
 struct Org {
     id: Uuid,
     slug: &'static str,
@@ -374,19 +398,40 @@ async fn changing_mfa_needs_a_factor_held_by_the_cms() {
         let x = organization(&server, &root, "xorg").await;
         let begin = Some(json!({"name": "laptop"}));
 
-        // 多要素認証をまだ何も設定していない人は、最初のパスキーだけを登録できる
+        // ほかにログインする手段（パスワードか、インスタンスの入口でのひも付け）がある人は、最初のパスキーも登録できない
         let (bare, _) = user(&server, "bare@example.test", false, false).await;
         insert_membership(&server.pool, x.ws, bare, "editor").await;
         let s = entrance_session(&server, bare, x.id, "oidc").await;
-        assert_error(
-            &call(&server, &s, "POST", "/me/mfa/totp", None).await,
-            RESTRICTED,
-            "TOTP first",
-        );
-        assert_ok(
-            &call(&server, &s, "POST", "/me/mfa/passkeys", begin.clone()).await,
-            "the first passkey",
-        );
+        let passkeys = "/me/mfa/passkeys";
+        let res = call(&server, &s, "POST", passkeys, begin.clone()).await;
+        assert_error(&res, RESTRICTED, "the first passkey with a password");
+        let (linked, _) = user(&server, "linked@example.test", false, false).await;
+        insert_membership(&server.pool, x.ws, linked, "editor").await;
+        forget_password(&server, linked).await;
+        link(&server, linked, None).await;
+        let linked = entrance_session(&server, linked, x.id, "oidc").await;
+        let res = call(&server, &linked, "POST", passkeys, begin.clone()).await;
+        assert_error(&res, RESTRICTED, "the first passkey with an instance link");
+
+        // 組織の入口でしかログインできない人は、最初のパスキーだけを登録できる
+        let (only, _) = user(&server, "only@example.test", false, false).await;
+        insert_membership(&server.pool, x.ws, only, "editor").await;
+        forget_password(&server, only).await;
+        link(&server, only, Some(x.id)).await;
+        let only_session = entrance_session(&server, only, x.id, "oidc").await;
+        let res = call(&server, &only_session, "POST", "/me/mfa/totp", None).await;
+        assert_error(&res, RESTRICTED, "TOTP first");
+        let res = call(&server, &only_session, "POST", passkeys, begin.clone()).await;
+        assert_ok(&res, "the first passkey");
+        // 始めた後にほかの手段ができたら、確定も断る
+        link(&server, only, None).await;
+        let confirm = Some(json!({"credential": {
+            "id": "AA", "rawId": "AA", "type": "public-key",
+            "response": {"attestationObject": "AA", "clientDataJSON": "AA"},
+        }}));
+        let path = "/me/mfa/passkeys/confirm";
+        let res = call(&server, &only_session, "POST", path, confirm).await;
+        assert_error(&res, RESTRICTED, "confirm after another way appeared");
 
         // 今のパスワードを知っていても、パスワードは変えられない
         let change =

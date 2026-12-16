@@ -4,8 +4,8 @@
 //! |---|---|---|
 //! | GET | /api/admin/session/oidc | SSOが使えるか、ボタンに出す名前（`?org=<短い名前>` なら、組織の入口が使えるか） |
 //! | POST | /api/admin/session/oidc/start | ログイン（`invitationToken` があれば招待の承諾）を始める。`organizationSlug` があれば組織の入口 |
-//! | POST | /api/admin/me/identities/oidc/start | ログイン中の本人が、IdPのアカウントをひも付ける（再認証が必要） |
-//! | POST | /api/admin/session/reauth/oidc | IdPでの再ログインによる再認証を始める（SSOのセッションで、管理者でない人だけ） |
+//! | POST | /api/admin/me/identities/oidc/start | ログイン中の本人が、IdPのアカウントをひも付ける（再認証が必要）。`organizationSlug` があれば組織の入口 |
+//! | POST | /api/admin/session/reauth/oidc | IdPでの再ログインによる再認証を始める（SSOのセッションで、管理者でない人だけ）。ログインした入口の IdP を使う |
 //! | GET | /api/admin/session/oidc/callback | インスタンスの IdP からの戻り先 |
 //! | GET | /api/admin/session/oidc/organizations/{org}/callback | 組織の IdP からの戻り先 |
 //! | POST | /api/admin/session/oidc/complete | SSOでログインした画面が、CSRFトークンを一度だけ受け取る |
@@ -15,7 +15,7 @@
 //! - メールアドレスが同じというだけで、既存のアカウントにひも付けない。ひも付けは、招待の承諾か、ログイン中の本人の操作だけ。
 //! - アカウントの作成（JIT・招待）とひも付けは、`email_verified` が真のときだけ（INV-AUTH-19）。
 //! - 組織の入口（その組織のIdP。2026-12-15）では、その組織の招待だけを承諾でき、アカウントを作るのは、サーバー管理者が
-//!   その組織に割り当てたドメインのときだけ（INV-ORG-08・13）。ログインできるのは、今その組織に所属する人だけ。
+//!   その組織に割り当てたドメインのときだけ（INV-ORG-08・13）。ログインとひも付けができるのは、今その組織に所属する人だけ。
 //!   セッションはその組織だけに届く（INV-ORG-12）。ひも付けは入口ごとに別のもの。戻り先も入口ごとに分け、始めた入口と
 //!   違う戻り先に来たものは受け付けない（`auth::oidc::organization_redirect_uri`）。
 //! - 戻り先では、結果を管理画面の `/admin/sso/complete` へのリダイレクトで伝える（失敗は `error` に種類だけ）。
@@ -336,14 +336,34 @@ pub async fn start_login(
     begin(&state, &entrance, purpose, None, invitation_id).await
 }
 
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StartLink {
+    /// 組織の短い名前。あれば、その組織の入口（組織の IdP）のアカウントをひも付ける。
+    #[serde(default)]
+    organization_slug: Option<String>,
+}
+
 /// ログイン中の本人が、IdPのアカウントをひも付ける操作を始める。再認証が必要。
+/// 組織の入口では、今その組織に所属する人だけ。所属していない組織は、組織がないときと同じ応答にする。
 pub async fn start_link(
     State(state): State<AppState>,
     AuthSession(current): AuthSession,
+    body: Option<JsonBody<StartLink>>,
 ) -> Result<Response, ApiError> {
     require_cookie_session(&current)?;
     refuse_organization_session(&current)?;
-    let entrance = instance_entrance(&state).ok_or_else(oidc_not_configured)?;
+    let req = body.map(|JsonBody(req)| req).unwrap_or_default();
+    let entrance = match &req.organization_slug {
+        None => instance_entrance(&state),
+        Some(slug) => match organization_oidc::connected_organization(&state.pool, slug).await? {
+            Some(org) if organizations::is_member(&state.pool, org, current.user_id).await? => {
+                organization_entrance(&state, org).await?
+            }
+            _ => None,
+        },
+    }
+    .ok_or_else(oidc_not_configured)?;
     if !current.reauth_fresh {
         return Err(ApiError::reauth_required());
     }
@@ -379,6 +399,7 @@ async fn notify_identity(
 }
 
 /// 外部のアカウントのひも付けを解除する。再認証が必要。ログインの手段がなくなる場合は断る。
+/// 組織の入口のひも付けは、手段に数えない（その組織にしか届かず、組織の管理者が接続先を消すことも、本人を外すこともできる）。
 pub async fn unlink(
     State(state): State<AppState>,
     AuthSession(current): AuthSession,
@@ -393,7 +414,8 @@ pub async fn unlink(
     let mut tx = state.pool.begin().await.map_err(anyhow::Error::from)?;
     let (has_password, others): (bool, i64) = sqlx::query_as(
         "SELECT u.password_hash IS NOT NULL,
-                (SELECT count(*) FROM yomi.external_identities x WHERE x.user_id = u.id AND x.id <> $2)
+                (SELECT count(*) FROM yomi.external_identities x
+                 WHERE x.user_id = u.id AND x.id <> $2 AND x.entrance_organization_id IS NULL)
          FROM yomi.users u WHERE u.id = $1",
     )
     .bind(current.user_id)
@@ -437,12 +459,17 @@ pub async fn unlink(
 }
 
 /// IdPでの再ログインによる再認証を始める。SSOでログインした、管理者でない人だけ（管理者はパスキー。Q131）。
+/// ログインした入口の IdP を使う（組織の入口のセッションなら、その組織の IdP）。
 pub async fn start_reauth(
     State(state): State<AppState>,
     AuthSessionForMfaSetup(current): AuthSessionForMfaSetup,
 ) -> Result<Response, ApiError> {
     require_cookie_session(&current)?;
-    let entrance = instance_entrance(&state).ok_or_else(oidc_not_configured)?;
+    let entrance = match current.entrance_organization_id {
+        None => instance_entrance(&state),
+        Some(org) => organization_entrance(&state, org).await?,
+    }
+    .ok_or_else(oidc_not_configured)?;
     if !current.idp_reauth_allowed() {
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -687,12 +714,12 @@ async fn handle_callback(
             accept_invitation(state, &entrance, ip, headers, &verified, invitation_id).await?
         }
         Purpose::Link => {
-            let (user_id, _) = owner(state, &flow).await?;
-            link(state, &verified, user_id).await?
+            let (user_id, session_id) = owner(state, &flow).await?;
+            link(state, &entrance, &verified, user_id, session_id).await?
         }
         Purpose::Reauth => {
             let (user_id, session_id) = owner(state, &flow).await?;
-            reauthenticate(state, &verified, user_id, session_id).await?
+            reauthenticate(state, &entrance, &verified, user_id, session_id).await?
         }
     };
     // パスワードのログインと同じく、ログインの前に持っていたセッションは失効させる（Q107）。
@@ -970,15 +997,33 @@ async fn accept_invitation(
 }
 
 /// ログイン中の本人の操作によるひも付け。`email_verified` が真で、そのIdPのアカウントが誰にもひも付いていないこと。
-/// 1人の利用者は、同じ発行者のアカウントを1つだけひも付ける。
-async fn link(state: &AppState, v: &Verified, user_id: Uuid) -> Result<Done, Fail> {
+/// 1人の利用者は、入口ごとに、同じ発行者のアカウントを1つだけひも付ける。
+/// 組織の入口では、今その組織に所属する人だけ（IdP とやり取りする間に外されていれば断る）。
+async fn link(
+    state: &AppState,
+    entrance: &Entrance,
+    v: &Verified,
+    user_id: Uuid,
+    session_id: Uuid,
+) -> Result<Done, Fail> {
     if verified_email(v).is_none() {
         return Err(Fail::Code("email_not_verified"));
     }
+    let organization = entrance.organization_id();
     let mut tx = state.pool.begin().await?;
-    let Some(identity_id) = insert_identity(&mut *tx, user_id, None, v).await? else {
+    ensure_still_connected(&mut tx, entrance).await?;
+    if let Some(org) = organization
+        && !organizations::is_member(&mut *tx, org, user_id).await?
+    {
+        return Err(Fail::Code("oidc_not_configured"));
+    }
+    let Some(identity_id) = insert_identity(&mut *tx, user_id, organization, v).await? else {
         return Err(Fail::Code("already_linked"));
     };
+    // ひも付けはセッションの失効の後も残るので、失効したセッションからは作らせない
+    if !session::lock_active(&mut *tx, session_id).await? {
+        return Err(Fail::Code("session_expired"));
+    }
     audit::record(
         &mut *tx,
         None,
@@ -998,18 +1043,22 @@ async fn link(state: &AppState, v: &Verified, user_id: Uuid) -> Result<Done, Fai
     Ok(Done::Linked)
 }
 
-/// IdPでの再ログインによる再認証。ひも付いた本人であること。
+/// IdPでの再ログインによる再認証。ログインした入口で、ひも付いた本人であること。
 async fn reauthenticate(
     state: &AppState,
+    entrance: &Entrance,
     v: &Verified,
     user_id: Uuid,
     session_id: Uuid,
 ) -> Result<Done, Fail> {
-    match find_identity(state, None, v).await? {
+    let organization = entrance.organization_id();
+    match find_identity(state, organization, v).await? {
         Some((id, false)) if id == user_id => {}
         _ => return Err(Fail::Code("identity_mismatch")),
     }
-    touch_identity(state, None, v, v.name.as_deref()).await?;
+    // 組織の IdP には、表示名の候補を決めさせない（[`login`] と同じ）
+    let name = v.name.as_deref().filter(|_| organization.is_none());
+    touch_identity(state, organization, v, name).await?;
     session::mark_reauthenticated(&state.pool, session_id, session::Method::Oidc).await?;
     Ok(Done::Reauthenticated)
 }

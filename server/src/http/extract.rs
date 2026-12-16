@@ -3,7 +3,8 @@
 use std::net::{IpAddr, SocketAddr};
 
 use axum::Json;
-use axum::extract::{ConnectInfo, FromRequest, FromRequestParts, Request};
+use axum::body::HttpBody as _;
+use axum::extract::{ConnectInfo, FromRequest, FromRequestParts, OptionalFromRequest, Request};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, Method, header};
 use serde::de::DeserializeOwned;
@@ -225,12 +226,30 @@ where
     type Rejection = ApiError;
 
     async fn from_request(req: Request, state: &S) -> Result<Self, ApiError> {
-        match Json::<T>::from_request(req, state).await {
+        match <Json<T> as FromRequest<S>>::from_request(req, state).await {
             Ok(Json(v)) => Ok(Self(v)),
             Err(_) => Err(ApiError::bad_request(
                 "The request body must be JSON in the expected format (Content-Type: application/json).",
             )),
         }
+    }
+}
+
+/// 本文がなくてもよい操作では `Option<JsonBody<T>>` で受け取る。本文があるのに `Content-Type` がなければ、黙って捨てずに断る。
+impl<T, S> OptionalFromRequest<S> for JsonBody<T>
+where
+    T: DeserializeOwned,
+    S: Send + Sync,
+{
+    type Rejection = ApiError;
+
+    async fn from_request(req: Request, state: &S) -> Result<Option<Self>, ApiError> {
+        if !req.headers().contains_key(header::CONTENT_TYPE) && req.body().is_end_stream() {
+            return Ok(None);
+        }
+        <Self as FromRequest<S>>::from_request(req, state)
+            .await
+            .map(Some)
     }
 }
 
@@ -344,6 +363,33 @@ mod tests {
         assert!(check_origin(&headers(&[("origin", o)]), o).is_ok());
         assert!(check_origin(&headers(&[("origin", "https://evil.example")]), o).is_err());
         assert!(check_origin(&headers(&[("origin", "null")]), o).is_err());
+    }
+
+    /// 本文は、ないときだけ省略したものとして扱う。あるのに形式が違えば、黙って捨てずに断る。
+    #[tokio::test]
+    async fn optional_bodies_are_never_dropped_silently() {
+        type Body = serde_json::Value;
+        let parse = async |content_type: Option<&str>, body: &'static str| {
+            let mut req = axum::http::Request::builder();
+            if let Some(t) = content_type {
+                req = req.header(header::CONTENT_TYPE, t);
+            }
+            let req = req.body(axum::body::Body::from(body)).unwrap();
+            <JsonBody<Body> as OptionalFromRequest<()>>::from_request(req, &())
+                .await
+                .map(|b| b.map(|JsonBody(v)| v))
+                .map_err(|e| e.status.as_u16())
+        };
+        assert_eq!(parse(None, "").await, Ok(None));
+        let json = Some("application/json");
+        assert_eq!(parse(json, "{}").await, Ok(Some(serde_json::json!({}))));
+        for (content_type, body) in [(None, "{}"), (Some("text/plain"), "{}"), (json, "")] {
+            assert_eq!(
+                parse(content_type, body).await,
+                Err(400),
+                "{content_type:?} {body:?}"
+            );
+        }
     }
 }
 

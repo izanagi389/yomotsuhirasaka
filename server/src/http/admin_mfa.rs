@@ -66,7 +66,7 @@ fn not_enabled() -> ApiError {
 }
 
 /// 多要素認証を変える前の確認。組織の入口のセッションでは、CMS側のパスキー・TOTP・復旧コードでの再認証を求める。
-/// 多要素認証をまだ何も設定していない人は確かめる要素がないので、最初のパスキーの登録（`begin_passkey`）のほかは断る
+/// 多要素認証をまだ何も設定していない人は確かめる要素がないので断る（最初のパスキーは [`require_passkey_enrollment`]）
 /// （13-security.md「組織のセッション」、INV-ORG-12）。
 fn require_mfa_change(current: &session::Current) -> Result<(), ApiError> {
     if !current.mfa_enabled {
@@ -76,6 +76,42 @@ fn require_mfa_change(current: &session::Current) -> Result<(), ApiError> {
         return Err(ApiError::reauth_required());
     }
     Ok(())
+}
+
+/// パスキーを登録する前の確認。
+/// 組織の入口のセッションで最初のパスキーを登録できるのは、ほかにログインする手段がない人だけ。
+/// ほかの手段がある人にも許すと、組織の管理者がIdPで本人のログインを偽って自分のパスキーを登録し、
+/// 本人をほかの手段のログインからも締め出せる（13-security.md「組織のセッション」、INV-ORG-12）。
+async fn require_passkey_enrollment(
+    state: &AppState,
+    current: &session::Current,
+) -> Result<(), ApiError> {
+    if current.entrance_organization_id.is_some()
+        && !current.mfa_enabled
+        && signs_in_outside_organizations(&state.pool, current.user_id).await?
+    {
+        refuse_organization_session(current)?;
+    }
+    if !current.may_enroll_passkey() {
+        return Err(ApiError::reauth_required());
+    }
+    Ok(())
+}
+
+/// 組織の入口のほかに、ログインする手段（パスワードか、インスタンスの入口でのひも付け）があるか。
+async fn signs_in_outside_organizations(
+    pool: &sqlx::PgPool,
+    user_id: uuid::Uuid,
+) -> anyhow::Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT u.password_hash IS NOT NULL
+                OR EXISTS (SELECT 1 FROM yomi.external_identities x
+                           WHERE x.user_id = u.id AND x.entrance_organization_id IS NULL)
+         FROM yomi.users u WHERE u.id = $1",
+    )
+    .bind(user_id)
+    .fetch_one(pool)
+    .await?)
 }
 
 pub async fn begin_totp(
@@ -236,9 +272,7 @@ pub async fn begin_passkey(
     JsonBody(req): JsonBody<BeginPasskey>,
 ) -> Result<Json<webauthn_rs::prelude::CreationChallengeResponse>, ApiError> {
     require_cookie_session(&current)?;
-    if !current.may_enroll_passkey() {
-        return Err(ApiError::reauth_required());
-    }
+    require_passkey_enrollment(&state, &current).await?;
     let name = req.name.trim();
     if name.is_empty()
         || name.chars().count() > MAX_PASSKEY_NAME_CHARS
@@ -290,9 +324,7 @@ pub async fn confirm_passkey(
     JsonBody(req): JsonBody<ConfirmPasskey>,
 ) -> Result<(StatusCode, Json<PasskeyAdded>), ApiError> {
     require_cookie_session(&current)?;
-    if !current.may_enroll_passkey() {
-        return Err(ApiError::reauth_required());
-    }
+    require_passkey_enrollment(&state, &current).await?;
     let rp = state.passkeys.as_ref().ok_or_else(passkeys_unavailable)?;
     let mut tx = state.pool.begin().await.map_err(anyhow::Error::from)?;
     let registered = match passkeys::finish_registration(
