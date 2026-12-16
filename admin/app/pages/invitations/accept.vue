@@ -18,9 +18,10 @@ onMounted(() => sso.load());
 
 // SSOで、新しい利用者として承諾する（IdPのメールアドレスが、招待の宛先と同じであること）
 async function acceptWithSso() {
+  if (!token.value) return;
   error.value = null;
   try {
-    await sso.start("/session/oidc/start", { invitationToken: token.value }, "/");
+    await sso.startLogin({ invitationToken: token.value }, "/");
   } catch (e) {
     error.value = e;
   }

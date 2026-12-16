@@ -53,7 +53,7 @@ export function useAuth() {
       await useApi().del("/session", { noReauth: true });
     } finally {
       forget();
-      await navigateTo("/login");
+      await navigateTo(loginLocation());
     }
   }
 
