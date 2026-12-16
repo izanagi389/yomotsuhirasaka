@@ -417,7 +417,7 @@ async fn invitations_need_the_same_organization_and_an_assigned_domain() {
             let res = send(&server, "POST", &path, &root, Some(&body)).await;
             assert_eq!(res.status, 201, "{}", res.body);
             let url = res.json_str("inviteUrl").unwrap();
-            let token = url.split("token=").nth(1).unwrap().to_owned();
+            let token = invitation_token(&url);
             json!({"organizationSlug": "xorg", "invitationToken": token})
         };
         let accept = async |body: &Value, email: &str| {
@@ -543,7 +543,7 @@ async fn logins_in_flight_stop_when_the_connection_changes() {
         let body = json!({ "email": invited }).to_string();
         let res = send(&server, "POST", &path, &root, Some(&body)).await;
         let url = res.json_str("inviteUrl").unwrap();
-        let token = url.split("token=").nth(1).unwrap().to_owned();
+        let token = invitation_token(&url);
 
         for (email, body, reason) in [
             (
@@ -945,6 +945,91 @@ async fn organization_links_do_not_count_as_a_way_to_sign_in() {
         assert_code(&unlink(of(None)).await, (409, "last_sign_in_method"));
         assert_eq!(unlink(of(Some(org))).await.status, 204);
         assert_eq!(linked(&server, id).await.len(), 1);
+    })
+    .await;
+}
+
+/// 本人に見えるのは、所属している組織だけ。招待のリンクは、接続先のある組織のものだけに短い名前を入れる。
+#[tokio::test]
+async fn people_see_their_own_organizations_and_where_to_accept_invitations() {
+    with_scratch(|app, migration| async move {
+        let (instance, idp) = (start_idp().await, start_idp().await);
+        let server = start(cfg(&app, &migration, &instance)).await;
+        let (_, root) = user(&server, "root@example.test", true, true).await;
+        let x = connected_org(&server, &root, "xorg", &idp, DOMAIN).await;
+        let y = create_org(&server, &root, "yorg", "{}").await;
+        create_org(&server, &root, "hidden", "{}").await;
+        let (id, member) = user(&server, "member@example.test", false, false).await;
+        for org in [x, y] {
+            sqlx::query(
+                "INSERT INTO yomi.organization_members (organization_id, user_id) VALUES ($1, $2)",
+            )
+            .bind(org)
+            .bind(id)
+            .execute(&server.pool)
+            .await
+            .unwrap();
+        }
+        sqlx::query(
+            "INSERT INTO yomi.organization_admins (organization_id, user_id) VALUES ($1, $2)",
+        )
+        .bind(y)
+        .bind(id)
+        .execute(&server.pool)
+        .await
+        .unwrap();
+        let path = "/api/admin/me/organizations";
+        let res = get(&server, path, &member).await;
+        assert_eq!(res.status, 200, "{}", res.body);
+        assert_eq!(
+            parse(&res),
+            json!([
+                {"id": x, "slug": "xorg", "name": "Org xorg", "isAdmin": false, "ssoEnabled": true},
+                {"id": y, "slug": "yorg", "name": "Org yorg", "isAdmin": true, "ssoEnabled": false},
+            ])
+        );
+        // サーバー管理者でも、所属していない組織は出ない
+        let res = get(&server, path, &root).await;
+        assert_eq!((res.status, res.body.as_str()), (200, "[]"));
+        let res = request(&server, "GET", path, &[], None).await;
+        assert_eq!(res.status, 401, "{}", res.body);
+
+        // ワークスペースへの招待も、その組織のものとして扱う
+        let ws = create_ws_in(&server, &root, x, "ws").await;
+        assert_eq!(ws.status, 201, "{}", ws.body);
+        let ws = ws.json_str("id").unwrap();
+        let email = "invited@example.test";
+        for (path, body, slug) in [
+            (
+                format!("organizations/{x}"),
+                json!({"email": email}),
+                Some("xorg"),
+            ),
+            (format!("organizations/{y}"), json!({"email": email}), None),
+            (
+                format!("workspaces/{ws}"),
+                json!({"email": email, "role": "editor"}),
+                Some("xorg"),
+            ),
+        ] {
+            let path = format!("/api/admin/{path}/invitations");
+            let res = send(&server, "POST", &path, &root, Some(&body.to_string())).await;
+            assert_eq!(res.status, 201, "{}", res.body);
+            let url = res.json_str("inviteUrl").unwrap();
+            let suffix = slug.map(|s| format!("&org={s}")).unwrap_or_default();
+            let expected = format!("#token={}{suffix}", invitation_token(&url));
+            assert!(url.ends_with(&expected), "{url}");
+        }
+
+        // 削除を始めた組織は出さない
+        sqlx::query("UPDATE yomi.organizations SET deleting_at = now() WHERE id = $1")
+            .bind(y)
+            .execute(&server.state.migration)
+            .await
+            .unwrap();
+        let own = parse(&get(&server, "/api/admin/me/organizations", &member).await);
+        assert_eq!(own.as_array().map(Vec::len), Some(1), "{own}");
+        assert_eq!(own[0]["id"], json!(x));
     })
     .await;
 }

@@ -12,6 +12,7 @@
 //! | GET, POST | /api/admin/organizations/{org}/invitations | 組織への招待の一覧・招待 | 同上（招待は再認証。SMTPがなければサーバー管理者だけ） |
 //! | DELETE | /api/admin/organizations/{org}/invitations/{id} | 組織への招待の取り消し | 同上 |
 //! | PUT, DELETE | /api/admin/organizations/{org}/admins/{user} | 組織の管理者の付与・取り上げ | 同上（再認証） |
+//! | GET | /api/admin/me/organizations | 自分が所属する組織（管理者かどうかと、組織のIdPが使えるかを含む） | ログイン中の人 |
 //! | GET | /api/admin/users/{user}/organizations | 利用者が所属している組織のID | サーバー管理者（多要素認証） |
 //!
 //! - その組織の管理者でなければ、存在しない組織と同じ404にする（ほかの組織の存在を知らせない。INV-ORG-01、Q2）。
@@ -662,6 +663,19 @@ pub async fn revoke_admin(
     .await?;
     tx.commit().await.map_err(anyhow::Error::from)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// 本人が所属する組織。サーバー管理者でも、所属していない組織は返さない（すべての一覧は [`list_organizations`]）。
+/// 組織の入口のセッションでは、その組織だけ（INV-ORG-12）。
+pub async fn my_organizations(
+    State(state): State<AppState>,
+    AuthSession(current): AuthSession,
+) -> Result<Json<Vec<organizations::Own>>, ApiError> {
+    require_cookie_session(&current)?;
+    let within = current.entrance_organization_id;
+    Ok(Json(
+        organizations::own(&state.pool, current.user_id, within).await?,
+    ))
 }
 
 /// 利用者が所属している組織のID（サーバー管理者だけ）。

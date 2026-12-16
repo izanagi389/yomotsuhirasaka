@@ -35,6 +35,12 @@ pub async fn create_org(server: &Server, root: &Login, slug: &str, caps: &str) -
     id
 }
 
+/// 招待のリンクのトークン。組織の接続先があれば、後ろに `&org=<短い名前>` が付く。
+pub fn invitation_token(url: &str) -> String {
+    let (_, fragment) = url.split_once("#token=").unwrap();
+    fragment.split('&').next().unwrap().to_owned()
+}
+
 /// 組織に招待し、新しい利用者として承諾させ、TOTPを設定してログインした状態にする。
 pub async fn join_org(server: &Server, root: &Login, org: Uuid, email: &str) -> (Uuid, Login) {
     let res = send(
@@ -47,7 +53,7 @@ pub async fn join_org(server: &Server, root: &Login, org: Uuid, email: &str) -> 
     .await;
     assert_eq!(res.status, 201, "{}", res.body);
     let url = res.json_str("inviteUrl").unwrap();
-    let token = url.split("token=").nth(1).unwrap().to_owned();
+    let token = invitation_token(&url);
     let res = request(
         server,
         "POST",

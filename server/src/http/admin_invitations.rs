@@ -25,7 +25,7 @@ use super::extract::{AuthSession, ClientIp, JsonBody, check_origin, require_cook
 use crate::access::{self, Role};
 use crate::audit::{self, action};
 use crate::auth::{password, users};
-use crate::{invitations, mail};
+use crate::{invitations, mail, organization_oidc};
 
 fn parse_id(raw: &str) -> Result<Uuid, ApiError> {
     Uuid::parse_str(raw).map_err(|_| ApiError::not_found())
@@ -187,7 +187,12 @@ pub async fn send_invitation(
             .await?;
         }
     }
-    let link = invitations::link(&state.config.public_url, &created.token);
+    let entrance = organization_oidc::connected_slug(&mut *tx, target.organization_id).await?;
+    let link = invitations::link(
+        &state.config.public_url,
+        &created.token,
+        entrance.as_deref(),
+    );
     // 宛先が既存の利用者で言語を設定していればその言語、なければインスタンスの既定の言語（Q198）。
     // メールの言語は招待した人には見えないので、相手が既存の利用者かどうかは漏れない
     let recipient_locale: Option<String> =

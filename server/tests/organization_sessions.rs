@@ -205,7 +205,7 @@ async fn the_session_reaches_only_its_organization() {
             assert_error(&res, NOT_FOUND, who);
 
             // 一覧にも Y は出ない
-            for path in ["/workspaces", "/organizations", "/me"] {
+            for path in ["/workspaces", "/organizations", "/me/organizations", "/me"] {
                 let res = call(&server, &s, "GET", path, None).await;
                 assert_ok(&res, path);
                 for hidden in [y.id.to_string(), y.ws.to_string(), y.slug.to_owned()] {
@@ -214,6 +214,9 @@ async fn the_session_reaches_only_its_organization() {
             }
             let organizations = call(&server, &s, "GET", "/organizations", None).await;
             assert!(organizations.body.contains(&x.id.to_string()));
+            let own = parse(&call(&server, &s, "GET", "/me/organizations", None).await);
+            assert_eq!(own.as_array().map(Vec::len), Some(1), "{who}: {own}");
+            assert_eq!(own[0]["id"], json!(x.id), "{who}");
 
             // サーバー管理者の操作は、サーバー管理者かどうかによらず同じに断る
             let me = parse(&call(&server, &s, "GET", "/me", None).await);
@@ -292,6 +295,13 @@ async fn personal_lists_show_only_what_the_entrance_made() {
             .execute(&server.pool)
             .await
             .unwrap();
+        }
+        // ひも付けには、どの入口のものかが付く（インスタンスの入口なら null）
+        let seen = parse(&call(&server, &password, "GET", "/me/identities", None).await);
+        let owners: Vec<_> = seen.as_array().unwrap().iter().map(|i| i["organizationId"].clone()).collect();
+        assert_eq!(owners.len(), 3, "{seen}");
+        for expected in [Value::Null, json!(x.id), json!(y.id)] {
+            assert!(owners.contains(&expected), "{seen}");
         }
         for path in ["/me/login-history", "/me/identities"] {
             let seen = call(&server, &in_x, "GET", path, None).await;
@@ -503,7 +513,7 @@ async fn invitations_of_other_organizations_are_refused() {
             let res = call(&server, &root, "POST", &path, Some(body)).await;
             assert_ok(&res, "invite");
             let url = res.json_str("inviteUrl").unwrap();
-            json!({"token": url.split("token=").nth(1).unwrap()})
+            json!({"token": invitation_token(&url)})
         };
         let to_y = invite(
             format!("/organizations/{}/invitations", y.id),

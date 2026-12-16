@@ -4,6 +4,7 @@
 //! DBの外部キーで守る（移行 0045）。そのため、ワークスペースに所属させる前に [`add_member`] を呼ぶ。
 
 use anyhow::{Context, Result};
+use serde::Serialize;
 use sqlx::PgExecutor;
 use uuid::Uuid;
 
@@ -291,6 +292,50 @@ pub async fn begin_deletion(
     .execute(&mut **tx)
     .await?;
     Ok(done.rows_affected() == 1)
+}
+
+/// 本人が所属している組織（管理画面が、組織の名前と、組織の入口を使えるかを出すため）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Own {
+    pub id: Uuid,
+    pub slug: String,
+    pub name: String,
+    /// 本人がこの組織の管理者か。
+    pub is_admin: bool,
+    /// 組織の接続先（IdP）が設定されているか。
+    pub sso_enabled: bool,
+}
+
+/// 本人が所属している組織（既定の組織が先、あとは作った順）。`within` があれば、その組織だけ（組織の入口のセッション。INV-ORG-12）。
+pub async fn own(
+    executor: impl PgExecutor<'_>,
+    user_id: Uuid,
+    within: Option<Uuid>,
+) -> Result<Vec<Own>> {
+    let rows: Vec<(Uuid, String, String, bool, bool)> = sqlx::query_as(
+        "SELECT o.id, o.slug, o.name,
+                EXISTS (SELECT 1 FROM yomi.organization_admins a
+                        WHERE a.organization_id = o.id AND a.user_id = m.user_id) AS is_admin,
+                EXISTS (SELECT 1 FROM yomi.organization_oidc c WHERE c.organization_id = o.id) AS sso_enabled
+         FROM yomi.organization_members m JOIN yomi.organizations o ON o.id = m.organization_id
+         WHERE m.user_id = $1 AND o.deleting_at IS NULL AND ($2::uuid IS NULL OR o.id = $2)
+         ORDER BY o.is_default DESC, o.created_at, o.id",
+    )
+    .bind(user_id)
+    .bind(within)
+    .fetch_all(executor)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, slug, name, is_admin, sso_enabled)| Own {
+            id,
+            slug,
+            name,
+            is_admin,
+            sso_enabled,
+        })
+        .collect())
 }
 
 /// 利用者が所属している組織のID。

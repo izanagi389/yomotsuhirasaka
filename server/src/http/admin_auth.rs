@@ -833,17 +833,23 @@ pub async fn login_history(
 pub struct Identity {
     id: Uuid,
     issuer: String,
+    /// 組織の入口でひも付けたものなら、その組織のID（インスタンスの入口なら null）。
+    /// 名前は `/me/organizations` で引く。組織から外れた後もひも付けは残るので、そこにないこともある。
+    organization_id: Option<Uuid>,
     linked_at: String,
     last_login_at: Option<String>,
 }
+
+/// `(id, issuer, entrance_organization_id, linked_at, last_login_at)`
+type IdentityRow = (Uuid, String, Option<Uuid>, String, Option<String>);
 
 pub async fn list_identities(
     State(state): State<AppState>,
     AuthSession(current): AuthSession,
 ) -> Result<Json<Vec<Identity>>, ApiError> {
     require_cookie_session(&current)?;
-    let rows: Vec<(Uuid, String, String, Option<String>)> = sqlx::query_as(
-        r#"SELECT id, issuer,
+    let rows: Vec<IdentityRow> = sqlx::query_as(
+        r#"SELECT id, issuer, entrance_organization_id,
                   to_char(linked_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
                   to_char(last_login_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
            FROM yomi.external_identities
@@ -858,12 +864,15 @@ pub async fn list_identities(
     .map_err(anyhow::Error::from)?;
     Ok(Json(
         rows.into_iter()
-            .map(|(id, issuer, linked_at, last_login_at)| Identity {
-                id,
-                issuer,
-                linked_at,
-                last_login_at,
-            })
+            .map(
+                |(id, issuer, organization_id, linked_at, last_login_at)| Identity {
+                    id,
+                    issuer,
+                    organization_id,
+                    linked_at,
+                    last_login_at,
+                },
+            )
             .collect(),
     ))
 }

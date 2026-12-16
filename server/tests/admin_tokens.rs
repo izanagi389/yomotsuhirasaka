@@ -430,6 +430,7 @@ async fn tokens_are_limited_by_scope_workspace_and_role() {
             ("DELETE", "/api/admin/session", None),
             ("GET", "/api/admin/me/sessions", None),
             ("GET", "/api/admin/me/tokens", None),
+            ("GET", "/api/admin/me/organizations", None),
             (
                 "POST",
                 "/api/admin/me/tokens",

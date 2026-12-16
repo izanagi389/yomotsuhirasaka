@@ -144,6 +144,20 @@ pub async fn connected_organization(pool: &PgPool, slug: &str) -> Result<Option<
     .await?)
 }
 
+/// 接続先が設定されている組織の、短い名前（設定されていなければ None）。
+pub async fn connected_slug(
+    executor: impl sqlx::PgExecutor<'_>,
+    organization: Uuid,
+) -> Result<Option<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT o.slug FROM yomi.organizations o JOIN yomi.organization_oidc c ON c.organization_id = o.id
+         WHERE o.id = $1 AND o.deleting_at IS NULL",
+    )
+    .bind(organization)
+    .fetch_optional(executor)
+    .await?)
+}
+
 /// ログインに使う接続先を読む。組織がないか、接続先が設定されていなければ None。
 pub async fn entrance(
     pool: &PgPool,
