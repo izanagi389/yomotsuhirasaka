@@ -8,8 +8,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import AuditPanel from "~/components/admin/AuditPanel.vue";
 import BundledTemplatesPanel from "~/components/admin/BundledTemplatesPanel.vue";
 import EmbeddingSwitchPanel from "~/components/admin/EmbeddingSwitchPanel.vue";
+import IssuedReset from "~/components/admin/IssuedReset.vue";
 import ServerNotificationsPanel from "~/components/admin/ServerNotificationsPanel.vue";
-import type { Issued } from "~/utils/admin";
 
 interface UserInfo {
   id: string;
@@ -31,29 +31,7 @@ const { data: users, error } = await useAsyncData("server:users", () =>
 const { data: workspaces, error: workspacesError } = await useWorkspaces();
 const people = computed(() => Object.fromEntries((users.value ?? []).map((u) => [u.id, u.email])));
 
-const actionError = ref<unknown>(null);
-const issued = ref<{ email: string; kind: "password" | "mfa"; result: Issued } | null>(null);
-const { confirm } = useConfirm();
-const issuing = ref(false);
-async function issueReset(u: UserInfo, kind: "password" | "mfa") {
-  const ok = await confirm({
-    title: t(kind === "password" ? "confirmations.passwordReset.title" : "confirmations.mfaReset.title", { email: u.email }),
-    description: t(kind === "password" ? "confirmations.passwordReset.description" : "confirmations.mfaReset.description"),
-    confirmLabel: t(kind === "password" ? "members.issuePasswordReset" : "members.issueMfaReset"),
-  });
-  if (!ok) return;
-  issuing.value = true;
-  actionError.value = null;
-  issued.value = null;
-  try {
-    const result = await api.post<Issued>(`/users/${u.id}/${kind === "password" ? "password-reset" : "mfa-reset"}`);
-    issued.value = { email: u.email, kind, result };
-  } catch (e) {
-    actionError.value = e;
-  } finally {
-    issuing.value = false;
-  }
-}
+const { issued, issueError, issuing, issueReset } = useIssuedReset(() => "/users");
 </script>
 
 <template>
@@ -75,7 +53,7 @@ async function issueReset(u: UserInfo, kind: "password" | "mfa") {
         <EmptyState v-if="workspaces && workspaces.length === 0" :title="t('server.workspacesEmpty')" :description="t('server.workspacesEmptyHelp')">
           <Button as-child variant="outline"><NuxtLink to="/">{{ t("server.openWorkspaces") }}</NuxtLink></Button>
         </EmptyState>
-        <div v-else class="overflow-x-auto rounded-lg border bg-card">
+        <div v-else class="relative overflow-x-auto rounded-lg border bg-card">
           <table class="w-full min-w-[560px] text-sm">
             <thead class="bg-muted/50 text-left text-xs text-muted-foreground">
               <tr>
@@ -101,18 +79,8 @@ async function issueReset(u: UserInfo, kind: "password" | "mfa") {
         </div>
       </TabsContent>
       <TabsContent value="users" class="mt-4 grid gap-4">
-        <FormError :error="error ?? actionError" />
-        <template v-if="issued">
-          <p v-if="issued.result.delivery === 'email'" class="rounded-md border p-3" role="status">
-            {{ t(issued.kind === "password" ? "members.passwordResetSent" : "members.mfaResetSent", { email: issued.email }) }}
-          </p>
-          <SecretOnce
-            v-else-if="issued.result.resetUrl"
-            :value="issued.result.resetUrl"
-            :label="t(issued.kind === 'password' ? 'members.passwordResetLink' : 'members.mfaResetLink', { email: issued.email })"
-            @dismiss="issued = null"
-          />
-        </template>
+        <FormError :error="error ?? issueError" />
+        <IssuedReset v-model="issued" />
         <ul class="grid gap-2">
           <li v-for="u in users ?? []" :key="u.id" class="flex flex-wrap items-center gap-2 rounded-md border p-3">
             <span class="font-medium">{{ u.email }}</span>

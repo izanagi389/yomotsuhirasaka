@@ -10,6 +10,9 @@ const route = useRoute();
 const ws = route.params.ws as string;
 const { t, te, locale } = useI18n();
 const { workspace, manifest, error } = await useWorkspace(ws);
+// ロールのない組織の管理者は、記事を扱えない。管理の画面へ移す（INV-ORG-05）
+const { me } = useAuth();
+if (isOrganizationAdminOnly(workspace.value, me.value)) await navigateTo(`/w/${ws}/admin/settings`, { replace: true });
 const { data: items, error: todoError, refresh } = await useTodo(ws);
 
 // 管理者への通知（計画の15番）: 「確認した」にすると一覧から消える。対象の人は、所属者の一覧から分かる人だけ名前で出す

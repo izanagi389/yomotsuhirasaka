@@ -84,7 +84,11 @@
     "yourRole": "Your role",
     "actionsColumn": "Actions",
     "emptyHelp": "Create your first workspace.",
-    "emptyMember": "Workspaces appear here once a workspace admin invites you."
+    "emptyMember": "Workspaces appear here once a workspace admin invites you.",
+    "newIn": "Organization: {name}",
+    "emptyInOrganization": "There are no workspaces in this organization.",
+    "emptyOrganizationAdmin": "Only workspaces where you have a role are shown here.",
+    "templateHelpOrganization": "Choose a template deployed to this organization. For a template that is not deployed yet, choose Other and enter its name (empty means default; it is applied when deployed)."
   },
   "roles": {
     "admin": "Admin",
@@ -201,7 +205,9 @@
     "restore_period_over": "This entry was deleted too long ago to be restored.",
     "content_type_missing": "This entry cannot be restored because its content type is not in the current schema.",
     "translation_exists": "This translation group already has an entry in that language.",
-    "invalid_restore_settings": "The restore period is not valid."
+    "invalid_restore_settings": "The restore period is not valid.",
+    "last_organization_admin": "An organization must keep at least one administrator.",
+    "workspace_limit_reached": "The organization has reached its limit on the number of workspaces."
   },
   "editor": {
     "toolbar": "Formatting",
@@ -1495,7 +1501,7 @@
   },
   "workspaceDelete": {
     "title": "Delete workspace",
-    "help": "Delete this workspace immediately and completely, with its entries, versions, media, delivery API keys, webhooks, members and settings. This cannot be undone (restore from a backup to get it back). User accounts are kept. Audit log entries are kept until their retention. Only server administrators can do this.",
+    "help": "Delete this workspace immediately and completely, with its entries, versions, media, delivery API keys, webhooks, members and settings. This cannot be undone (restore from a backup to get it back). User accounts are kept. Audit log entries are kept until their retention. Only server administrators and administrators of the organization can do this.",
     "typeName": "To confirm, type the workspace name \"{name}\"",
     "delete": "Delete workspace",
     "confirmTitle": "Delete \"{name}\"?",
@@ -1616,5 +1622,47 @@
     "retentionDays": "Restore period (days, {min}-{max})",
     "daysInvalid": "Enter a whole number from {min} to {max}.",
     "saved": "Saved."
+  },
+  "organization": {
+    "title": "Organization settings",
+    "label": "Organization",
+    "openWorkspaces": "View the organization's workspaces",
+    "invitationsHelp": "Invitations to the organization. Accepting one makes the person a member of the organization. To give access to a workspace, invite them from the \"Invitations\" page of that workspace with a role.",
+    "members": {
+      "help": "People who belong to the organization, including anyone who accepted an invitation to one of its workspaces.",
+      "name": "Display name",
+      "remove": "Remove from organization",
+      "removeTitle": "Remove from the organization",
+      "removeDescription": "{email} will be removed from the organization \"{name}\" and from all of its workspaces. Their account, entries and versions are kept.",
+      "resetHelp": "Reset links issued by an organization administrator only reach people who belong to this organization alone. If a link does not arrive, ask a server administrator."
+    },
+    "admins": {
+      "title": "Administrators",
+      "badge": "Organization admin",
+      "help": "Organization administrators can invite and manage members, create and delete workspaces, and change settings. To read or write entries, they must give themselves a workspace role.",
+      "choose": "Make an administrator",
+      "choosePlaceholder": "Choose a member of the organization",
+      "noCandidates": "Every member is already an administrator",
+      "grant": "Make administrator",
+      "grantTitle": "Make {email} an organization administrator?",
+      "grantDescription": "They will be able to manage the members, invitations and workspaces of \"{name}\". They need multi-factor authentication to do so.",
+      "revoke": "Remove administrator",
+      "revokeTitle": "Remove {email} as an organization administrator?",
+      "revokeDescription": "They will no longer be able to use the organization settings. Their membership and workspace roles are kept.",
+      "revokeSelfDescription": "This is you. You will no longer be able to open this page, and another administrator will have to add you back. Your membership and workspace roles are kept."
+    },
+    "workspaces": {
+      "help": "All workspaces of the organization. You can change settings and delete workspaces without a role. To read or write entries, give yourself a role.",
+      "createdAt": "Created",
+      "noRole": "None",
+      "openSettings": "Open settings",
+      "assignRole": "Give myself a role",
+      "changeRole": "Change my role",
+      "assignTitle": "Give yourself a role in \"{name}\"",
+      "assignDescription": "This is recorded in the audit log of the workspace, and its administrators are notified. The role stays even if you stop being an organization administrator.",
+      "assign": "Assign role",
+      "roleAssigned": "Your role in \"{name}\" is now \"{role}\"",
+      "created": "Created \"{name}\""
+    }
   }
 }

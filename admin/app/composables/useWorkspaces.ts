@@ -2,6 +2,7 @@
 
 export interface WorkspaceSummary {
   id: string;
+  organizationId: string;
   name: string;
   template: string;
   role: string | null;

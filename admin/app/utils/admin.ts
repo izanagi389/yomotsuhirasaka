@@ -126,3 +126,11 @@ export interface AuditPage {
 export function isWorkspaceAdmin(w: { role: string | null } | null | undefined): boolean {
   return !!w && (w.role === null || w.role === "admin");
 }
+
+/**
+ * ロールのないワークスペースを、組織の管理者として開いているか。管理の画面だけを使え、記事は読み書きできない（INV-ORG-05）。
+ * ロールがないのは、サーバー管理者か組織の管理者だけ。
+ */
+export function isOrganizationAdminOnly(w: { role: string | null } | null | undefined, me: { isServerAdmin: boolean } | null): boolean {
+  return !!w && w.role === null && !me?.isServerAdmin;
+}
