@@ -6,7 +6,7 @@ const props = defineProps<{ error: unknown }>();
 const { t, te } = useI18n();
 
 // 入力の問題は、どこが悪いかをサーバーの文（英語）でそのまま添える
-const DETAILED = new Set(["invalid_entry", "destination_not_allowed"]);
+const DETAILED = new Set(["invalid_entry", "destination_not_allowed", "identity_provider_not_allowed"]);
 
 // useAsyncData のエラーは Nuxt のエラーに包まれて届く。元の ApiError は cause にあるので取り出す
 // （取り出さないと、テンプレートが未適用などの理由まで「サーバーにつながりません。」と出てしまう）

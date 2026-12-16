@@ -36,6 +36,7 @@ onMounted(async () => {
     if (purpose.value === "login" || purpose.value === "invite") {
       const res = await api.post<{ csrfToken: string }>("/session/oidc/complete", undefined, { noReauth: true });
       setCsrfToken(res.csrfToken);
+      rememberSessionEntrance();
       const me = await refresh();
       // パスキーのないSSOの管理者は、まずパスキーを登録する（Q131）
       await navigateTo(me?.passkeyRequired ? "/account/security" : (returnTo ?? "/"), { replace: true });

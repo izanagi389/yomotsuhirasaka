@@ -1,11 +1,18 @@
-// リセット・招待のリンクのトークン（URLの # の後ろ。サーバーやログに送られないよう、クエリではなくフラグメントに置かれる）。
+// リセット・招待のリンクの値（URLの # の後ろ。サーバーやログに送られないよう、クエリではなくフラグメントに置かれる）。
 // 読んだら、アドレスバーからは消す。
-export function useLinkToken() {
+
+/** 招待のリンクの値。`organizationSlug` は、組織の IdP が設定されているときだけ付く（どの組織の入口で承諾できるか）。 */
+export function useInvitationLink() {
   const token = ref<string | null>(null);
+  const organizationSlug = ref<string | null>(null);
   onMounted(() => {
-    const m = /(?:^#|&)token=([A-Za-z0-9_-]+)/.exec(window.location.hash);
-    token.value = m?.[1] ?? null;
-    if (window.location.hash) history.replaceState(history.state, "", window.location.pathname + window.location.search);
+    const { hash, pathname, search } = window.location;
+    token.value = /(?:^#|&)token=([A-Za-z0-9_-]+)/.exec(hash)?.[1] ?? null;
+    organizationSlug.value = /(?:^#|&)org=([a-z0-9-]+)/.exec(hash)?.[1] ?? null;
+    if (hash) history.replaceState(history.state, "", pathname + search);
   });
-  return token;
+  return { token, organizationSlug };
 }
+
+/** リセットのリンクのトークン。 */
+export const useLinkToken = () => useInvitationLink().token;
