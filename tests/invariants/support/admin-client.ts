@@ -7,7 +7,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AdminOperation, AnswerError, AnswerSettings, AssistBudget, AssistSettings, ConflictCheck, EntryAssistKind, EntryAssistResult, WorkspaceLlm, QuestionCandidate, QuestionLogSettings, AnswerEvent, AnswerResult, AnswerSource, AnswerStatus, ApiKeyScope, AuditEntry, AuditFilter, Auth, YomiClient, Credentials, Draft, EmbeddingBudget, EmbeddingSwitchStatus, EntryInput, HeavyPermission, ListConditions, QuerySpec, RegisteredQuery, IssuedSecret, SearchHit, SearchMode, SearchResult, RelatedEntry, RelatedSettings, LoginOptions, Member, OperationTarget, Organization, OrganizationCaps, PasskeyHandle, RequestExtras, Session, TokenScope, SourceDiff, TemplateMapping, TodoItem, TranslationInfo, UploadFile, UrlChange, VersionInfo, WorkspaceLimits, WorkspaceRole } from "./driver.js";
+import type { AdminOperation, AnswerError, AnswerSettings, AssistBudget, AssistSettings, ConflictCheck, EntryAssistKind, EntryAssistResult, WorkspaceLlm, QuestionCandidate, QuestionLogSettings, AnswerEvent, AnswerResult, AnswerSource, AnswerStatus, ApiKeyScope, AuditEntry, AuditFilter, Auth, YomiClient, Credentials, Draft, EmbeddingBudget, EmbeddingSwitchStatus, EntryInput, HeavyPermission, ListConditions, QuerySpec, RegisteredQuery, IssuedSecret, SearchHit, SearchMode, SearchResult, RelatedEntry, RelatedSettings, LoginOptions, Member, OperationTarget, Organization, OrganizationCaps, PasskeyHandle, RequestExtras, Session, SitemapEntry, TokenScope, SourceDiff, TemplateMapping, TodoItem, TranslationInfo, UploadFile, UrlChange, VersionInfo, WorkspaceLimits, WorkspaceRole } from "./driver.js";
 import type { TiptapDoc } from "./body.js";
 import { mailCursor, waitForToken } from "./mail.js";
 import { isSuccess, parseSetCookie, toHttpResponse, type HttpResponse } from "./http.js";
@@ -555,6 +555,9 @@ export function connectAdmin(baseUrl: string, todo: (what: string) => never): Yo
         return "query($locale: String!, $limit: Int) { corrections(locale: $locale, limit: $limit) { entryId url correctedAt description sections } }";
       case "redirects":
         return "{ redirects { from to status } }";
+      // サイトマップの一覧（M5）
+      case "sitemap":
+        return "query($limit: Int, $after: ID) { sitemap(limit: $limit, after: $after) { entryId locale url lastModified alternates { locale url } } }";
       case "aiMarkdownByUrl":
         return "query($url: String!) { aiMarkdownByUrl(url: $url) }";
       case "aiCatalog":
@@ -974,6 +977,9 @@ export function connectAdmin(baseUrl: string, todo: (what: string) => never): Yo
     async cancelSchedule(s: Session, workspaceId: string, entryId: string): Promise<void> {
       ensure("予約の取り消し", await request("DELETE", `${entriesPath(workspaceId)}/${entryId}/schedule`, { auth: session(s) }));
     },
+    async scheduleUnpublish(s: Session, workspaceId: string, entryId: string, at: Date): Promise<void> {
+      ensure("公開の終了の予約", await request("PUT", `${entriesPath(workspaceId)}/${entryId}/unpublish-schedule`, { auth: session(s), body: { unpublishAt: at.toISOString() } }));
+    },
     async publishEntry(s: Session, workspaceId: string, entryId: string, options?: { correction?: boolean; note?: string }): Promise<void> {
       ensure(options?.correction ? "訂正としての公開" : "公開", await publishRaw(session(s), workspaceId, entryId, options));
     },
@@ -1231,6 +1237,27 @@ export function connectAdmin(baseUrl: string, todo: (what: string) => never): Yo
       const list = body.data?.[LIST];
       if (body.errors !== undefined || !Array.isArray(list)) return null;
       return list.map((e: { id?: unknown }) => String(e.id));
+    },
+    async sitemap(workspaceId: string, apiKey: string, query: RegisteredQuery, pageSize = 1000): Promise<SitemapEntry[]> {
+      const all: SitemapEntry[] = [];
+      for (;;) {
+        const after = all.at(-1)?.entryId;
+        const res = ensure(
+          "サイトマップの一覧",
+          await request("GET", `/ws/${workspaceId}/graphql`, {
+            auth: deliveryAuth(apiKey),
+            extras: { query: { id: query.ref, variables: JSON.stringify({ limit: pageSize, ...(after === undefined ? {} : { after }) }) } },
+          }),
+        );
+        const body = JSON.parse(res.text) as { data?: { sitemap?: SitemapEntry[] } | null; errors?: unknown };
+        const page = body.data?.sitemap;
+        if (!Array.isArray(page) || body.errors) throw new SetupError("サイトマップの一覧の応答の読み取り", res);
+        if (page.length > pageSize) throw new SetupError("サイトマップの一覧の件数の指定", res);
+        // 続きの指定が効かずに同じ記事が返り続けるときに、終わらなくならないようにする
+        if (page.some((e) => all.some((seen) => seen.entryId === e.entryId))) throw new SetupError("サイトマップの一覧の続きの取得", res);
+        all.push(...page);
+        if (page.length < pageSize) return all;
+      }
     },
     async relatedEntries(workspaceId: string, apiKey: string, query: RegisteredQuery, input: { id: string; first?: number }): Promise<RelatedEntry[]> {
       const res = ensure(

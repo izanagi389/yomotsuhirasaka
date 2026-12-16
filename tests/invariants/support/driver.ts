@@ -399,6 +399,15 @@ export interface RedirectRule {
   status: number;
 }
 
+/** サイトマップの一覧の1件（M5、05-urls-and-redirects.md「サイトマップ」）。alternates は、同じ翻訳グループの他のロケールの記事。 */
+export interface SitemapEntry {
+  entryId: string;
+  locale: string;
+  url: string;
+  lastModified: string;
+  alternates: { locale: string; url: string }[];
+}
+
 export interface UrlChange {
   from: string;
   to: string;
@@ -417,6 +426,7 @@ export interface UrlChange {
  * - deep: 参照フィールド `related` を depth 段たどる（深さの検査用）
  * - wide: 一覧を aliases 個の別名で並べる（複雑さの検査用）
  * - redirects: ワークスペースのリダイレクト一覧（M2。読むのは driver.redirects.parse）
+ * - sitemap: サイトマップを作るための、公開中の記事の一覧（M5。読むのは YomiClient の sitemap）。変数 `limit`、`after`（前の回の最後の記事の id）を取る
  * - correctionFeed: 訂正フィード（M2）。変数 `locale`、`limit` を取る
  * - byId の include の corrections・deletedAnchors・freshness は、記事の訂正履歴・削除済みアンカー・鮮度（M2）
  * - bySlug: スラッグで記事を1件。変数 `slug`、`locale` を取る。fields・include は byId と同じ
@@ -440,6 +450,7 @@ export type QuerySpec =
   | { kind: "deep"; depth: number }
   | { kind: "wide"; aliases: number }
   | { kind: "redirects" }
+  | { kind: "sitemap" }
   | { kind: "correctionFeed" }
   | { kind: "aiCatalog" }
   | { kind: "aiMarkdownByUrl" }
@@ -943,6 +954,8 @@ export interface YomiClient {
   schedulePublish(session: Session, workspaceId: string, entryId: string, at: Date): Promise<void>;
   /** 予約を取り消す。 */
   cancelSchedule(session: Session, workspaceId: string, entryId: string): Promise<void>;
+  /** 公開の終了を、指定した日時に予約する（M5、03-content-and-editing.md「公開の終了の予約」）。予約し直すと前の予約を置き換える。 */
+  scheduleUnpublish(session: Session, workspaceId: string, entryId: string, at: Date): Promise<void>;
   /** 訂正の説明を書き直す（公開した後でも書ける。編集の履歴は管理画面の中だけに残る）。 */
   editCorrectionNote(session: Session, workspaceId: string, entryId: string, versionId: string, note: string): Promise<void>;
   /** 「確認済み」を記録する（最終確認日を進める。版は作らない）。 */
@@ -1011,6 +1024,11 @@ export interface YomiClient {
    * 成功しなければ失敗する。`mode` は `searchWithMode` のクエリにだけ渡す。
    */
   search(workspaceId: string, apiKey: string, query: RegisteredQuery, input: { text: string; locale?: string; first?: number; mode?: SearchMode }): Promise<SearchResult>;
+  /**
+   * 登録済みの `{ kind: "sitemap" }` のクエリで、サイトマップの一覧を最後まで読む。pageSize 件ずつ、続きを取る。
+   * 成功しなければ失敗する。
+   */
+  sitemap(workspaceId: string, apiKey: string, query: RegisteredQuery, pageSize?: number): Promise<SitemapEntry[]>;
   /**
    * 登録済みの関連記事のクエリ（`{ kind: "relatedEntries" }`）で、記事1件の関連記事を読む。成功しなければ失敗する。
    * 記事が配信されない（非公開など）ときも失敗する。

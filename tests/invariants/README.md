@@ -29,6 +29,8 @@
 | `startup.test.ts` | 起動時の検査（KEY-02, CFG-01） |
 | `db-roles.test.ts` | DBの権限（DB-01〜04, CFG-03） |
 | `hooks.test.ts` | 組み込みJSとフック（HOOK-01〜05） |
+| `scheduled-unpublish.test.ts` | 公開の終了の予約（PUB-07） |
+| `sitemap.test.ts` | サイトマップの一覧（PUB-08） |
 | `corrections.test.ts` | 訂正履歴・削除済みアンカー・訂正フィード・鮮度（COR-02〜04, FRS-01） |
 | `redirects.test.ts` | リダイレクト一覧（RED-01, 02） |
 | `converter.test.ts` | 変換器とカスタムノード、配信APIの本文のHTML（NODE-01, CNV-01, HTML-01） |
