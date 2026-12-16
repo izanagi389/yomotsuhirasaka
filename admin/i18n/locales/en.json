@@ -125,11 +125,17 @@
     "passkeyRequiredTitle": "Register a passkey",
     "passkeyRequiredDescription": "Administrators who sign in with single sign-on must register a passkey for this CMS before using admin operations.",
     "identitiesTitle": "External accounts",
-    "identitiesDescription": "Link your {name} account to sign in with it.",
+    "identitiesDescription": "Link an account to sign in with it. When you sign in with an organization account, you can use only that organization.",
     "identityLink": "Link your {name} account",
     "identityLinkedAt": "Linked {at}",
     "identityUnlink": "Unlink",
-    "totpEnabled": "The authenticator app is set up. You use its 6-digit code each time you sign in."
+    "totpEnabled": "The authenticator app is set up. You use its 6-digit code each time you sign in.",
+    "identityServer": "Whole server",
+    "identityLeft": "Organizations you are not in (cannot be used to sign in)",
+    "identityLinkOrganization": "Link your organization account",
+    "identityLinkAgain": "Link your organization account again",
+    "identityLinkAgainHelp": "Use this if you can no longer sign in because your organization changed its identity provider. If the URL above is the same as the current provider, unlink the account first.",
+    "identityRestricted": "You signed in with your organization's single sign-on, so you cannot change linked accounts. Sign in another way to change them."
   },
   "errors": {
     "generic": "The request could not be completed ({status}).",
@@ -193,7 +199,7 @@
     "deploy_scope_forbidden": "You cannot issue a deploy token for this organization. You must be its admin and have multi-factor authentication set up.",
     "deploy_scope_exclusive": "The deploy scope cannot be combined with other scopes.",
     "last_sign_in_method": "Set a password first. This is your only way to sign in.",
-    "oidc_not_configured": "Single sign-on is not configured on this server.",
+    "oidc_not_configured": "Single sign-on is not available here. Ask an administrator whether the settings have changed.",
     "organization_session_restricted": "You signed in with your organization's single sign-on, which does not allow this. Sign in another way to continue.",
     "oidc_unavailable": "Single sign-on is unavailable because outbound HTTP is not configured correctly.",
     "idp_unreachable": "The identity provider could not be reached or is not configured correctly.",
@@ -220,7 +226,10 @@
     "invalid_llm_settings": "The LLM connection settings are not valid. Choose an endpoint or at least one model, and check the model names and the API key.",
     "no_embedding_switch": "There is no embedding model to switch to. Reload the page.",
     "embedding_switch_organization_admin": "Only an organization administrator can start the switch to the organization's model, in the organization settings.",
-    "embedding_switch_server_admin": "Only a server administrator can start the switch to the server's next model."
+    "embedding_switch_server_admin": "Only a server administrator can start the switch to the server's next model.",
+    "client_secret_required": "Enter the client secret when you set up the provider or change the issuer or client ID.",
+    "identity_provider_not_allowed": "This identity provider cannot be used. Check the issuer URL: it must start with https:// and be reachable from the internet. To use an internal identity provider, ask the server administrator to allow it.",
+    "identity_provider_changed": "Another administrator changed the provider. The current settings are now shown. Check them, then enter your changes again."
   },
   "editor": {
     "toolbar": "Formatting",
@@ -899,7 +908,9 @@
       "session_expired": "Your session has expired. Please sign in again.",
       "oidc_not_configured": "Single sign-on is not configured on this server.",
       "internal": "Something went wrong on the server."
-    }
+    },
+    "organizationAccept": "Accept with your organization's single sign-on",
+    "organizationAcceptHelp": "The email address of your organization account must match the invitation. If this does not work, open the invitation link again and accept it with a password."
   },
   "corrections": {
     "note": "Correction note",
@@ -1562,7 +1573,8 @@
     },
     "identityUnlink": {
       "title": "Unlink the external account?",
-      "description": "You can no longer sign in with your {issuer} account. You can link it again later."
+      "description": "You can no longer sign in with your {issuer} account. You can link it again later.",
+      "descriptionOf": "This removes the link for “{entrance}”. You will no longer be able to sign in there with your {issuer} account."
     },
     "recoveryRegenerate": {
       "title": "Generate new recovery codes?",
@@ -1789,6 +1801,35 @@
       "none": "There are no workspaces to switch, or no LLM is configured on the server.",
       "total": "Total for the {n} to start",
       "confirmTitle": "Start the switch in {n} workspaces?"
+    },
+    "sso": {
+      "tab": "Single sign-on",
+      "title": "Identity provider",
+      "help": "Lets people sign in with your organization's identity provider (OpenID Connect). People who sign in this way can use only this organization.",
+      "redirectUri": "Redirect URI",
+      "redirectUriHelp": "First create a client (app) in your identity provider and register this URL as its redirect URI.",
+      "configured": "Configured (updated {at}).",
+      "notConfigured": "Not configured yet.",
+      "issuer": "Issuer URL",
+      "issuerHelp": "The issuer value shown in your identity provider. URLs with ? or # are not accepted. An internal identity provider needs to be allowed by the server administrator.",
+      "clientId": "Client ID",
+      "clientSecret": "Client secret",
+      "clientSecretHelp": "Stored encrypted. It cannot be shown after you save it.",
+      "clientSecretKeep": "Saved. Enter a value only to replace it. Replacing only the secret does not affect people who are signed in.",
+      "clientSecretAgain": "When you change the issuer or client ID, enter the new secret too.",
+      "saved": "Saved the single sign-on settings.",
+      "removed": "Removed the single sign-on settings.",
+      "change": "Change the provider",
+      "changeTitle": "Change the identity provider?",
+      "changeDescription": "Everyone signed in through the current provider (including you, if you signed in this way) is signed out, and the personal tokens issued there stop working. If you switch to a different identity provider, each person must sign in another way and link their account again. People with no other way to sign in, such as a password, must ask the server administrator for a password reset.",
+      "remove": "Remove the provider",
+      "removeTitle": "Remove the identity provider?",
+      "removeDescription": "Your organization's single sign-on stops working. Everyone signed in this way (including you, if you signed in this way) is signed out, and the personal tokens issued there stop working. People with no other way to sign in, such as a password, must ask the server administrator for a password reset. Linked accounts are kept, so they work again if you set up the same identity provider.",
+      "loginUrl": "Sign-in URL",
+      "loginUrlHelp": "Share this URL with the people in your organization. The regular sign-in page does not show your organization's single sign-on.",
+      "whoTitle": "Who can sign in",
+      "whoLinked": "Members of the organization who have linked their organization account on the Account page can sign in.",
+      "whoDomains": "People with an email address in the domains below who do not have an account yet get one automatically and become members when they first sign in or accept an invitation. People who already have an account must become members (for example, by invitation) and link their account first. The server administrator assigns the domains."
     }
   }
 }

@@ -91,11 +91,25 @@ export interface OrganizationEmbeddingSwitch {
   workspaces: EmbeddingSwitchRow[];
 }
 
+/** GET /organizations/{org}/oidc（組織のシングルサインオン）。クライアントの秘密の値は返らない。 */
+export interface OrganizationOidc {
+  connection: { issuer: string; clientId: string; updatedAt: string } | null;
+  /** サーバー管理者が割り当てたドメイン（アカウントを自動で作ってよいもの）。 */
+  domains: string[];
+  /** IdP に登録する、この組織だけの戻り先。 */
+  redirectUri: string;
+}
+
 /** 名前の長さの上限（server/src/organizations.rs の MAX_NAME_CHARS と同じ）。 */
 export const MAX_ORGANIZATION_NAME_CHARS = 200;
 
 /** 短い名前の形（server/src/organizations.rs の valid_slug と同じ）。入力の途中で誤りを知らせるためで、判断はサーバーが行う。 */
 export const ORGANIZATION_SLUG_PATTERN = "[a-z0-9]([a-z0-9\\-]{0,62}[a-z0-9])?";
+
+/** `destination_not_allowed` は Webhook の送信先などと同じコードなので、IdP の設定では別の文言にする。 */
+export function identityProviderError(e: unknown): unknown {
+  return e instanceof ApiError && e.code === "destination_not_allowed" ? new ApiError(e.status, "identity_provider_not_allowed", e.message) : e;
+}
 
 /** `slug_taken` は記事のスラッグと同じコードなので、組織の画面では別の文言にする（FormError は Error の message を翻訳のキーとして引く）。 */
 export function organizationError(e: unknown): unknown {

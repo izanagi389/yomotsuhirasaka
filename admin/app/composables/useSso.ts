@@ -8,6 +8,7 @@
 const RETURN_KEY = "yomi:sso:return";
 const LOGIN_PATH = "/session/oidc/start";
 const ORGANIZATION_KEY = "yomi:sso:organization";
+const SESSION_KEY = "yomi:sso:session-organization";
 
 export interface SsoInfo {
   enabled: boolean;
@@ -39,14 +40,34 @@ export function rememberLoginEntrance(organizationSlug: string | null): void {
   }
 }
 
+function readEntrance(key: string): string | null {
+  try {
+    return sessionStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+/** SSOでのログインが済んだら、どの入口のセッションかを覚える（始めただけで取りやめたログインとは分ける）。 */
+export function rememberSessionEntrance(): void {
+  const org = readEntrance(ORGANIZATION_KEY);
+  try {
+    if (org) sessionStorage.setItem(SESSION_KEY, org);
+    else sessionStorage.removeItem(SESSION_KEY);
+  } catch {
+    // 覚えられなければ、できない操作はサーバーが断ったときに知らせる
+  }
+}
+
+/**
+ * 組織の入口のセッションか（できない操作を先に知らせるためだけに使う。判断はサーバー）。
+ * 入口はログインしたタブで覚えている。状態を変える操作ができるのも、CSRF トークンを受け取ったそのタブだけ。
+ */
+export const inOrganizationSession = (me: { sso: boolean } | null): boolean => !!me?.sso && readEntrance(SESSION_KEY) !== null;
+
 /** ログインの画面の行き先。最後に組織の入口を使っていれば、その入口。`next` はログインの後に開く画面。 */
 export function loginLocation(next?: string): { path: string; query: Record<string, string> } {
-  let org: string | null = null;
-  try {
-    org = sessionStorage.getItem(ORGANIZATION_KEY);
-  } catch {
-    // 読めなければ、ふつうのログインの画面
-  }
+  const org = readEntrance(ORGANIZATION_KEY);
   return { path: "/login", query: { ...(org ? { org } : {}), ...(next && next !== "/" ? { next } : {}) } };
 }
 

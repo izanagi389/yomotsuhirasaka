@@ -7,13 +7,6 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
-interface Identity {
-  id: string;
-  issuer: string;
-  linkedAt: string;
-  lastLoginAt: string | null;
-}
-
 interface Passkey {
   id: string;
   name: string;
@@ -21,7 +14,7 @@ interface Passkey {
   lastUsedAt: string | null;
 }
 
-const { t, locale } = useI18n();
+const { t } = useI18n();
 const api = useApi();
 const { confirm } = useConfirm();
 const { me, refresh } = useAuth();
@@ -102,43 +95,6 @@ async function removePasskey(id: string) {
   }
 }
 
-// --- 外部のアカウント（OIDC/SSO）のひも付け ---
-const sso = useSso();
-const identities = ref<Identity[]>([]);
-async function loadIdentities() {
-  try {
-    identities.value = await api.get<Identity[]>("/me/identities");
-  } catch (e) {
-    error.value = e;
-  }
-}
-async function linkIdentity() {
-  error.value = null;
-  try {
-    await sso.start("/me/identities/oidc/start", undefined, "/account/security");
-  } catch (e) {
-    error.value = e;
-  }
-}
-
-async function unlinkIdentity(id: string) {
-  const issuer = identities.value.find((i) => i.id === id)?.issuer ?? "";
-  const ok = await confirm({
-    title: t("confirmations.identityUnlink.title"),
-    description: t("confirmations.identityUnlink.description", { issuer }),
-    confirmLabel: t("security.identityUnlink"),
-    destructive: true,
-  });
-  if (!ok) return;
-  error.value = null;
-  try {
-    await api.del(`/me/identities/${encodeURIComponent(id)}`);
-    await loadIdentities();
-  } catch (e) {
-    error.value = e;
-  }
-}
-
 // --- 復旧コード ---
 async function regenerateCodes() {
   const ok = await confirm({
@@ -175,9 +131,6 @@ async function changePassword() {
 
 onMounted(() => {
   loadPasskeys();
-  sso.load().then((i) => {
-    if (i.enabled) loadIdentities();
-  });
 });
 </script>
 
@@ -251,24 +204,8 @@ onMounted(() => {
       </CardContent>
     </Card>
 
-    <Card v-if="sso.info.value?.enabled">
-      <CardHeader>
-        <CardTitle>{{ t("security.identitiesTitle") }}</CardTitle>
-        <CardDescription>{{ t("security.identitiesDescription", { name: sso.info.value.displayName }) }}</CardDescription>
-      </CardHeader>
-      <CardContent class="grid gap-4">
-        <ul v-if="identities.length > 0" class="grid gap-2 text-sm">
-          <li v-for="i in identities" :key="i.id" class="flex flex-wrap justify-between gap-2">
-            <span class="break-all">{{ i.issuer }}</span>
-            <span class="text-muted-foreground">{{ t("security.identityLinkedAt", { at: formatDateTime(i.linkedAt, locale) }) }}</span>
-            <Button variant="outline" size="sm" class="text-destructive hover:text-destructive" @click="unlinkIdentity(i.id)">{{ t("security.identityUnlink") }}</Button>
-          </li>
-        </ul>
-        <Button v-else variant="outline" class="justify-self-start" @click="linkIdentity">
-          {{ t("security.identityLink", { name: sso.info.value.displayName }) }}
-        </Button>
-      </CardContent>
-    </Card>
+    <!-- 多要素認証の設定が済むまでは、ひも付けの一覧も読めない（Q197） -->
+    <IdentitiesCard v-if="!me?.mfaSetupRequired" />
 
     <Card v-if="me?.mfaEnabled">
       <CardHeader>

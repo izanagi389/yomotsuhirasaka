@@ -9,19 +9,26 @@ definePageMeta({ layout: "auth" });
 const { t } = useI18n();
 const api = useApi();
 const { me } = useAuth();
-const token = useLinkToken();
+const { token, organizationSlug } = useInvitationLink();
 const password = ref("");
 const done = ref(false);
 const error = ref<unknown>(null);
 const sso = useSso();
 onMounted(() => sso.load());
 
-// SSOで、新しい利用者として承諾する（IdPのメールアドレスが、招待の宛先と同じであること）
-async function acceptWithSso() {
+/** 招待した組織の IdP でも承諾できるか。確かめられなければ、ボタンを出さない（パスワードでは承諾できる）。 */
+const organizationSso = ref(false);
+watch(organizationSlug, async (slug) => {
+  organizationSso.value = !!slug && (await sso.organizationEnabled(slug).catch(() => false));
+});
+
+// SSOで、新しい利用者として承諾する（IdPのメールアドレスが、招待の宛先と同じであること）。
+// 組織の入口では、組織に割り当てられたドメインのときだけ（INV-ORG-13）。断られることもあるので、パスワードの欄はいつも残す
+async function acceptWithSso(organization?: string) {
   if (!token.value) return;
   error.value = null;
   try {
-    await sso.startLogin({ invitationToken: token.value }, "/");
+    await sso.startLogin({ invitationToken: token.value, organizationSlug: organization }, "/");
   } catch (e) {
     error.value = e;
   }
@@ -55,9 +62,13 @@ async function accept() {
           <p class="text-xs text-muted-foreground">{{ t("auth.passwordRules") }}</p>
         </div>
         <Button type="submit">{{ t("invite.accept") }}</Button>
-        <Button v-if="!me && sso.info.value?.enabled" type="button" variant="outline" @click="acceptWithSso">
+        <Button v-if="!me && sso.info.value?.enabled" type="button" variant="outline" @click="acceptWithSso()">
           {{ t("sso.acceptWith", { name: sso.info.value.displayName }) }}
         </Button>
+        <template v-if="!me && organizationSso && organizationSlug">
+          <Button type="button" variant="outline" data-testid="accept-with-organization" @click="acceptWithSso(organizationSlug)">{{ t("sso.organizationAccept") }}</Button>
+          <p class="text-xs text-muted-foreground">{{ t("sso.organizationAcceptHelp") }}</p>
+        </template>
       </form>
       <NuxtLink :to="me ? '/' : '/login'" class="block text-center text-sm text-muted-foreground hover:underline">
         {{ me ? t("common.home") : t("auth.backToLogin") }}
