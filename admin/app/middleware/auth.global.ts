@@ -8,7 +8,7 @@ export default defineNuxtRouteMiddleware(async (to) => {
   const { me, loaded, refresh } = useAuth();
   if (!loaded.value) await refresh();
   if (PUBLIC.has(to.path)) return;
-  if (!me.value) return navigateTo({ path: "/login", query: to.fullPath !== "/" ? { next: to.fullPath } : {} });
+  if (!me.value) return navigateTo(loginLocation(to.fullPath));
   if (me.value.mfaSetupRequired && to.path !== "/account/security") return navigateTo("/account/security");
   if (!me.value.mfaSetupRequired && !me.value.displayName && to.path !== "/account/profile") {
     return navigateTo({ path: "/account/profile", query: to.fullPath !== "/" ? { next: to.fullPath } : {} });

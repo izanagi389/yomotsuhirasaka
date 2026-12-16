@@ -22,8 +22,9 @@ const failureMessage = computed(() => {
   return te(key) ? t(key) : t("sso.errors.generic");
 });
 
-/** 失敗したときに戻る画面。 */
-const backTo = computed(() => (purpose.value === "link" || purpose.value === "reauth" ? "/account/security" : "/login"));
+/** 失敗したときに戻る画面。ログインなら、始めた入口の画面。 */
+const backToAccount = computed(() => purpose.value === "link" || purpose.value === "reauth");
+const backTo = computed(() => (backToAccount.value ? "/account/security" : loginLocation()));
 
 onMounted(async () => {
   const returnTo = takeSsoReturn();
@@ -59,7 +60,7 @@ onMounted(async () => {
       <p v-if="failureMessage" role="alert" class="text-sm text-destructive">{{ failureMessage }}</p>
       <FormError :error="error" />
       <Button as-child variant="outline">
-        <NuxtLink :to="backTo">{{ backTo === "/login" ? t("auth.backToLogin") : t("sso.backToAccount") }}</NuxtLink>
+        <NuxtLink :to="backTo">{{ backToAccount ? t("sso.backToAccount") : t("auth.backToLogin") }}</NuxtLink>
       </Button>
     </CardContent>
   </Card>

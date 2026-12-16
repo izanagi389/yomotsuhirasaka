@@ -1,5 +1,6 @@
 <script setup lang="ts">
-// ログイン: 1段目はメールアドレスとパスワード、多要素認証を設定した人は2段目（TOTP・復旧コード・パスキー）。
+// ログイン。`?org=<短い名前>` なら組織の入口で、その組織のIdPを使う。
+// それ以外は、1段目はメールアドレスとパスワード、多要素認証を設定した人は2段目（TOTP・復旧コード・パスキー）。
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -14,11 +15,14 @@ const route = useRoute();
 const sso = useSso();
 onMounted(() => sso.load());
 
+/** 組織の入口なら、その組織の短い名前。 */
+const organizationSlug = computed(() => (typeof route.query.org === "string" && route.query.org ? route.query.org : null));
+
 async function startSso() {
   busy.value = true;
   error.value = null;
   try {
-    await sso.start("/session/oidc/start", {}, next());
+    await sso.startLogin({}, next());
   } catch (e) {
     error.value = e;
     busy.value = false;
@@ -33,6 +37,11 @@ const useRecovery = ref(false);
 const error = ref<unknown>(null);
 const busy = ref(false);
 
+const description = computed(() => {
+  if (organizationSlug.value) return t("sso.organizationDescription");
+  return step.value === "password" ? t("auth.loginDescription") : t("auth.mfaDescription");
+});
+
 interface LoginResponse {
   mfaRequired: boolean;
   csrfToken?: string;
@@ -40,12 +49,12 @@ interface LoginResponse {
 
 /** 戻り先はこの管理画面の中のパスだけ（別のサイトへの転送に使わせない）。 */
 function next(): string {
-  const n = route.query.next;
-  return typeof n === "string" && n.startsWith("/") && !n.startsWith("//") ? n : "/";
+  return safeReturnPath(route.query.next) ?? "/";
 }
 
 async function done(res: LoginResponse) {
   setCsrfToken(res.csrfToken ?? null);
+  rememberLoginEntrance(null);
   await refresh();
   await navigateTo(next());
 }
@@ -97,10 +106,11 @@ async function submitPasskey() {
   <Card class="border-0 bg-transparent shadow-none">
     <CardHeader>
       <CardTitle class="font-mincho text-2xl font-medium tracking-[0.14em]">{{ t("auth.loginTitle") }}</CardTitle>
-      <CardDescription>{{ step === "password" ? t("auth.loginDescription") : t("auth.mfaDescription") }}</CardDescription>
+      <CardDescription>{{ description }}</CardDescription>
     </CardHeader>
     <CardContent>
-      <form v-if="step === 'password'" class="grid gap-4" @submit.prevent="submitPassword">
+      <OrganizationLogin v-if="organizationSlug" :key="organizationSlug" :slug="organizationSlug" :next="next()" />
+      <form v-else-if="step === 'password'" class="grid gap-4" @submit.prevent="submitPassword">
         <FormError :error="error" />
         <div class="grid gap-2">
           <Label for="email">{{ t("auth.email") }}</Label>
