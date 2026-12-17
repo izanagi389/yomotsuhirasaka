@@ -66,7 +66,7 @@ impl FromRequestParts<AppState> for DeployToken {
         let organization_id = current
             .grant
             .as_ref()
-            .filter(|g| g.has_scope("deploy"))
+            .filter(|g| g.has_scope(personal_tokens::DEPLOY_SCOPE))
             .and_then(|g| g.organization_id)
             .filter(|_| current.mfa_enabled)
             .ok_or_else(deploy_forbidden)?;

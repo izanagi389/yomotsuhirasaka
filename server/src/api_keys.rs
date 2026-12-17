@@ -2,7 +2,8 @@
 //!
 //! - 形は `yomi_key_<ランダムな43文字>`。発行時に一度だけ渡し、DBにはハッシュだけを保存する（INV-KEY-01）。
 //! - ワークスペースごと。配信APIのURLのワークスペースIDと、キーのワークスペースを必ず照合する（Q125）。
-//! - スコープ: `read`（公開版の読み取り）、`register`（クエリの登録）、`answer`（回答API。お金がかかるので read と分ける。M4）。
+//! - スコープ: `read`（公開版の読み取り）、`register`（クエリの登録）、`answer`（回答API。お金がかかるので read と分ける。M4）、
+//!   `mcp`（MCP で読む。ほかのスコープと混ぜられず、MCP だけに使える。INV-MCP-05）。
 //!   用途（build・server）は回数制限の既定値だけに影響する。
 //! - 有効期限（任意）を過ぎたキーと、失効したキーは使えない（INV-KEY-04）。
 
@@ -13,7 +14,9 @@ use uuid::Uuid;
 use crate::auth::personal_tokens::API_KEY_PREFIX as PREFIX;
 use crate::auth::token;
 
-pub const SCOPES: [&str; 3] = ["read", "register", "answer"];
+/// MCP で読むスコープ。ほかのスコープと混ぜられない（INV-MCP-05）。
+pub const MCP_SCOPE: &str = "mcp";
+pub const SCOPES: [&str; 4] = ["read", "register", "answer", MCP_SCOPE];
 pub const PURPOSES: [&str; 2] = ["build", "server"];
 
 const RFC3339: &str = r#"'YYYY-MM-DD"T"HH24:MI:SS"Z"'"#;

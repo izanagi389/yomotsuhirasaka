@@ -280,6 +280,11 @@ pub const MIGRATIONS: &[(i32, &str, &str)] = &[
         "organization_entrance_login",
         include_str!("../migrations/0057_organization_entrance_login.sql"),
     ),
+    (
+        58,
+        "mcp_scopes",
+        include_str!("../migrations/0058_mcp_scopes.sql"),
+    ),
 ];
 
 /// 共通のスキーマの名前。
@@ -610,6 +615,25 @@ mod tests {
         sorted.sort_unstable();
         sorted.dedup();
         assert_eq!(versions, sorted);
+    }
+
+    /// SQL のファイルを足したのに `MIGRATIONS` に登録し忘れると、適用されないまま気づけない。
+    #[test]
+    fn every_migration_file_is_registered() {
+        let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/migrations");
+        let mut files: Vec<String> = std::fs::read_dir(directory)
+            .unwrap()
+            .map(Result::unwrap)
+            // `workspace/` は別の一覧（`workspace_db`）
+            .filter(|entry| entry.file_type().unwrap().is_file())
+            .map(|entry| entry.file_name().into_string().unwrap())
+            .collect();
+        files.sort_unstable();
+        let registered: Vec<String> = MIGRATIONS
+            .iter()
+            .map(|(version, name, _)| format!("{version:04}_{name}.sql"))
+            .collect();
+        assert_eq!(registered, files);
     }
 
     #[test]

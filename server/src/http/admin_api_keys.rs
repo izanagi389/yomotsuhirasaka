@@ -17,7 +17,7 @@ use super::admin_auth::notify;
 use super::error::ApiError;
 use super::extract::{AuthSession, JsonBody};
 use crate::access;
-use crate::api_keys::{self, PURPOSES, SCOPES};
+use crate::api_keys::{self, MCP_SCOPE, PURPOSES, SCOPES};
 use crate::audit::{self, action};
 use crate::mail::notify::Event;
 
@@ -84,7 +84,7 @@ pub async fn create(
     for scope in req.scopes {
         if !SCOPES.contains(&scope.as_str()) {
             return Err(ApiError::bad_request(
-                "`scopes` may contain read and register.",
+                "`scopes` may contain read, register, answer and mcp.",
             ));
         }
         if !scopes.contains(&scope) {
@@ -93,6 +93,9 @@ pub async fn create(
     }
     if scopes.is_empty() {
         return Err(ApiError::bad_request("`scopes` must not be empty."));
+    }
+    if scopes.len() > 1 && scopes.iter().any(|s| s == MCP_SCOPE) {
+        return Err(ApiError::mcp_scope_exclusive());
     }
     let purpose = req.purpose.unwrap_or_else(|| "build".to_owned());
     if !PURPOSES.contains(&purpose.as_str()) {

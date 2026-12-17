@@ -104,6 +104,36 @@ async fn managing_and_checking_api_keys() {
         assert_eq!(check(Some(register_key.clone()), a, "read").await.unwrap_err(), Denied::MissingScope);
         assert!(check(Some(register_key), a, "register").await.is_ok());
 
+        // MCP のスコープは、ほかのスコープと混ぜられず、配信APIの操作には使えない（INV-MCP-05）
+        for other in ["read", "register", "answer"] {
+            let mixed = format!("{{\"scopes\":[\"mcp\",\"{other}\"]}}");
+            let res = send(&server, "POST", &keys_a, &admin, Some(&mixed)).await;
+            assert_eq!((res.status, res.json_str("error").as_deref()), (422, Some("mcp_scope_exclusive")), "{other}");
+        }
+        let mixed = sqlx::query("UPDATE yomi.api_keys SET scopes = ARRAY['mcp', 'read'] WHERE id = $1")
+            .bind(read_id)
+            .execute(&server.pool)
+            .await;
+        let refused = mixed.unwrap_err();
+        assert_eq!(refused.as_database_error().and_then(|e| e.constraint()), Some("api_keys_mcp_exclusive"));
+        let res = send(&server, "POST", &keys_a, &admin, Some("{\"scopes\":[\"mcp\"]}")).await;
+        assert_eq!(res.status, 201, "{}", res.body);
+        let mcp_key = res.json_str("key").unwrap();
+        assert!(check(Some(mcp_key.clone()), a, "mcp").await.is_ok());
+        for other in ["read", "register", "answer"] {
+            assert_eq!(check(Some(mcp_key.clone()), a, other).await.unwrap_err(), Denied::MissingScope, "{other}");
+        }
+        assert_eq!(check(Some(read_key.clone()), a, "mcp").await.unwrap_err(), Denied::MissingScope);
+        let auth = format!("Bearer {mcp_key}");
+        for (method, path, body) in [
+            ("POST", format!("/ws/{a}/graphql"), Some("{\"query\":\"{ __typename }\"}")),
+            ("POST", format!("/ws/{a}/graphql/queries"), Some("{\"query\":\"{ __typename }\"}")),
+            ("GET", format!("/ws/{a}/preview"), None),
+        ] {
+            let res = request(&server, method, &path, &[("Authorization", &auth)], body).await;
+            assert_eq!((res.status, res.json_str("error").as_deref()), (403, Some("insufficient_scope")), "{method} {path}");
+        }
+
         // 有効期限（INV-KEY-04）
         let res = send(&server, "POST", &keys_a, &admin, Some("{\"scopes\":[\"read\"],\"expiresAt\":\"2999-01-01T00:00:00Z\"}")).await;
         assert_eq!(res.status, 201);

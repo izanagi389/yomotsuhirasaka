@@ -201,6 +201,7 @@
     "outside_scope": "この人は、あなたが管理していないワークスペースにも所属しています。サーバー管理者に依頼してください。",
     "deploy_scope_forbidden": "この組織へのデプロイのトークンは発行できません。組織の管理者で、多要素認証を設定している必要があります。",
     "deploy_scope_exclusive": "デプロイの権限は、ほかの権限と一緒に選べません。",
+    "mcp_scope_exclusive": "MCP の権限は、ほかの権限と一緒に選べません。",
     "last_sign_in_method": "ログインの手段がなくなるため、解除できません。先にパスワードを設定してください。",
     "oidc_not_configured": "ここでは、シングルサインオンを使えません。設定が変わっていないか、管理者に確かめてください。",
     "organization_session_restricted": "組織のシングルサインオンでログインしているため、この操作はできません。ほかの方法でログインし直してください。",
@@ -581,7 +582,8 @@
     "scope": {
       "read": "読む",
       "register": "クエリの登録",
-      "answer": "回答API"
+      "answer": "回答API",
+      "mcp": "MCP で読む"
     },
     "create": "発行する",
     "created": "APIキー「{name}」",
@@ -899,7 +901,8 @@
       "scope": {
         "read": "読む",
         "write": "書く",
-        "deploy": "デプロイ"
+        "deploy": "デプロイ",
+        "mcp-draft": "MCP で下書きを書く"
       },
       "revokeTitle": "トークンを失効させます",
       "revokeDescription": "「{name}」を失効させます。このトークンを使っているCLIは使えなくなります。",
