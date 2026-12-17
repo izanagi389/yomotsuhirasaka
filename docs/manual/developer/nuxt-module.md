@@ -1,10 +1,10 @@
 # Nuxtモジュール
 
-公式の Nuxt モジュール（`@yomotsuhirasaka/nuxt`）です。配信 API からの取得、本文の描画、リダイレクト、Webhook の受け口、訂正の一覧とフィード、削除済みアンカーの案内、AI 向けの素材、プレビュー、サイト内検索、チャットボットの回答の中継を持ちます。
+公式の Nuxt モジュール（`@yomotsuhirasaka/nuxt`）です。配信 API からの取得、本文の描画、リダイレクト、Webhook の受け口、訂正の一覧とフィード、削除済みアンカーの案内、AI 向けの素材、サイトマップ、プレビュー、サイト内検索、チャットボットの回答の中継を持ちます。
 
 ## 入れ方
 
-npm では公開していません。[ソースから作った](getting-started.md#1-cli-とモジュールをソースからビルドする) 2つのファイルをサイトに入れます。Nuxt は 4.6.4 以上が要ります。
+npm では公開していません。[ソースから作った](getting-started.md#1-cli-とモジュールをソースからビルドする) 2つのファイルをサイトに入れます。Nuxt は 4.7.1 以上が要ります。
 
 ```bash
 npm install ../yomi-packages/yomotsuhirasaka-preview-1.0.0.tgz ../yomi-packages/yomotsuhirasaka-nuxt-1.0.0.tgz
@@ -22,12 +22,14 @@ export default defineNuxtConfig({
     url: "https://yomi.example.com",
     workspaceId: "<ワークスペースID>",
     // queriesDir: "yomi/queries", routePrefix: "/_yomi/q"
-    siteUrl: "https://example.com", // リダイレクトを使うとき
+    siteUrl: "https://example.com", // リダイレクト、AI向けの素材、サイトマップを使うとき
     // webhookRoute: "/_yomi/webhook"
     // 訂正の一覧とフィードを使うとき（キーはロケール）
     corrections: { feeds: { ja: { path: "/corrections", title: "訂正の一覧", link: "https://example.com/" } } },
     // AI向けの素材を出すとき（siteUrl が要る）
     ai: { locales: { ja: { title: "例のブログ", description: "技術の記事" } }, robotsTxt: {} },
+    // サイトマップを出すとき（siteUrl が要る）。urls は CMS にないページ
+    sitemap: { urls: ["/", "/about"] },
   },
 });
 ```
@@ -72,7 +74,7 @@ CMSは、記事のURLが変わるたびに変更履歴を残し、配信APIで�
 
 - ビルドのとき（`NUXT_YOMI_READ_KEY` があれば）、301 を `routeRules` に足します。サイトが自分で書いた `routeRules` は上書きしません。
 - サイトのサーバーのミドルウェアが、301 と 410 を返します。ビルドの後の変更も反映します。一覧はサーバーの中にキャッシュし（5分）、CMSのWebhookを受けたら消します。
-- サイト自身の固定のページ（`pages/` のうちパラメーターのないもの。例: `/contact`）と、このモジュールのルート（Webhook、プレビュー、検索、回答、フィード、`/llms.txt` など）には、CMS のリダイレクトを当てません。取り込みの旧 URL などで、サイトにもともとあるページを記事への 301 で奪わせないためです。パラメーターのあるページ（`/blog/[slug]` など）と、サーバーのルート（`server/` に置いたもの）は守りの対象外なので、CMS の記事の URL と重ならないようにしてください。
+- サイト自身の固定のページ（`pages/` のうちパラメーターのないもの。例: `/contact`）と、このモジュールのルート（Webhook、プレビュー、検索、回答、フィード、`/llms.txt`、`/sitemap.xml` など）には、CMS のリダイレクトを当てません。取り込みの旧 URL などで、サイトにもともとあるページを記事への 301 で奪わせないためです。パラメーターのあるページ（`/blog/[slug]` など）と、サーバーのルート（`server/` に置いたもの）は守りの対象外なので、CMS の記事の URL と重ならないようにしてください。
 - 静的ホスティング（サーバーなし）では 410 を返せません。ホスティングの転送の設定は、いまは書き出しません。
 - リダイレクト一覧のクエリはモジュールが登録します。`yomi/queries/yomiRedirects.graphql` という名前は使えません。
 
@@ -165,6 +167,25 @@ useYomiAiMeta(() => data.value?.postBySlug); // <meta name="robots" content="noa
 ```
 
 これらはクローラーへの意思表示であって、技術的に止めるものではありません。
+
+### サイトマップ（`sitemap` を設定したとき）
+
+`/sitemap.xml` を返します。載せるのは、CMS で公開中の記事（すべてのロケール。配信 API の [`sitemap`](delivery-api.md#サイトマップ)）と、`urls` に書いたページです。
+
+```ts
+// nuxt.config.ts
+yomi: { siteUrl: "https://example.com", sitemap: { urls: ["/", "/about"] } }
+```
+
+- `urls` には、トップページや固定のページなど、CMS にないページを書きます。`/` で始まるパスか、`siteUrl` と同じオリジンの URL です。`app.baseURL` を使うサイトでは、それも含めたパスを書いてください。足すページがなければ `sitemap: {}` とします。
+- 記事には、最終更新日（`lastmod`）と、ほかのロケールの翻訳へのリンク（`hreflang`）が付きます。
+- **載るのは、URL が `siteUrl` と同じオリジンの記事だけです。** 記事が出ないときは、テンプレートの URL と `siteUrl` のオリジンが合っているかを確かめてください。
+- 載せないコンテンツタイプは、テンプレートで `"sitemap": false` にします。
+- 5万件か 50MB を超えると、`/sitemap-1.xml`、`/sitemap-2.xml` … に分け、`/sitemap.xml` はその一覧になります。検索エンジンに登録するのは `/sitemap.xml` だけで済みます。
+- サイトのサーバーが返し、作ったものはキャッシュします（5分。CMS の Webhook を受けたら消します）。
+- `nuxt generate` では、ビルドのときにファイルとして書き出します（ビルドのときの `NUXT_YOMI_READ_KEY` が要ります）。**公開を終えた記事も、作り直すまでは書き出したファイルに残ります。** CMS の Webhook から、ビルドをやり直してください。
+- `public/sitemap.xml` があるとビルドを止めます。サイトマップを作るほかのモジュールとは、一緒に使わないでください。
+- サイトマップの場所を `robots.txt` で知らせるには、`Sitemap: https://example.com/sitemap.xml` の行を足します（モジュールに `robots.txt` を作らせているなら、`ai.robotsTxt.extra` に書きます）。
 
 ### サイト内検索（`search` を設定したとき）
 

@@ -17,6 +17,8 @@
 // - 削除済みアンカーの案内: <YomiDeletedAnchorNotice :anchors="post.deletedAnchors">
 // - AI向けの素材（ai を設定したとき。siteUrl が要る）: `<記事のURL>.md`、/llms.txt、（設定すれば）/robots.txt。
 //   サーバーのルートが返し、nuxt generate ではビルドのときに書き出す。学習拒否のメタタグは useYomiAiMeta(post)
+// - サイトマップ（sitemap を設定したとき。siteUrl が要る）: /sitemap.xml（5万件を超えたら /sitemap-1.xml から分ける）。
+//   サーバーのミドルウェアが返し、nuxt generate ではビルドのときに書き出す
 // - プレビュー（preview を設定したとき）: `<preview.route>?token=…` がCMSのプレビュー用トークンを確かめてクッキーに替え、
 //   記事のページへリダイレクトする。クエリのルートは、クッキーがあればトークンを付けて取る（対象の記事だけが下書きになる）。
 //   管理画面の iframe の中では、CMSからの「読み直して」の知らせで取り直す（ライブプレビュー）。SSG でもサイトのサーバーが要る
@@ -29,7 +31,8 @@
 //   画面からは useYomiAnswer、本文は <YomiAnswerText>（Markdown の一部だけを、v-html を使わずに描く）。nuxt generate では使えない
 
 import { existsSync } from "node:fs";
-import { resolve } from "node:path";
+import { writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
 
 import { addComponent, addImports, addPlugin, addServerHandler, addServerPlugin, createResolver, defineNuxtModule, useLogger } from "nuxt/kit";
 
@@ -54,9 +57,13 @@ import {
   RESERVED_QUERIES,
   SEARCH_QUERY,
   SEARCH_QUERY_TEXT,
+  SITEMAP_QUERY,
+  SITEMAP_QUERY_TEXT,
 } from "./runtime/server/names.ts";
 import { DEFAULT_PER_MINUTE } from "./runtime/server/search-core.ts";
 import { type Protection, type YomiRedirect, canonicalPath, isProtected, staticPagePaths, toPathRules, toRouteRules } from "./runtime/server/redirect-rules.ts";
+import { type SitemapConfig, type SitemapOptions, checkSitemapConfig, isSitemapPath, sitemapOutputs } from "./runtime/server/sitemap.ts";
+import { loadSitemapFiles } from "./runtime/server/sitemap-load.ts";
 
 export interface ModuleOptions {
   /** CMSのURL。 */
@@ -78,6 +85,8 @@ export interface ModuleOptions {
    * locales: ロケール → llms.txt に書く名前と説明。robotsTxt: 設定すると /robots.txt 全体をモジュールが返す。
    */
   ai: false | AiOptions;
+  /** サイトマップ（/sitemap.xml）。siteUrl が要る。urls: CMSにないページのパスかURL（例: `/`、`/about`）。 */
+  sitemap: false | SitemapOptions;
   /**
    * プレビュー（下書きの表示とライブプレビュー）。route はトークンを受け取るサイトのパス（既定は /_yomi/preview。
    * CMSの管理画面には `<サイトのURL><route>` を設定する）。CMSの管理画面のオリジン（yomi.url）からのメッセージだけを受け付ける。
@@ -129,7 +138,7 @@ export function containsSecret(value: unknown): boolean {
 
 export default defineNuxtModule<ModuleOptions>({
   meta: { name: "@yomotsuhirasaka/nuxt", configKey: "yomi" },
-  defaults: { url: "", workspaceId: "", queriesDir: "yomi/queries", routePrefix: "/_yomi/q", siteUrl: "", webhookRoute: "/_yomi/webhook", corrections: false, ai: false, preview: false, search: false, answer: false },
+  defaults: { url: "", workspaceId: "", queriesDir: "yomi/queries", routePrefix: "/_yomi/q", siteUrl: "", webhookRoute: "/_yomi/webhook", corrections: false, ai: false, sitemap: false, preview: false, search: false, answer: false },
   async setup(options, nuxt) {
     const logger = useLogger("yomi");
     const resolver = createResolver(import.meta.url);
@@ -150,6 +159,10 @@ export default defineNuxtModule<ModuleOptions>({
     const ai: AiConfig | null = options.ai ? checkAiConfig(options.ai, siteUrl) : null;
     if (ai?.robotsTxt && existsSync(resolve(nuxt.options.rootDir, nuxt.options.dir.public, "robots.txt"))) {
       throw new RegisterError("yomi.ai.robotsTxt: remove public/robots.txt (the module serves /robots.txt; put your own lines in yomi.ai.robotsTxt.extra)");
+    }
+    const sitemap: SitemapConfig | null = options.sitemap ? checkSitemapConfig(options.sitemap, siteUrl) : null;
+    if (sitemap && existsSync(resolve(nuxt.options.rootDir, nuxt.options.dir.public, "sitemap.xml"))) {
+      throw new RegisterError("yomi.sitemap: remove public/sitemap.xml (the module serves /sitemap.xml; list your own pages in yomi.sitemap.urls)");
     }
     const searchRoute = options.search ? (options.search.route ?? "/_yomi/search") : "";
     if (searchRoute && (!searchRoute.startsWith("/") || searchRoute.startsWith("//"))) {
@@ -190,6 +203,7 @@ export default defineNuxtModule<ModuleOptions>({
       webhookSecret: "",
       correctionFeeds: feeds,
       ai,
+      sitemap,
       search: { perMinute, ipHeader },
       answer: { ipHeader: answerIpHeader },
     };
@@ -214,6 +228,7 @@ export default defineNuxtModule<ModuleOptions>({
       queries[AI_MARKDOWN_QUERY] = AI_MARKDOWN_QUERY_TEXT;
       if (ai.robotsTxt) queries[AI_OPT_OUTS_QUERY] = AI_OPT_OUTS_QUERY_TEXT;
     }
+    if (sitemap) queries[SITEMAP_QUERY] = SITEMAP_QUERY_TEXT;
     let ids: Record<string, string> = {};
     if (Object.keys(queries).length > 0 && !nuxt.options._prepare) {
       const registerKey = process.env["YOMI_REGISTER_KEY"];
@@ -234,7 +249,7 @@ export default defineNuxtModule<ModuleOptions>({
     const dropProtectedRules = () => {
       const p = protection();
       for (const key of redirectRuleKeys) {
-        if (!isProtected(key, p)) continue;
+        if (!isProtected(key, p) && !(sitemap && isSitemapPath(key))) continue;
         delete (nuxt.options.routeRules as Record<string, unknown>)[key];
         if (nitroRef) delete nitroRef.options.routeRules[key];
       }
@@ -310,6 +325,23 @@ export default defineNuxtModule<ModuleOptions>({
         nuxt.options.nitro.prerender = { ...nuxt.options.nitro.prerender, routes: [...(nuxt.options.nitro.prerender?.routes ?? []), ...prerender] };
       }
     }
+    // サイトマップ: サーバーのミドルウェアで返す。nuxt generate ではビルドのときに書き出す（Q145）
+    if (sitemap) {
+      addServerHandler({ middleware: true, handler: resolver.resolve("./runtime/server/sitemap-middleware.js") });
+      if (nuxt.options.nitro.static && ids[SITEMAP_QUERY]) {
+        const readKey = process.env["NUXT_YOMI_READ_KEY"];
+        if (!readKey) throw new RegisterError("yomi.sitemap: set NUXT_YOMI_READ_KEY at build time to write sitemap.xml with nuxt generate");
+        // Nitro の書き出しは、分けたファイルを HTML のリンクからしか見つけられず、1つずつ取り直す。
+        // 1回で取った一覧からすべてのファイルを書き、数と中身がずれないようにする
+        const target = { url, workspaceId: options.workspaceId, readKey };
+        nuxt.hook("nitro:build:public-assets", async (nitro) => {
+          const files = await loadSitemapFiles(target, ids[SITEMAP_QUERY]!, sitemap);
+          const outputs = sitemapOutputs(sitemap, files, nuxt.options.app.baseURL);
+          for (const [path, body] of outputs) await writeFile(join(nitro.options.output.publicDir, path), body);
+          logger.info(`wrote /sitemap.xml${outputs.size > 1 ? ` and ${outputs.size - 1} part(s)` : ""}`);
+        });
+      }
+    }
     addServerHandler({ route: options.webhookRoute, method: "post", handler: resolver.resolve("./runtime/server/webhook.js") });
     if (previewRoute) {
       for (const route of [previewRoute, `${previewRoute}/exit`]) {
@@ -323,7 +355,7 @@ export default defineNuxtModule<ModuleOptions>({
     if (searchRoute) addServerHandler({ route: searchRoute, method: "post", handler: resolver.resolve("./runtime/server/search.js") });
     if (answerRoute) addServerHandler({ route: answerRoute, method: "post", handler: resolver.resolve("./runtime/server/answer.js") });
     addServerHandler({ route: `${options.routePrefix}/:name`, method: "get", handler: resolver.resolve("./runtime/server/query.js") });
-    const moduleRoutes = [options.webhookRoute, previewRoute, previewRoute && `${previewRoute}/exit`, searchRoute, answerRoute, ...feedRoutes, ...(ai ? ["/llms.txt"] : []), ...(ai?.robotsTxt ? ["/robots.txt"] : [])];
+    const moduleRoutes = [options.webhookRoute, previewRoute, previewRoute && `${previewRoute}/exit`, searchRoute, answerRoute, ...feedRoutes, ...(ai ? ["/llms.txt"] : []), ...(ai?.robotsTxt ? ["/robots.txt"] : []), ...(sitemap ? ["/sitemap.xml"] : [])];
     for (const route of moduleRoutes) if (route) protectedPaths.add(canonicalPath(route));
     // 登録済みクエリのルートは、先頭で守る（/_yomi の外に置いた場合も）
     protectedPrefixes.add(canonicalPath(options.routePrefix));

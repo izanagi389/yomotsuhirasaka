@@ -11,17 +11,20 @@ import { cached } from "./cache.ts";
 import { fetchQuery } from "./fetch-query.ts";
 import { type YomiRedirect, type PathRule, isProtected, normalizePath, toPathRules, withoutProtected } from "./redirect-rules.ts";
 import { REDIRECTS_QUERY } from "./names.ts";
+import { isSitemapPath } from "./sitemap.ts";
 
 export default defineEventHandler(async (event) => {
   if (event.method !== "GET" && event.method !== "HEAD") return;
   const config = useRuntimeConfig(event) as unknown as {
-    yomi: { url: string; workspaceId: string; readKey: string; siteUrl: string };
+    yomi: { url: string; workspaceId: string; readKey: string; siteUrl: string; sitemap: object | null };
     public: { yomi: { routePrefix: string } };
   };
   const url = getRequestURL(event);
   if (url.pathname.startsWith("/_nuxt/") || url.pathname.startsWith("/_yomi/")) return;
   // サイト自身のページとモジュールのルートには、CMS のリダイレクトを当てない（R26）
   if (isProtected(url.pathname, protection)) return;
+  // 分けたサイトマップは、数が記事で変わるので、守るパスの一覧には入っていない
+  if (config.yomi.sitemap && isSitemapPath(event.path.split("?")[0] ?? "")) return;
   const id = Object.hasOwn(queries, REDIRECTS_QUERY) ? queries[REDIRECTS_QUERY] : undefined;
   if (!id || !config.yomi.readKey || !config.yomi.siteUrl) return;
   let rules: Map<string, PathRule>;
