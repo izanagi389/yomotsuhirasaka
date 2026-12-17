@@ -15,6 +15,7 @@ pub mod chunk;
 pub mod index;
 pub mod query;
 pub mod related;
+pub mod site;
 pub mod switch;
 
 use anyhow::{Result, bail};

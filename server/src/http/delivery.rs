@@ -124,7 +124,7 @@ fn denied(d: Denied) -> ApiError {
 }
 
 /// キーを照合し、回数制限を数える。`scopes` のどれかを持つキーだけを通す（呼ぶ側が、操作に要るものを確かめる）。
-async fn authenticate(
+pub(super) async fn authenticate(
     state: &AppState,
     ip: IpAddr,
     headers: &HeaderMap,
@@ -180,7 +180,7 @@ fn shared_cacheable(state: &AppState, grant: &Grant) -> bool {
 }
 
 /// クエリの実行枠を取る。少しの間だけ待ち、空かなければ断る。
-async fn query_slots(
+pub(super) async fn query_slots(
     state: &AppState,
     ws: Uuid,
 ) -> Result<(OwnedSemaphorePermit, OwnedSemaphorePermit), ApiError> {

@@ -47,6 +47,7 @@ pub mod admin_workspaces;
 pub mod delivery;
 pub mod error;
 pub mod extract;
+mod mcp;
 pub mod media_serve;
 pub mod realtime;
 pub mod serve;
@@ -1029,6 +1030,7 @@ pub fn router(state: AppState) -> Router {
         .route("/ws/{ws}/graphql", get(delivery::get).post(delivery::post))
         .route("/ws/{ws}/graphql/queries", post(delivery::register))
         .route("/ws/{ws}/preview", get(delivery::preview_info))
+        .route("/ws/{ws}/mcp", post(mcp::post))
         .nest("/api/admin", admin)
         .route("/admin", get(admin_ui::root_redirect))
         .route("/admin/", get(admin_ui::index))

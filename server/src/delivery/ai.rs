@@ -334,6 +334,25 @@ pub struct CatalogItem {
     pub updated_at: String,
 }
 
+/// 記事の、目録と同じ項目。素材にならない記事では None。
+pub fn catalog_item(manifest: &Manifest, e: &Entry) -> Option<CatalogItem> {
+    if !is_material(manifest, e) {
+        return None;
+    }
+    let ai = manifest
+        .content_type(&e.content_type)?
+        .ai_markdown
+        .as_ref()?;
+    Some(CatalogItem {
+        entry_id: e.id,
+        content_type: e.content_type.clone(),
+        url: e.url.clone(),
+        title: text_of(&e.fields, &ai.title).map(str::to_owned),
+        locale: e.locale.clone(),
+        updated_at: e.published_at.clone(),
+    })
+}
+
 /// 目録の行: (記事のID, コンテンツタイプ, URL, 見出し, 更新日時)
 type CatalogRow = (Uuid, String, Option<String>, Option<String>, String);
 
