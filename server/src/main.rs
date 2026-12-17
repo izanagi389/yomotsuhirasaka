@@ -606,8 +606,10 @@ fn create_server_admin_main(config_path: &Path, email: &str, password_stdin: boo
 
 fn init_logging(level: &str) {
     use tracing_subscriber::field::MakeExt as _;
-    let filter = tracing_subscriber::EnvFilter::try_new(format!("yomi_server={level},warn"))
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    // rmcp は、相手が決める文字列（リクエストの id やメソッドの名前）を warn に書くので、error だけにする（原則7）
+    let filter =
+        tracing_subscriber::EnvFilter::try_new(format!("yomi_server={level},rmcp=error,warn"))
+            .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
     let ansi = std::io::IsTerminal::is_terminal(&std::io::stderr());
     tracing_subscriber::fmt()
         .fmt_fields(

@@ -10,3 +10,6 @@ mod resolvers;
 pub mod schema;
 pub mod sitemap;
 pub mod validate;
+
+/// 一覧の `offset` の上限（配信APIと MCP）。
+pub const MAX_OFFSET: i64 = 100_000;

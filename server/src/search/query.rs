@@ -28,7 +28,7 @@ use sha2::{Digest as _, Sha256};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
-use super::access;
+use super::access::{self, Audience};
 use crate::budget::{self, Embedded};
 use crate::config::{Config, LlmConfig};
 use crate::db::Ident;
@@ -141,19 +141,26 @@ impl std::error::Error for Unavailable {}
 /// 検索の結果の行（記事のID・ロケール・アンカー・パンくず・本文・点数）。
 type HitRow = (Uuid, String, Option<String>, Vec<String>, String, f64);
 
+/// 検索の条件。
+pub struct Request<'a> {
+    pub workspace_id: Uuid,
+    pub manifest: &'a Manifest,
+    pub text: &'a str,
+    pub locale: &'a str,
+    pub first: i64,
+    pub mode: Mode,
+    pub audience: Audience,
+}
+
 /// 検索する。`tx` は、ワークスペースのロールとスキーマに切り替えた読み取りのトランザクション。
-#[allow(clippy::too_many_arguments)]
 pub async fn search(
     services: &Services<'_>,
     tx: &mut Transaction<'static, Postgres>,
-    manifest: &Manifest,
-    text: &str,
-    locale: &str,
-    first: i64,
-    mode: Mode,
+    req: &Request<'_>,
     // `query_embedding` で先に作った検索語の埋め込み（ベクトル検索を使わなければ、なくてよい）
     vector: Option<Vec<f32>>,
 ) -> Result<Outcome> {
+    let mode = req.mode;
     // 設定の上で、それぞれの検索が使えるか
     // ベクトル検索は、ワークスペースが今使っているモデルで行う（モデルの切り替えの途中は旧モデル。`super::switch`）
     let serving = super::switch::serving(services.embedding, tx).await?;
@@ -174,8 +181,8 @@ pub async fn search(
         vector: available(vector_setup.is_some()),
         keyword: available(keyword_schema.is_some()),
     };
-    let first = first.clamp(0, MAX_FIRST);
-    let masked = masked_query(text);
+    let first = req.first.clamp(0, MAX_FIRST);
+    let masked = masked_query(req.text);
     if first == 0 || masked.trim().is_empty() {
         return Ok(out);
     }
@@ -184,11 +191,12 @@ pub async fn search(
         Mode::Hybrid => ((first * 3).max(MIN_CANDIDATES), false),
         _ => (first, true),
     };
-    let (types, keys) = access::current_keys(manifest);
+    let (types, keys) = req.audience.keys(req.manifest);
     let target = Target {
         types: &types,
         keys: &keys,
-        locale,
+        audience: req.audience,
+        locale: req.locale,
         untranslated: None,
         limit,
         per_entry,
@@ -330,7 +338,8 @@ pub async fn fragments(
         _ => None,
     };
     let keyword_schema = super::keyword_schema(tx).await?;
-    let (types, keys) = access::current_keys(manifest);
+    let audience = Audience::Site;
+    let (types, keys) = audience.keys(manifest);
     let limit = i64::try_from(k)
         .unwrap_or(i64::MAX)
         .saturating_mul(4)
@@ -340,6 +349,7 @@ pub async fn fragments(
     let mut targets = vec![Target {
         types: &types,
         keys: &keys,
+        audience,
         locale,
         untranslated: None,
         limit,
@@ -349,6 +359,7 @@ pub async fn fragments(
         targets.push(Target {
             types: &types,
             keys: &keys,
+            audience,
             locale: &manifest.default_locale,
             untranslated: Some(locale),
             limit,
@@ -443,6 +454,8 @@ fn fuse_chunks(vector: Vec<HitRow>, keyword: Vec<HitRow>, k: usize) -> Vec<Fused
 struct Target<'a> {
     types: &'a [String],
     keys: &'a [String],
+    /// 渡す相手（`types`・`keys` も、この相手のもの。[`Audience::keys`]）。
+    audience: Audience,
     locale: &'a str,
     /// 既定のロケールへのフォールバックで、このロケールの翻訳がある記事を除くか（[`access::untranslated`]）。
     untranslated: Option<&'a str>,
@@ -573,13 +586,14 @@ async fn vector_candidates(
     }
     let visible = access::visible_embedded(1, 2, 3, 4, 5);
     let untranslated = access::untranslated(8);
+    let audience = t.audience.condition();
     let distance = format!(
         "(x.embedding::{vs}.vector({d})) OPERATOR({vs}.<=>) (($6::real[])::{vs}.vector({d}))"
     );
     let sql = format!(
         "SELECT {COLUMNS}, (1 - ({distance}))::float8 AS score
          FROM search_embeddings x, search_chunks c, entries e
-         WHERE {visible} AND {untranslated}
+         WHERE {visible} AND {untranslated} AND {audience}
          ORDER BY {distance}
          LIMIT $7"
     );
@@ -617,7 +631,8 @@ async fn keyword_candidates(
     let columns =
         format!("{COLUMNS}, {bs}.bigm_similarity(lower($4), lower(c.content))::float8 AS score");
     let from_where = format!(
-        "FROM search_chunks c, entries e WHERE {visible} AND {untranslated} AND {}",
+        "FROM search_chunks c, entries e WHERE {visible} AND {untranslated} AND {} AND {}",
+        t.audience.condition(),
         likes.join(" AND ")
     );
     let sql = ranked(&columns, &from_where, t.per_entry, 5);

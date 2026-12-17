@@ -92,6 +92,40 @@ pub fn current_keys(manifest: &Manifest) -> (Vec<String>, Vec<String>) {
         .unzip()
 }
 
+/// 検索の結果を渡す相手。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Audience {
+    /// 利用者のサイト（配信APIの `search` と、質問応答）。
+    Site,
+    /// 外部のAI（MCP）。AI向けの素材になる記事だけを渡す（07-ai-delivery.md「MCP」、INV-MCP-01）。
+    AiMaterials,
+}
+
+impl Audience {
+    /// 相手に渡してよいコンテンツタイプだけの、今のスキーマの並び（[`current_keys`]）。
+    pub fn keys(self, manifest: &Manifest) -> (Vec<String>, Vec<String>) {
+        let (types, keys) = current_keys(manifest);
+        types
+            .into_iter()
+            .zip(keys)
+            .filter(|(name, _)| match self {
+                Self::Site => true,
+                Self::AiMaterials => manifest
+                    .content_type(name)
+                    .is_some_and(|ct| ct.ai_markdown.is_some()),
+            })
+            .unzip()
+    }
+
+    /// [`visible`] に加える、記事 `e` の条件。
+    pub fn condition(self) -> &'static str {
+        match self {
+            Self::Site => "true",
+            Self::AiMaterials => "e.include_in_ai_materials",
+        }
+    }
+}
+
 /// 見せてよいチャンクの条件。`c` は `search_chunks`、`e` は `entries`。
 /// 引数: `{types}`・`{keys}` に今のスキーマの並び（[`current_keys`]）、`{locale}` にロケールのパラメーターの番号を入れて使う。
 /// キーワード検索はこれだけを使い、ベクトル検索は [`visible_embedded`] を使う。

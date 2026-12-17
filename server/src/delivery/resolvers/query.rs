@@ -9,6 +9,7 @@ use uuid::Uuid;
 use yomi_schema::delivery::list_filter::{ListSpec, ORDER_BY_ARG, WHERE_ARG};
 use yomi_schema::delivery::resolve::{FieldResolver, QueryField as Q};
 
+use super::super::MAX_OFFSET;
 use super::super::ai;
 use super::super::data;
 use super::super::list_filter;
@@ -16,6 +17,7 @@ use super::super::sitemap;
 use super::{empty_list, internal, list_of, request, resolver};
 use crate::content::{corrections, redirects};
 use crate::schema::manifest::{ContentType, FieldType, Manifest};
+use crate::search::access::Audience;
 use crate::search::query::{self as search, Availability, Outcome as SearchOutcome};
 use yomi_schema::delivery::enums::SearchMode;
 use yomi_schema::delivery::limits::SITEMAP_LIMIT;
@@ -24,8 +26,6 @@ use yomi_schema::names::{
     URL_ARG,
 };
 
-/// 一覧の `offset` の上限。
-const MAX_OFFSET: i64 = 100_000;
 /// 訂正フィードの件数の上限。
 const FEED_LIMIT: i64 = 100;
 
@@ -219,42 +219,21 @@ fn search_entries(manifest: Arc<Manifest>) -> FieldResolver {
                 return nothing();
             };
             held.rollback().await.map_err(|e| internal(e.into()))?;
-            let setup = crate::workspace_llm::embedding(
-                &app.pool,
-                &app.keys,
-                &app.config,
-                req.workspace_id,
+            let (tx, result) = crate::search::site::search(
+                app,
+                db,
+                &search::Request {
+                    workspace_id: req.workspace_id,
+                    manifest: &manifest,
+                    text: &text,
+                    locale: &locale,
+                    first,
+                    mode,
+                    audience: Audience::Site,
+                },
             )
             .await
             .map_err(internal)?;
-            let services = search::Services {
-                pool: &app.pool,
-                config: &app.config,
-                embedding: setup.as_ref().map(|s| &s.llm),
-                egress: app.egress.as_ref(),
-                cache: &app.search_cache,
-                query_budget: crate::budget::Kind::VisitorEmbedding,
-            };
-            let mut tx = crate::workspace_db::begin_owned(&app.pool, db)
-                .await
-                .map_err(internal)?;
-            let mut vector = Ok(None);
-            if mode != SearchMode::Keyword && first > 0 {
-                let masked = search::masked_query(&text);
-                (tx, vector) =
-                    search::query_embedding(&services, db, tx, req.workspace_id, &masked)
-                        .await
-                        .map_err(internal)?;
-            }
-            let result = match vector {
-                Ok(vector) => {
-                    search::search(
-                        &services, &mut tx, &manifest, &text, &locale, first, mode, vector,
-                    )
-                    .await
-                }
-                Err(e) => Err(e),
-            };
             *guard = Some(tx);
             match result {
                 Ok(out) => Ok(Some(FieldValue::owned_any(out))),
