@@ -27,13 +27,13 @@ pub use resolve::{NoResolvers, Resolvers};
 
 use crate::manifest::{ContentType, Manifest};
 use crate::names::{
-    self, AI_CATALOG_FIELD, AI_CATALOG_ITEM_TYPE, AI_MARKDOWN_BY_URL_FIELD,
+    self, AFTER_ARG, AI_CATALOG_FIELD, AI_CATALOG_ITEM_TYPE, AI_MARKDOWN_BY_URL_FIELD,
     AI_TRAINING_OPT_OUTS_FIELD, CORRECTION_FEED_ITEM_TYPE, CORRECTIONS_FIELD, FIRST_ARG, ID_ARG,
     JSON_SCALAR, LIMIT_ARG, LOCALE_ARG, MODE_ARG, OFFSET_ARG, QUERY_TYPE, REDIRECT_TYPE,
-    REDIRECTS_FIELD, SEARCH_FIELD, SEARCH_MODE_TYPE, SEARCH_RESULT_TYPE, SLUG_ARG, TEXT_ARG,
-    URL_ARG,
+    REDIRECTS_FIELD, SEARCH_FIELD, SEARCH_MODE_TYPE, SEARCH_RESULT_TYPE, SITEMAP_ENTRY_TYPE,
+    SITEMAP_FIELD, SLUG_ARG, TEXT_ARG, URL_ARG,
 };
-use limits::SEARCH_MAX_FIRST;
+use limits::{SEARCH_MAX_FIRST, SITEMAP_LIMIT};
 use list_filter::{ListSpec, ORDER_BY_ARG, WHERE_ARG};
 use resolve::{QueryField as Q, Resolve};
 use values::{field, id_nn, string, string_nn, strings_nn};
@@ -108,6 +108,19 @@ fn cms_root_fields(r: &dyn Resolvers, query: Object) -> Object {
         )
 }
 
+/// サイトマップを作るための一覧（INV-PUB-08）。続きは、前の回の最後の記事の ID を `after` に渡して取る。
+fn sitemap_field(r: &dyn Resolvers) -> Field {
+    field(
+        r,
+        SITEMAP_FIELD,
+        TypeRef::named_nn_list_nn(SITEMAP_ENTRY_TYPE),
+        Resolve::Query(Q::Sitemap),
+    )
+    .argument(InputValue::new(LIMIT_ARG, TypeRef::named(TypeRef::INT)))
+    .argument(InputValue::new(AFTER_ARG, TypeRef::named(TypeRef::ID)))
+    .description(format!("Published entries of all locales for building a sitemap, ordered by entry ID. At most {SITEMAP_LIMIT} at a time; pass the last `entryId` as `after` to get the next ones."))
+}
+
 /// コンテンツタイプのルートのフィールド（1件・スラッグで1件・一覧）。
 /// `spec` があれば、一覧に絞り込みと並べ替えの引数を置く（入力の型は [`build`] が登録する）。
 fn content_type_root_fields(
@@ -170,9 +183,9 @@ fn list_specs(manifest: &Manifest) -> Vec<Option<ListSpec>> {
         .collect()
 }
 
-/// 回答API（M4）を置けるか。今は名前がぶつかるテンプレートをデプロイの時点で止めるが、それより前に適用された
-/// テンプレートが `answer` という名前を使っていれば、そのワークスペースでは置かない（配信を止めない）。
-fn answer_free(manifest: &Manifest) -> bool {
+/// 後から加えたルートのフィールド（回答API、サイトマップ）を置けるか。今は名前がぶつかるテンプレートをデプロイの時点で
+/// 止めるが、それより前に適用されたテンプレートが `name` を使っていれば、そのワークスペースでは置かない（配信を止めない）。
+fn root_field_free(manifest: &Manifest, name: &str) -> bool {
     !manifest.content_types.iter().any(|ct| {
         [
             names::single(&ct.name),
@@ -180,7 +193,7 @@ fn answer_free(manifest: &Manifest) -> bool {
             names::list(&ct.name),
         ]
         .iter()
-        .any(|n| n == names::ANSWER_FIELD)
+        .any(|n| n == name)
     })
 }
 
@@ -201,8 +214,11 @@ fn schema_types(manifest: &Manifest, r: &dyn Resolvers) -> Vec<Type> {
     for (ct, spec) in manifest.content_types.iter().zip(&specs) {
         query = content_type_root_fields(r, query, ct, spec.as_ref());
     }
-    if answer_free(manifest) {
+    if root_field_free(manifest, names::ANSWER_FIELD) {
         query = query.field(answer::answer_field(r));
+    }
+    if root_field_free(manifest, SITEMAP_FIELD) {
+        query = query.field(sitemap_field(r));
     }
     let subscription =
         Subscription::new(names::SUBSCRIPTION_TYPE).field(answer::answer_stream_field(r));
@@ -220,6 +236,7 @@ fn schema_types(manifest: &Manifest, r: &dyn Resolvers) -> Vec<Type> {
         values::deleted_anchor_type(r).into(),
         values::correction_feed_item_type(r).into(),
         values::catalog_item_type(r).into(),
+        values::sitemap_entry_type(r).into(),
         values::search_result_type(r).into(),
         values::search_hit_type(r).into(),
         values::search_availability_type().into(),
@@ -295,5 +312,21 @@ mod tests {
         let sdl = schema.sdl();
         assert!(sdl.contains("type Query"));
         assert!(sdl.contains("answerStream("));
+        assert!(sdl.contains("sitemap(limit: Int, after: ID): [YomiSitemapEntry!]!"));
+    }
+
+    /// サイトマップを加える前に `sitemap` という名前のコンテンツタイプを適用していても、配信を止めない。
+    #[test]
+    fn a_content_type_named_like_a_later_root_field_keeps_its_queries() {
+        let mut m = sample();
+        let mut named = m.content_types[0].clone();
+        named.name = "sitemap".into();
+        m.content_types.push(named);
+        let sdl = build(&m, &NoResolvers, true, LIMITS)
+            .expect("schema builds")
+            .sdl();
+        assert!(sdl.contains("sitemap(id: ID!, locale: String): Sitemap"));
+        assert!(!sdl.contains("[YomiSitemapEntry!]!"));
+        assert!(!names::problems(&m).is_empty(), "新しいデプロイでは止める");
     }
 }

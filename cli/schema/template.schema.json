@@ -276,6 +276,10 @@
             }
           ]
         },
+        "sitemap": {
+          "description": "サイトマップの一覧に、このタイプの公開中の記事を載せるか（05-urls-and-redirects.md「サイトマップ」）。既定は載せる。",
+          "type": "boolean"
+        },
         "listLimit": {
           "description": "一覧のフィールドで1回に取得できる件数の上限。",
           "type": "integer",

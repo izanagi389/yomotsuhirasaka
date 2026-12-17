@@ -58,6 +58,7 @@ pub enum Resolve<'a> {
     DeletedAnchor(DeletedAnchorField),
     CorrectionFeedItem(CorrectionFeedItemField),
     AiCatalogItem(AiCatalogItemField),
+    SitemapEntry(SitemapEntryField),
     SearchResult(SearchResultField),
     SearchHit(SearchHitField),
     SearchMatch(SearchMatchField),
@@ -84,6 +85,7 @@ pub enum QueryField<'a> {
     AiCatalog,
     AiMarkdownByUrl,
     AiTrainingOptOuts,
+    Sitemap,
     Search,
     Answer,
     /// IDで1件。
@@ -187,6 +189,16 @@ pub enum AiCatalogItemField {
     Title,
     Locale,
     UpdatedAt,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SitemapEntryField {
+    EntryId,
+    ContentType,
+    Locale,
+    Url,
+    LastModified,
+    Alternates,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

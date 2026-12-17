@@ -1,4 +1,4 @@
-//! CMSが決める値の型（画像・訂正・検索・関連記事・リダイレクト・目録）のリゾルバー。親の値から取り出すだけで、DB を読まない。
+//! CMSが決める値の型（画像・訂正・検索・関連記事・リダイレクト・目録・サイトマップ）のリゾルバー。親の値から取り出すだけで、DB を読まない。
 
 use async_graphql::Value as GqlValue;
 use async_graphql::dynamic::FieldFuture;
@@ -8,13 +8,14 @@ use yomi_schema::delivery::resolve::{
     AiCatalogItemField as Ai, AlternateField as Alt, CorrectionFeedItemField as Feed,
     CorrectionField as Cor, DeletedAnchorField as Del, FieldResolver, ImageField as Img,
     RedirectField as Red, RelatedEntryField as Rel, SearchHitField as HitField,
-    SearchMatchField as MatchField, SearchResultField as Res,
+    SearchMatchField as MatchField, SearchResultField as Res, SitemapEntryField as Map,
 };
 
 use yomi_schema::names::{FORMAT_ARG, WIDTH_ARG};
 
 use super::super::ai::CatalogItem;
-use super::super::data::{DeliveredImage, Entry};
+use super::super::data::{Alternate, DeliveredImage};
+use super::super::sitemap::SitemapEntry;
 use super::{count, enum_value, id, items, optional_text, request, resolver, strings, text, value};
 use crate::content::corrections::{Correction, DeletedAnchor, FeedItem};
 use crate::content::redirects::Rule;
@@ -23,9 +24,9 @@ use crate::search::query::{Availability, Hit, Match, Outcome as SearchOutcome};
 
 pub(super) fn alternate(f: Alt) -> FieldResolver {
     match f {
-        Alt::Id => value::<Entry, _>(|e| Some(id(e.id))),
-        Alt::Locale => value::<Entry, _>(|e| Some(text(&e.locale))),
-        Alt::Url => value::<Entry, _>(|e| Some(text(&e.url))),
+        Alt::Id => value::<Alternate, _>(|a| Some(id(a.id))),
+        Alt::Locale => value::<Alternate, _>(|a| Some(text(&a.locale))),
+        Alt::Url => value::<Alternate, _>(|a| Some(text(&a.url))),
     }
 }
 
@@ -125,6 +126,17 @@ pub(super) fn catalog_item(f: Ai) -> FieldResolver {
         Ai::Title => value::<CatalogItem, _>(|i| optional_text(i.title.as_ref())),
         Ai::Locale => value::<CatalogItem, _>(|i| Some(text(&i.locale))),
         Ai::UpdatedAt => value::<CatalogItem, _>(|i| Some(text(&i.updated_at))),
+    }
+}
+
+pub(super) fn sitemap_entry(f: Map) -> FieldResolver {
+    match f {
+        Map::EntryId => value::<SitemapEntry, _>(|e| Some(id(e.entry_id))),
+        Map::ContentType => value::<SitemapEntry, _>(|e| Some(text(&e.content_type))),
+        Map::Locale => value::<SitemapEntry, _>(|e| Some(text(&e.locale))),
+        Map::Url => value::<SitemapEntry, _>(|e| Some(text(&e.url))),
+        Map::LastModified => value::<SitemapEntry, _>(|e| Some(text(&e.last_modified))),
+        Map::Alternates => items::<SitemapEntry, _, _>(|e| &e.alternates),
     }
 }
 

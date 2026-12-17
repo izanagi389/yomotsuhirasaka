@@ -49,6 +49,7 @@ impl Resolvers for ServerResolvers {
             Resolve::DeletedAnchor(f) => values::deleted_anchor(f),
             Resolve::CorrectionFeedItem(f) => values::correction_feed_item(f),
             Resolve::AiCatalogItem(f) => values::catalog_item(f),
+            Resolve::SitemapEntry(f) => values::sitemap_entry(f),
             Resolve::SearchResult(f) => values::search_result(f),
             Resolve::SearchHit(f) => values::search_hit(f),
             Resolve::SearchMatch(f) => values::search_match(f),

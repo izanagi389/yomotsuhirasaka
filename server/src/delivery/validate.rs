@@ -29,6 +29,8 @@ fn placeholder(ty: &Type) -> Value {
             "Int" => Value::from(0),
             "Float" => Value::from(0.0),
             "Boolean" => Value::Bool(false),
+            // 形を確かめる引数（`sitemap` の `after`、参照での絞り込み）があるので、どの記事でもない ID にする
+            "ID" => Value::String(Uuid::nil().to_string()),
             _ => Value::String(String::new()),
         },
     }

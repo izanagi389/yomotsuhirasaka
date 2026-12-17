@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 use yomi_server::answer::{Source, cache};
 use yomi_server::content::{corrections, entries, freshness, redirects, translations};
-use yomi_server::delivery::{ai, data};
+use yomi_server::delivery::{ai, data, sitemap};
 use yomi_server::schema::manifest::Manifest;
 use yomi_server::search::{access, related};
 use yomi_server::worker;
@@ -222,7 +222,7 @@ async fn surfaces(
     let list = data::list(&mut tx, "post", "ja", &Default::default(), 50, 0).await;
     seen.insert("一覧", has(list.unwrap()));
     let list = data::alternates(&mut tx, group, en).await.unwrap();
-    seen.insert("他の言語", has(list));
+    seen.insert("他の言語", list.iter().any(|a| a.id == id));
     let list = data::resolve_groups(&mut tx, "post", "ja", &[group]).await;
     seen.insert("参照", has(list.unwrap()));
     let list = data::by_ids(&mut tx, &[id]).await.unwrap();
@@ -242,6 +242,13 @@ async fn surfaces(
     seen.insert("目録", items.iter().any(|i| i.entry_id == id));
     let urls = ai::training_opt_outs(&mut tx).await.unwrap();
     seen.insert("学習の拒否の一覧", urls.iter().any(|u| u == url));
+    let map = sitemap::list(&mut tx, manifest, 50, None).await.unwrap();
+    seen.insert("サイトマップ", map.iter().any(|e| e.entry_id == id));
+    let en_links = map.iter().filter(|e| e.entry_id == en);
+    seen.insert(
+        "サイトマップの他の言語",
+        en_links.flat_map(|e| &e.alternates).any(|a| a.id == id),
+    );
     // 関連記事: 固定と候補の両方に入れてある
     let picked = related::pick(&mut tx, other, 10).await.unwrap();
     seen.insert("関連記事", picked.iter().any(|p| p.entry_id == id));

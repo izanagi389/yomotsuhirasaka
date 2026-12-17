@@ -149,6 +149,19 @@ AI 向けの目録の1件です（ルートの `aiCatalog`、更新の新しい�
 | `locale` | `String!` | ロケール |
 | `updatedAt` | `String!` | 今の版を公開した日時 |
 
+### `YomiSitemapEntry`
+
+サイトマップを作るための一覧の1件です（ルートの `sitemap`）。
+
+| フィールド | 型 | 内容 |
+|---|---|---|
+| `entryId` | `ID!` | 記事の ID。続きを取るときに `after` に渡します |
+| `contentType` | `String!` | コンテンツタイプの名前 |
+| `locale` | `String!` | ロケール |
+| `url` | `String!` | 公開 URL |
+| `lastModified` | `String!` | 今の版を公開した日時（「訂正として公開」を含む。「確認済みとして記録」では変わりません） |
+| `alternates` | `[YomiAlternate!]!` | 同じ記事の、ほかのロケールの公開中の翻訳 |
+
 ### `YomiRedirect`
 
 リダイレクトの1件です（ルートの `redirects`）。
@@ -270,12 +283,35 @@ query ($category: String) {
 | `aiCatalog(locale, limit, offset)` | AI 向けの目録 |
 | `aiMarkdownByUrl(url)` | 公開 URL から記事の Markdown 版 |
 | `aiTrainingOptOuts` | 学習への利用を拒否した記事の URL |
+| `sitemap(limit, after)` | [サイトマップ](#サイトマップ)を作るための、公開中の記事の一覧（すべてのロケール） |
 | `search(text, locale, mode, first)` | サイト内検索。`mode` は `HYBRID`（既定）、`VECTOR`、`KEYWORD`、`first` は50まで、`text` は500文字まで。検索語を URL に載せない（プロキシやアクセスログに残さない）ため、POST でだけ実行できる（GET は `search_requires_post`） |
 | `answer`、`answerStream` | [回答API](answer-api.md) |
 
 検索の応答の `vectorSearch` と `keywordSearch` の値は [`YomiSearchAvailability`](#yomisearchavailability) を見てください。
 
 非公開、削除、対象外の記事は、返すたびに今の状態と照合して落とします。
+
+### サイトマップ
+
+CMS は `sitemap.xml` を作りません。`sitemap` で公開中の記事の URL を取り、サイトの側で作ります。
+
+```graphql
+query Sitemap($after: ID) {
+  sitemap(after: $after) {
+    entryId
+    url
+    lastModified
+    alternates { locale url }
+  }
+}
+```
+
+- 1回に返すのは1,000件までです（`limit` で減らせます）。続きは、最後の記事の `entryId` を `after` に渡して取り、空の一覧が返るまで繰り返します。途中で記事が非公開になっても、残りの記事に抜けや重なりは出ません。
+- ロケールが多いサイトや URL が長いサイトで `response_too_large` になるときは、`limit` を小さくしてください。
+- 並びは記事の ID の順で、新しい順ではありません。
+- `alternates` に、その記事自身は入りません。`hreflang` のリンクを書くときは、自身の `locale` と `url` も足してください。
+- 載せないコンテンツタイプは、テンプレートで `"sitemap": false` にします（[テンプレートと CLI](templates-and-cli.md)）。記事ごとに外す設定はありません。
+- トップページなど、CMS にないページの URL は、サイトの側で足してください。
 
 ## 上限
 
