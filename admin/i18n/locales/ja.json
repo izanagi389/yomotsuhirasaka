@@ -180,6 +180,9 @@
     "hook_failed": "テンプレートの公開前のフックに問題があり、公開できませんでした。テンプレートの開発者に直してもらってください。",
     "reference_cycle": "親をたどると、この記事に戻ってしまうため、公開できません。別の親を選んでください。",
     "reference_too_deep": "この記事か、その下の記事の親が10を超えるため、公開できません。もっと上の階層の親を選んでください。",
+    "invalid_unpublish_at": "公開を終える日時を確かめてください。これから5年以内で、公開を予約している場合は公開する時刻より後にします。",
+    "nothing_to_unpublish": "公開中でも公開の予約中でもない記事には、公開の終了を予約できません。",
+    "no_unpublish_schedule": "取り消せる公開の終了の予約がありません。画面を読み直してください。",
     "schema_not_deployed": "このワークスペースには、まだスキーマが適用されていません。",
     "unsupported_media_type": "この形式の画像は使えません。",
     "invalid_image": "画像を読み込めませんでした。",
@@ -314,6 +317,7 @@
     "untitled": "（無題）",
     "published": "公開中",
     "draft": "下書き",
+    "endsAt": "{at} に公開終了",
     "requiredToPublish": "公開に必要です",
     "slugHint": "英小文字・数字・ハイフンだけが使えます。公開URLに使われます。",
     "chooseReference": "記事を選ぶ…",
@@ -385,6 +389,7 @@
     "correctionDescription": "誤りの訂正として公開します。訂正があったことと、影響したセクションが公開されます。変更前の本文や差分は公開されません。",
     "checking": "確認しています…",
     "notSaved": "保存していない変更があるため、確認できません。保存の状態を確かめてください。",
+    "changedByOthers": "まだ完了していません。確認している間に、ほかの人がこの記事を保存しました。いまの内容を確かめてから、もう一度押してください。",
     "problems": "公開できない理由",
     "required": "「{field}」を入力してください。",
     "missingAlt": "代替テキストのない画像",
@@ -677,6 +682,8 @@
         "schedule_cancelled_by_correction": "訂正による予約の取り消し",
         "schedule_failed": "予約公開の失敗",
         "scheduled": "予約公開",
+        "unpublish_scheduled": "公開の終了の予約",
+        "unpublish_schedule_cancelled": "公開の終了の予約の取り消し",
         "verified": "確認済みの記録",
         "related_changed": "関連記事の固定・除外の変更",
         "restored": "削除した記事を復元",
@@ -1047,6 +1054,7 @@
     "reschedule": "予約し直す",
     "cancel": "予約を取り消す",
     "failed": "{at} の予約公開は、公開できないまま24時間たったため失敗しました（{reason}）。",
+    "failedByEnd": "{at} の予約公開は、公開できないまま公開を終える日時を過ぎたため、公開しませんでした。",
     "cancelledByCorrection": "訂正として公開したため、{at} の予約は取り消されました。",
     "errors": {
       "url_taken": "公開URLが、公開中の別の記事と重なっています",
@@ -1054,8 +1062,23 @@
       "entry_not_found": "記事が見つかりません",
       "cannot_publish": "公開できません",
       "reference_cycle": "親をたどると、この記事に戻ります",
-      "reference_too_deep": "この記事か、その下の記事の親が10を超えます"
+      "reference_too_deep": "この記事か、その下の記事の親が10を超えます",
+      "unpublish_time_passed": "公開できないまま、公開を終える日時を過ぎました"
     }
+  },
+  "unpublishSchedule": {
+    "menu": "公開の終了を予約…",
+    "title": "公開の終了の予約",
+    "description": "決めた日時に、記事を自動で非公開にします。下書きと版の履歴は残ります。",
+    "at": "公開を終える日時",
+    "atOptional": "公開を終える日時（任意）",
+    "atHelp": "{zone} の時刻です。過ぎると、記事は公開サイトに出なくなります（5年以内）。",
+    "emptyHelp": "空のままなら、公開を続けます。",
+    "clear": "日時を消す",
+    "confirm": "予約する",
+    "pending": "{at} に公開を終える予約があります。",
+    "change": "日時を変える",
+    "cancel": "終了の予約を取り消す"
   },
   "editLock": {
     "held": "{who} さんが編集中です（{at} から）。閲覧のみです。",
@@ -1619,7 +1642,11 @@
     },
     "scheduleCancel": {
       "title": "予約公開を取り消しますか？",
-      "description": "予約した日時に公開されなくなります。記事の下書きは残ります。"
+      "description": "予約した日時に公開されなくなります。記事の下書きは残ります。公開中でない記事では、公開の終了の予約も取り消します。"
+    },
+    "unpublishScheduleCancel": {
+      "title": "公開の終了の予約を取り消しますか？",
+      "description": "記事は、予約した日時を過ぎても公開されたままになります。"
     },
     "mediaDelete": {
       "title": "このメディアを削除しますか？",

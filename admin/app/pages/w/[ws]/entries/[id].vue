@@ -26,9 +26,11 @@ import SourceDiffDialog from "~/components/entry/SourceDiffDialog.vue";
 import SourceUpdateNotice from "~/components/entry/SourceUpdateNotice.vue";
 import SettingsPanel from "~/components/entry/SettingsPanel.vue";
 import TranslationsPanel from "~/components/entry/TranslationsPanel.vue";
+import UnpublishDialog from "~/components/entry/UnpublishDialog.vue";
+import UnpublishNotice from "~/components/entry/UnpublishNotice.vue";
 import UrlHistoryPanel from "~/components/entry/UrlHistoryPanel.vue";
 import VersionsPanel from "~/components/entry/VersionsPanel.vue";
-import type { Draft, EntryReview, FieldValue, Published, SavedDraft } from "~/utils/content";
+import type { Draft, EntryReview, EntrySchedule, FieldValue, Published, SavedDraft } from "~/utils/content";
 
 const route = useRoute();
 const ws = route.params.ws as string;
@@ -171,9 +173,14 @@ async function onPublished(result: Published) {
   await refreshNuxtData([`schedule:${id}`, `review:${id}`]);
 }
 async function onScheduled() {
-  // 予約すると、開いているレビュー依頼は「予約済み」で閉じる
-  await refreshNuxtData([`schedule:${id}`, `review:${id}`]);
+  // 予約すると、開いているレビュー依頼は「予約済み」で閉じる。公開を終える日時も一緒に決められる
+  await Promise.all([refreshNuxtData([`schedule:${id}`, `review:${id}`]), refreshDraft()]);
 }
+
+// 公開の終了の予約。公開中か、公開の予約の待ちの記事だけに付けられる（予約は ScheduleNotice と同じデータ）
+const unpublishOpen = ref(false);
+const { data: schedule } = useNuxtData<EntrySchedule>(`schedule:${id}`);
+const canSetEnd = computed(() => !!draft.value?.publishedVersionId || !!schedule.value?.open);
 
 // 非公開・削除（確認してから行う）
 const { confirm } = useConfirm();
@@ -278,15 +285,16 @@ onBeforeRouteLeave(async () => {
             <Button size="sm" class="rounded-r-none" :disabled="!editable" data-testid="publish" @click="openPublish(false)">{{ t("publish.button") }}</Button>
             <DropdownMenu>
               <DropdownMenuTrigger as-child>
-                <Button size="sm" class="rounded-l-none border-l border-l-primary-foreground/20 px-2" :disabled="!editable" :aria-label="t('publish.more')">
+                <Button size="sm" class="rounded-l-none border-l border-l-primary-foreground/20 px-2" :aria-label="t('publish.more')">
                   <ChevronDown class="size-4" />
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                <DropdownMenuItem data-testid="publish-schedule" @select="openPublish(false, true)">{{ t("schedule.menu") }}</DropdownMenuItem>
+                <DropdownMenuItem :disabled="!editable" data-testid="publish-schedule" @select="openPublish(false, true)">{{ t("schedule.menu") }}</DropdownMenuItem>
+                <DropdownMenuItem :disabled="!canSetEnd" data-testid="unpublish-schedule" @select="unpublishOpen = true">{{ t("unpublishSchedule.menu") }}</DropdownMenuItem>
                 <template v-if="hasPermission(workspace, 'corrections')">
                   <DropdownMenuSeparator />
-                  <DropdownMenuItem data-testid="publish-correction" @select="openPublish(true)">{{ t("publish.asCorrection") }}</DropdownMenuItem>
+                  <DropdownMenuItem :disabled="!editable" data-testid="publish-correction" @select="openPublish(true)">{{ t("publish.asCorrection") }}</DropdownMenuItem>
                 </template>
               </DropdownMenuContent>
             </DropdownMenu>
@@ -323,7 +331,8 @@ onBeforeRouteLeave(async () => {
               @take-over="takeOver"
             />
             <FormError :error="lock.error.value" />
-            <ScheduleNotice :key="published" :workspace-id="ws" :entry-id="id" :can-publish="canPublish(workspace)" @reschedule="openPublish(false, true)" />
+            <ScheduleNotice :key="published" :workspace-id="ws" :entry-id="id" :can-publish="canPublish(workspace)" @reschedule="openPublish(false, true)" @cancelled="refreshDraft()" />
+            <UnpublishNotice v-if="draft.unpublishAt" :workspace-id="ws" :entry-id="id" :unpublish-at="draft.unpublishAt" :can-publish="canPublish(workspace)" @change="unpublishOpen = true" @cancelled="refreshDraft()" />
             <SourceUpdateNotice :workspace-id="ws" :entry-id="id" @show-diff="sourceDiffOpen = true" />
             <EntryTodoNotice v-if="hasPermission(workspace, 'corrections')" :key="published" :workspace-id="ws" :entry-id="id" @open-tab="openTab" />
             <p v-if="lastPublished" class="rounded-md border p-3 text-sm" role="status">
@@ -495,6 +504,8 @@ onBeforeRouteLeave(async () => {
         @published="onPublished"
         @scheduled="onScheduled"
       />
+
+      <UnpublishDialog v-model:open="unpublishOpen" :workspace-id="ws" :entry-id="id" :unpublish-at="draft.unpublishAt" @changed="refreshDraft()" />
 
       <SourceDiffDialog v-model:open="sourceDiffOpen" :workspace-id="ws" :entry-id="id" :can-reflect="canEdit(workspace)" />
     </template>
