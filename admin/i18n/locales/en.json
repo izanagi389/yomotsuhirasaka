@@ -180,6 +180,9 @@
     "hook_failed": "The template's beforePublish hook has a problem, so the entry could not be published. Ask the template developer to fix it.",
     "reference_cycle": "Following the parents leads back to this entry, so it cannot be published. Choose another parent.",
     "reference_too_deep": "This entry or an entry under it would have more than 10 parents, so it cannot be published. Choose a parent nearer the top.",
+    "invalid_unpublish_at": "Check the end of publication. It must be within five years from now, and after the scheduled publication if there is one.",
+    "nothing_to_unpublish": "The end of publication can be scheduled only for an entry that is published or scheduled to be published.",
+    "no_unpublish_schedule": "There is no scheduled end of publication to remove. Reload the page.",
     "schema_not_deployed": "No schema has been applied to this workspace yet.",
     "unsupported_media_type": "This image format is not supported.",
     "invalid_image": "The image could not be read.",
@@ -314,6 +317,7 @@
     "untitled": "(Untitled)",
     "published": "Published",
     "draft": "Draft",
+    "endsAt": "Ends {at}",
     "requiredToPublish": "Required to publish",
     "slugHint": "Only lowercase letters, digits and hyphens. Used in the public URL.",
     "chooseReference": "Choose an entry…",
@@ -385,6 +389,7 @@
     "correctionDescription": "Publishes this as a correction of an error. The fact of the correction and the affected sections are made public. The previous text and the diff are not.",
     "checking": "Checking…",
     "notSaved": "There are unsaved changes, so this cannot be checked. Check the save status.",
+    "changedByOthers": "Not done yet. Someone else saved this entry while you were reviewing. Check the current content, then try again.",
     "problems": "Why this cannot be published",
     "required": "Fill in \"{field}\".",
     "missingAlt": "Images without alternative text",
@@ -677,6 +682,8 @@
         "schedule_cancelled_by_correction": "Schedule cancelled by a correction",
         "schedule_failed": "Scheduled publish failed",
         "scheduled": "Publish scheduled",
+        "unpublish_scheduled": "End of publication scheduled",
+        "unpublish_schedule_cancelled": "Scheduled end of publication cancelled",
         "verified": "Marked as verified",
         "related_changed": "Related entries changed",
         "restored": "Deleted entry restored",
@@ -1047,6 +1054,7 @@
     "reschedule": "Schedule again",
     "cancel": "Cancel the schedule",
     "failed": "The publication scheduled for {at} failed after 24 hours of retrying ({reason}).",
+    "failedByEnd": "The publication scheduled for {at} did not happen because the end of publication passed before it could be published.",
     "cancelledByCorrection": "The publication scheduled for {at} was cancelled because a correction was published.",
     "errors": {
       "url_taken": "Another published entry uses the same URL",
@@ -1054,8 +1062,23 @@
       "entry_not_found": "The entry was not found",
       "cannot_publish": "Cannot publish",
       "reference_cycle": "Following the parents leads back to this entry",
-      "reference_too_deep": "This entry or an entry under it would have more than 10 parents"
+      "reference_too_deep": "This entry or an entry under it would have more than 10 parents",
+      "unpublish_time_passed": "The end of publication passed before it could be published"
     }
+  },
+  "unpublishSchedule": {
+    "menu": "Schedule the end…",
+    "title": "Schedule the end of publication",
+    "description": "Unpublish the entry automatically at the chosen time. The draft and the version history stay.",
+    "at": "End publication at",
+    "atOptional": "End publication at (optional)",
+    "atHelp": "Time in {zone}. After that time the entry no longer appears on the public site (up to five years ahead).",
+    "emptyHelp": "Leave empty to keep it published.",
+    "clear": "Clear the time",
+    "confirm": "Schedule",
+    "pending": "Publication is scheduled to end at {at}.",
+    "change": "Change the time",
+    "cancel": "Remove the end"
   },
   "editLock": {
     "held": "{who} is editing this entry (since {at}). It is read-only for you.",
@@ -1619,7 +1642,11 @@
     },
     "scheduleCancel": {
       "title": "Cancel the scheduled publication?",
-      "description": "It will not be published at the scheduled time. The draft stays."
+      "description": "It will not be published at the scheduled time. The draft stays. If the entry is not published now, its scheduled end is cancelled too."
+    },
+    "unpublishScheduleCancel": {
+      "title": "Remove the scheduled end of publication?",
+      "description": "The entry will stay published after the scheduled time."
     },
     "mediaDelete": {
       "title": "Delete this media?",

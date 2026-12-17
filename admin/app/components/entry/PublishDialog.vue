@@ -8,6 +8,8 @@
 // 訂正として公開するときは、訂正の説明を定型文と自由記述で書ける（任意。後から版のタブで書き直せる。Q63）。
 // 予約公開（Q78）では、同じ確認の後に公開の時刻を選ぶ。予約のときにサーバーが公開と同じ検査と計算を済ませ、その時点の下書きを
 // 予約版として固定する（訂正は予約できない）。時刻はブラウザのタイムゾーンで入力し、UTC で送る。
+// 公開と予約公開では、公開を終える日時も決められる（「公開の終了の予約」）。いまの予約を入れておき、変えたときだけ送る。
+// 訂正では変えられない（訂正は終了の予約を取り消さない）。
 // 翻訳の記事で原文に未確認の更新があれば知らせ、その場で差分を見て「反映済み」にできる。公開は止めない（Q162, Q164）。
 // AI支援が有効なら、意味の近い他の記事との食い違いを確かめる（ConflictPanel。M4）。結果を待たずに公開できる（INV-BUD-02）。
 import { Input } from "@/components/ui/input";
@@ -17,8 +19,10 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import SourceDiffDialog from "~/components/entry/SourceDiffDialog.vue";
+import UnpublishTimeField from "~/components/entry/UnpublishTimeField.vue";
 import ConflictPanel from "~/components/assist/ConflictPanel.vue";
-import type { CorrectionTemplate, PublishCheck, Published } from "~/utils/content";
+import type { CorrectionTemplate, Draft, PublishCheck, Published } from "~/utils/content";
+import { browserTimeZone, fromLocalInput, toLocalInput } from "~/utils/fieldValues";
 
 const props = defineProps<{
   workspaceId: string;
@@ -39,7 +43,7 @@ const emit = defineEmits<{ published: [result: Published]; scheduled: [] }>();
 
 // 予約の時刻（datetime-local の値。既定は1時間後の分の切り捨て）
 const when = ref("");
-const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+const timeZone = browserTimeZone();
 function defaultWhen(): string {
   const d = new Date(Date.now() + 60 * 60 * 1000);
   d.setSeconds(0, 0);
@@ -47,6 +51,22 @@ function defaultWhen(): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 watch(open, (v) => v && props.schedule && (when.value = defaultWhen()), { immediate: true });
+
+// 公開を終える日時（入力欄の値と、サーバーのいまの予約）
+const endsAt = ref("");
+const currentEnd = ref<string | null>(null);
+/** 公開・予約の本文に足す項目。画面の値がいまの予約と同じなら何も送らない（サーバーは予約を残す）。空にしたら null（取り消す）。 */
+function endChange(): { unpublishAt?: string | null } {
+  return endsAt.value === toLocalInput(currentEnd.value) ? {} : { unpublishAt: fromLocalInput(endsAt.value) };
+}
+const endField = useTemplateRef<InstanceType<typeof UnpublishTimeField>>("endField");
+/** サーバーのいまの予約を読む。欄を変えていなければ欄も合わせる（ほかの人の変更を、古い値で戻さない）。 */
+async function loadEnd(opening: boolean) {
+  const { unpublishAt } = await api.get<Draft>(base.value);
+  const untouched = endsAt.value === toLocalInput(currentEnd.value);
+  currentEnd.value = unpublishAt;
+  if (opening || untouched) endsAt.value = toLocalInput(unpublishAt);
+}
 const { t } = useI18n();
 const api = useApi();
 
@@ -59,6 +79,8 @@ const loading = ref(false);
 const publishing = ref(false);
 const error = ref<unknown>(null);
 const notSaved = ref(false);
+/** 公開を断られ、確認し直したところか（確認の後に、ほかの人が下書きを保存した）。 */
+const changedByOthers = ref(false);
 
 const base = computed(() => `/workspaces/${props.workspaceId}/entries/${props.entryId}`);
 
@@ -82,24 +104,27 @@ const correctionNote = computed(() =>
   templateId.value || noteText.value.trim() ? { templateId: templateId.value || undefined, text: noteText.value.trim() || undefined } : undefined,
 );
 
-async function load() {
+/** 確認の結果を読む。開いたときは、公開を終える日時の欄もいまの予約にする（確認し直すときは、入力した日時を残す）。 */
+async function load(opening = false) {
   loading.value = true;
   error.value = null;
   notSaved.value = false;
+  changedByOthers.value = false;
   check.value = null;
   try {
     if (!(await props.flush())) {
       notSaved.value = true;
       return;
     }
-    check.value = await api.get<PublishCheck>(`${base.value}/publish-check`);
+    const [result] = await Promise.all([api.get<PublishCheck>(`${base.value}/publish-check`), props.correction ? null : loadEnd(opening)]);
+    check.value = result;
   } catch (e) {
     error.value = e;
   } finally {
     loading.value = false;
   }
 }
-watch(open, (v) => v && load(), { immediate: true });
+watch(open, (v) => v && load(true), { immediate: true });
 
 const blocked = computed(() => {
   const c = check.value;
@@ -109,12 +134,12 @@ const blocked = computed(() => {
 const hinted = computed(() => (check.value?.sections ?? []).filter((s) => s.numbersOrLinksChanged));
 
 async function publish() {
-  if (!check.value) return;
+  if (!check.value || endField.value?.confirmComplete() === false) return;
   publishing.value = true;
   error.value = null;
   try {
     if (props.schedule) {
-      await api.put(`${base.value}/schedule`, { revision: check.value.revision, publishAt: new Date(when.value).toISOString() });
+      await api.put(`${base.value}/schedule`, { revision: check.value.revision, publishAt: new Date(when.value).toISOString(), ...endChange() });
       open.value = false;
       emit("scheduled");
       return;
@@ -122,14 +147,18 @@ async function publish() {
     const result = await api.post<Published>(`${base.value}/publish`, {
       revision: check.value.revision,
       correction: props.correction,
+      ...(props.correction ? {} : endChange()),
       ...(props.correction && correctionNote.value ? { correctionNote: correctionNote.value } : {}),
     });
     open.value = false;
     emit("published", result);
   } catch (e) {
     error.value = e;
-    // 確認の後に下書きが変わった: 確認し直す
-    if (e instanceof ApiError && e.code === "revision_conflict") await load();
+    // 確認の後に下書きが変わった: 確認し直し、まだ公開していないことを知らせる
+    if (e instanceof ApiError && e.code === "revision_conflict") {
+      await load();
+      changedByOthers.value = true;
+    }
   } finally {
     publishing.value = false;
   }
@@ -164,6 +193,7 @@ function sectionName(s: { anchor: string | null; title: string | null; field: st
 
       <p v-if="loading" class="text-sm text-muted-foreground">{{ t("publish.checking") }}</p>
       <p v-if="notSaved" class="text-sm text-destructive" role="alert">{{ t("publish.notSaved") }}</p>
+      <p v-if="changedByOthers" class="text-sm text-warning-text" role="alert" data-testid="publish-changed">{{ t("publish.changedByOthers") }}</p>
       <FormError :error="error" />
 
       <div v-if="check" class="grid gap-5 text-sm" data-testid="publish-check">
@@ -239,6 +269,8 @@ function sectionName(s: { anchor: string | null; title: string | null; field: st
         <Input id="schedule-at" v-model="when" type="datetime-local" class="w-fit" required />
         <p class="text-muted-foreground">{{ t("schedule.atHelp", { zone: timeZone }) }}</p>
       </section>
+
+      <UnpublishTimeField v-if="!correction && check" ref="endField" v-model="endsAt" optional />
 
       <DialogFooter>
         <Button variant="outline" @click="open = false">{{ t("common.cancel") }}</Button>

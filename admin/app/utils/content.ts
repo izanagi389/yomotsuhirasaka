@@ -123,6 +123,8 @@ export interface EntrySummary {
   translationGroupId: string;
   revision: number;
   published: boolean;
+  /** 公開を終える日時の予約（なければ null）。 */
+  unpublishAt: string | null;
   updatedAt: string;
   fields: Record<string, FieldValue>;
 }
@@ -162,6 +164,8 @@ export interface Draft {
   translationGroupId: string;
   revision: number;
   publishedVersionId: string | null;
+  /** 公開を終える日時の予約（なければ null）。 */
+  unpublishAt: string | null;
   createdAt: string;
   updatedAt: string;
   fields: Record<string, FieldValue>;

@@ -5,10 +5,10 @@
 // - 最後の予約が、訂正による取り消しか失敗なら知らせる
 // 予約し直し・取り消しは公開できる人だけ（照合はサーバー）。
 import { Button } from "@/components/ui/button";
-import { type EntrySchedule, personLabel } from "~/utils/content";
+import { type EntrySchedule, personLabel, type ScheduleView } from "~/utils/content";
 
 const props = defineProps<{ workspaceId: string; entryId: string; canPublish: boolean }>();
-const emit = defineEmits<{ reschedule: [] }>();
+const emit = defineEmits<{ reschedule: []; cancelled: [] }>();
 const { t, te, locale } = useI18n();
 const api = useApi();
 const { confirm } = useConfirm();
@@ -21,6 +21,14 @@ const notice = computed(() => {
   return !open.value && l && (l.state === "failed" || (l.state === "cancelled" && l.reason === "corrected")) ? l : null;
 });
 const errorText = (code: string | null) => (code && te(`schedule.errors.${code}`) ? t(`schedule.errors.${code}`) : (code ?? ""));
+
+/** 閉じた予約の知らせの文。公開を終える日時を過ぎた失敗は、24時間のやり直しを待たないので文を分ける。 */
+function noticeText(l: ScheduleView): string {
+  const at = formatDateTime(l.publishAt, locale.value);
+  if (l.state !== "failed") return t("schedule.cancelledByCorrection", { at });
+  if (l.lastError === "unpublish_time_passed") return t("schedule.failedByEnd", { at });
+  return t("schedule.failed", { at, reason: errorText(l.lastError) });
+}
 
 const busy = ref(false);
 const actionError = ref<unknown>(null);
@@ -37,6 +45,7 @@ async function cancel() {
   try {
     await api.del(path.value);
     await refresh();
+    emit("cancelled");
   } catch (e) {
     actionError.value = e;
   } finally {
@@ -67,11 +76,7 @@ defineExpose({ refresh });
       </template>
     </div>
     <p v-else-if="notice" class="rounded-md border border-warning/50 bg-warning/10 p-3 text-sm" role="status" data-testid="schedule-notice">
-      {{
-        notice.state === "failed"
-          ? t("schedule.failed", { at: formatDateTime(notice.publishAt, locale), reason: errorText(notice.lastError) })
-          : t("schedule.cancelledByCorrection", { at: formatDateTime(notice.publishAt, locale) })
-      }}
+      {{ noticeText(notice) }}
     </p>
   </div>
 </template>

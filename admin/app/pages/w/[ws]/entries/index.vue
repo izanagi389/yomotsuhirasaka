@@ -159,6 +159,7 @@ async function create() {
                   <svg aria-hidden="true" width="10" height="10" viewBox="0 0 12 12"><path d="M6 0.8L11.2 6L6 11.2L0.8 6Z" fill="currentColor" /></svg>
                   {{ e.published ? t("entries.published") : t("entries.draft") }}
                 </span>
+                <span v-if="e.unpublishAt" class="block text-xs whitespace-nowrap text-muted-foreground" data-testid="entry-ends-at">{{ t("entries.endsAt", { at: formatDateTime(e.unpublishAt, locale) }) }}</span>
               </td>
               <td v-if="manifest.contentTypes.length > 1" class="px-3 py-3 text-muted-foreground">{{ typeLabel(e.contentType, locale, manifest) }}</td>
               <td v-if="manifest.locales.length > 1" class="px-3 py-3 whitespace-nowrap text-muted-foreground">{{ localeName(e.locale, locale) }}</td>
