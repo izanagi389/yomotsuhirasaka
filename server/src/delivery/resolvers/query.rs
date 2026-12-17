@@ -12,13 +12,16 @@ use yomi_schema::delivery::resolve::{FieldResolver, QueryField as Q};
 use super::super::ai;
 use super::super::data;
 use super::super::list_filter;
+use super::super::sitemap;
 use super::{empty_list, internal, list_of, request, resolver};
 use crate::content::{corrections, redirects};
 use crate::schema::manifest::{ContentType, FieldType, Manifest};
 use crate::search::query::{self as search, Availability, Outcome as SearchOutcome};
 use yomi_schema::delivery::enums::SearchMode;
+use yomi_schema::delivery::limits::SITEMAP_LIMIT;
 use yomi_schema::names::{
-    FIRST_ARG, ID_ARG, LIMIT_ARG, LOCALE_ARG, MODE_ARG, OFFSET_ARG, SLUG_ARG, TEXT_ARG, URL_ARG,
+    AFTER_ARG, FIRST_ARG, ID_ARG, LIMIT_ARG, LOCALE_ARG, MODE_ARG, OFFSET_ARG, SLUG_ARG, TEXT_ARG,
+    URL_ARG,
 };
 
 /// 一覧の `offset` の上限。
@@ -33,6 +36,7 @@ pub(super) fn for_field(f: Q<'_>, manifest: &Arc<Manifest>) -> FieldResolver {
         Q::AiCatalog => catalog(manifest.clone()),
         Q::AiMarkdownByUrl => markdown_by_url(manifest.clone()),
         Q::AiTrainingOptOuts => training_opt_outs(),
+        Q::Sitemap => sitemap_entries(manifest.clone()),
         Q::Search => search_entries(manifest.clone()),
         Q::Answer => super::answer::answer(manifest.clone()),
         Q::Single(ct) => single(ct),
@@ -146,6 +150,36 @@ fn training_opt_outs() -> FieldResolver {
             Ok(Some(GqlValue::List(
                 urls.into_iter().map(GqlValue::from).collect(),
             )))
+        })
+    })
+}
+
+/// サイトマップを作るための一覧（INV-PUB-08）。返すたびに、その時点の記事の状態と照合する。
+fn sitemap_entries(manifest: Arc<Manifest>) -> FieldResolver {
+    resolver(move |ctx| {
+        let manifest = manifest.clone();
+        FieldFuture::new(async move {
+            let limit = clamped(&ctx.args, LIMIT_ARG, SITEMAP_LIMIT, SITEMAP_LIMIT);
+            // 読めない `after` を無視して先頭から返すと、続きを取る側が終わらなくなるので、エラーにする
+            let after = match ctx.args.get(AFTER_ARG).filter(|v| !v.is_null()) {
+                Some(v) => Some(
+                    Uuid::parse_str(v.string()?)
+                        .map_err(|_| async_graphql::Error::new("`after` must be an entry ID"))?,
+                ),
+                None => None,
+            };
+            let req = request(&ctx)?;
+            let mut guard = req.tx.lock().await;
+            let Some(tx) = guard.as_mut() else {
+                return Ok(Some(empty_list()));
+            };
+            let out = sitemap::list(tx, &manifest, limit, after)
+                .await
+                .map_err(internal)?;
+            drop(guard);
+            // 他のロケールへのリンクは数えない（ロケールの多いサイトの1回の取得が、上限に届かないように）
+            req.charge(out.len())?;
+            Ok(Some(list_of(out)))
         })
     })
 }

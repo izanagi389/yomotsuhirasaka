@@ -191,6 +191,12 @@ pub struct ContentType<F = crate::script::Script> {
     /// なければ、このタイプの記事はAI向けの素材（Markdown版・目録）にならない。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ai_markdown: Option<AiMarkdown>,
+    /// サイトマップの一覧に、このタイプの公開中の記事を載せるか（05-urls-and-redirects.md「サイトマップ」）。既定は載せる。
+    #[serde(
+        default = "listed_in_sitemap",
+        skip_serializing_if = "is_default_sitemap"
+    )]
+    pub sitemap: bool,
     /// 一覧のフィールドで1回に取得できる件数の上限。
     pub list_limit: u32,
     pub fields: Vec<Field>,
@@ -203,6 +209,17 @@ pub struct ContentType<F = crate::script::Script> {
     /// 開発者向けのメモ。どのAPIにも出さない（Q51、INV-SCH-01）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dev_note: Option<String>,
+}
+
+/// [`ContentType::sitemap`] の既定値。
+fn listed_in_sitemap() -> bool {
+    true
+}
+
+/// 既定値のときはマニフェストに書き出さない。
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde の `skip_serializing_if` は参照で渡す
+fn is_default_sitemap(v: &bool) -> bool {
+    *v == listed_in_sitemap()
 }
 
 /// 管理画面に出す名前（2026-11-21、02-schema-and-delivery-api.md「表示名」）。キーは管理画面の言語（`ja`・`en`）だけで、

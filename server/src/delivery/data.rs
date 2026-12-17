@@ -66,14 +66,22 @@ fn columns(first: &str) -> String {
     )
 }
 
+/// 公開中で、公開の終了の日時を過ぎていないことの条件（記事 `e` と、結合した公開中の版 `v`）。
+pub(super) fn is_published() -> String {
+    format!(
+        "e.deleted_at IS NULL AND v.fields IS NOT NULL AND {}",
+        not_ended("e")
+    )
+}
+
 /// 公開中の（公開の終了の日時を過ぎていない）記事（`e`）と公開中の版（`v`）、最初に公開した日時（`f.first`）の FROM と WHERE。
 fn published(filter: &str) -> String {
     format!(
         "FROM entries e
          JOIN versions v ON v.id = e.published_version_id
          CROSS JOIN LATERAL (SELECT min(published_at) AS first FROM versions WHERE entry_id = e.id) f
-         WHERE e.deleted_at IS NULL AND v.fields IS NOT NULL AND {} AND {filter}",
-        not_ended("e")
+         WHERE {} AND {filter}",
+        is_published()
     )
 }
 
@@ -292,21 +300,51 @@ pub async fn list(
     entries(query.fetch_all(conn).await?)
 }
 
-/// 同じ翻訳グループの、他のロケールの公開中の記事。
+/// 他のロケールの記事へのリンク（`YomiAlternate`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Alternate {
+    pub id: Uuid,
+    pub locale: String,
+    pub url: String,
+}
+
+/// 翻訳グループごとの、公開中の記事へのリンク（ロケールの順）。
+pub async fn links_by_group(
+    conn: &mut PgConnection,
+    groups: &[Uuid],
+) -> Result<HashMap<Uuid, Vec<Alternate>>> {
+    let rows: Vec<(Uuid, Uuid, String, String)> = sqlx::query_as(crate::sql!(
+        "SELECT e.translation_group_id, e.id, e.locale, e.url
+         FROM entries e
+         JOIN versions v ON v.id = e.published_version_id
+         WHERE e.translation_group_id = ANY($1) AND e.url IS NOT NULL AND {}
+         ORDER BY e.locale",
+        is_published()
+    ))
+    .bind(groups)
+    .fetch_all(conn)
+    .await?;
+    let mut out: HashMap<Uuid, Vec<Alternate>> = HashMap::new();
+    for (group, id, locale, url) in rows {
+        out.entry(group)
+            .or_default()
+            .push(Alternate { id, locale, url });
+    }
+    Ok(out)
+}
+
+/// 同じ翻訳グループの、他のロケールの公開中の記事へのリンク。
 pub async fn alternates(
     conn: &mut PgConnection,
     group_id: Uuid,
     except: Uuid,
-) -> Result<Vec<Entry>> {
-    let rows: Vec<Row> = sqlx::query_as(crate::db::trusted(select(
-        "e.translation_group_id = $1 AND e.id <> $2",
-        "ORDER BY e.locale",
-    )))
-    .bind(group_id)
-    .bind(except)
-    .fetch_all(conn)
-    .await?;
-    entries(rows)
+) -> Result<Vec<Alternate>> {
+    let mut links = links_by_group(conn, &[group_id])
+        .await?
+        .remove(&group_id)
+        .unwrap_or_default();
+    links.retain(|a| a.id != except);
+    Ok(links)
 }
 
 /// 翻訳グループの一覧を、指定のロケール・コンテンツタイプの公開中の記事に解決する（順番は保つ。ないものは除く）。

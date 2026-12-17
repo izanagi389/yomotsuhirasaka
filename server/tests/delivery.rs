@@ -225,3 +225,128 @@ async fn delivering_published_entries() {
     })
     .await;
 }
+
+/// サイトマップの一覧（05-urls-and-redirects.md「サイトマップ」）。公開中の記事だけが載ることは INV-PUB-07・08 で確かめ、
+/// ここでは、続きの取り方・最終更新日・テンプレートでの除外の細部を確かめる。
+#[tokio::test]
+async fn sitemap_pages_stay_stable_and_content_types_can_be_left_out() {
+    with_scratch(|app, migration| async move {
+        let server = start(config(&app, &migration)).await;
+        let (root, token) = root_with_deploy_token(&server).await;
+        // 同じフィールドで、載せないコンテンツタイプ `note` を足す
+        let mut manifest: Value = serde_json::from_str(&blog_manifest()).unwrap();
+        let mut note = manifest["contentTypes"][0].clone();
+        note["name"] = "note".into();
+        note["urlTemplate"] = "https://site.example.test/{locale}/notes/{slug}".into();
+        note["sitemap"] = false.into();
+        manifest["contentTypes"].as_array_mut().unwrap().push(note);
+        let res = deploy(&server, &token, "blog", &manifest.to_string(), "").await;
+        assert_eq!(res.status, 200, "{}", res.body);
+        let ws = workspace_with_template(&server, &root, "A", "blog").await;
+        create_user(&server.pool, "editor@example.test", false).await;
+        add_member(&server, ws, "editor@example.test", "editor").await;
+        let editor = login(&server, "editor@example.test", PASSWORD).await;
+        let entries = format!("/api/admin/workspaces/{ws}/entries");
+        let call = |method: &'static str, path: String, body: Value| {
+            let (server, editor, entries) = (&server, &editor, &entries);
+            async move {
+                let path = format!("{entries}{path}");
+                send(server, method, &path, editor, Some(&body.to_string())).await
+            }
+        };
+        let publish = |id: String, correction: bool| {
+            let body = json!({"revision": 1, "correction": correction});
+            let res = call("POST", format!("/{id}/publish"), body);
+            async move {
+                let res = res.await;
+                assert_eq!(res.status, 200, "{}", res.body);
+            }
+        };
+        let create = |content_type: &'static str, slug: String| {
+            let fields = json!({"title": slug, "slug": slug, "body": {"type": "doc", "content": []}});
+            let res = call("POST", String::new(), json!({"contentType": content_type, "fields": fields}));
+            async move {
+                let res = res.await;
+                assert_eq!(res.status, 201, "{}", res.body);
+                res.json_str("id").unwrap()
+            }
+        };
+        let mut posts = Vec::new();
+        for n in 0..5 {
+            let id = create("post", format!("post-{n}")).await;
+            publish(id.clone(), false).await;
+            posts.push(id);
+        }
+        posts.sort();
+        publish(create("note", "note-0".into()).await, false).await;
+
+        let read = api_key(&server, &root, ws, &["read"]).await;
+        let reg = api_key(&server, &root, ws, &["register"]).await;
+        let query = "query($limit: Int, $after: ID) { sitemap(limit: $limit, after: $after) { entryId contentType lastModified } }";
+        let query = register(&server, ws, &reg, query).await.json_str("id").unwrap();
+        let sitemap = |variables: Value| {
+            let res = run(&server, ws, &read, &query, variables);
+            async move {
+                let res = parse(&res.await);
+                res["data"]["sitemap"].as_array().unwrap_or_else(|| panic!("{res}")).clone()
+            }
+        };
+        let ids = |page: &[Value]| -> Vec<String> {
+            page.iter().map(|e| e["entryId"].as_str().unwrap().to_owned()).collect()
+        };
+
+        // 公開中でも、`sitemap: false` のコンテンツタイプは載らない。件数を指定しなければ全部
+        let all = sitemap(json!({})).await;
+        assert_eq!(ids(&all), posts);
+        assert!(all.iter().all(|e| e["contentType"] == "post"));
+
+        // 1回目と2回目の間に、1回目の最後の記事と、まだ返していない記事を非公開にしても、残りは抜けず、重ならない
+        assert_eq!(ids(&sitemap(json!({"limit": 2})).await), posts[..2]);
+        for id in [&posts[1], &posts[3]] {
+            let res = call("POST", format!("/{id}/unpublish"), json!({})).await;
+            assert!((200..300).contains(&res.status), "{}", res.body);
+        }
+        let next = sitemap(json!({"limit": 2, "after": posts[1]})).await;
+        assert_eq!(ids(&next), [posts[2].clone(), posts[4].clone()]);
+        assert!(sitemap(json!({"after": posts[4]})).await.is_empty());
+
+        // 読めない `after` は、先頭に戻らずにエラーにする。件数の指定は範囲に収める
+        let res = parse(&run(&server, ws, &read, &query, json!({"after": "x"})).await);
+        assert_eq!(res["errors"][0]["message"], "`after` must be an entry ID", "{res}");
+        assert!(sitemap(json!({"limit": -1})).await.is_empty());
+        assert_eq!(sitemap(json!({"limit": 100_000})).await.len(), 3);
+
+        // 必須の変数で書いても登録できる。文に直接書いた読めない ID は、登録のときに断る
+        let required = "query($after: ID!) { sitemap(after: $after) { entryId } }";
+        let res = register(&server, ws, &reg, required).await;
+        assert_eq!(res.status, 201, "{}", res.body);
+        let literal = register(&server, ws, &reg, "{ sitemap(after: \"x\") { entryId } }").await;
+        assert_eq!(literal.status, 422, "{}", literal.body);
+        // 別名で繰り返しても、1回のリクエストで読む記事の数の上限に入る
+        let mut few = config(&app, &migration);
+        few.delivery.max_resolved_entries = 5;
+        let few = start(few).await;
+        let twice = "{ a: sitemap { entryId } b: sitemap { entryId } }";
+        let twice = register(&server, ws, &reg, twice).await.json_str("id").unwrap();
+        assert_eq!(run(&few, ws, &read, &query, json!({})).await.status, 200);
+        let res = run(&few, ws, &read, &twice, json!({})).await;
+        assert!(res.status >= 400 && !res.body.contains(&posts[0]), "{}", res.body);
+
+        // 最終更新日は、訂正として公開すると進み、「確認済み」の記録では進まない
+        let modified = || async {
+            let row = sitemap(json!({"limit": 1})).await;
+            row[0]["lastModified"].as_str().unwrap().to_owned()
+        };
+        let before = modified().await;
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+        let res = call("POST", format!("/{}/verify", posts[0]), json!({})).await;
+        assert!((200..300).contains(&res.status), "{}", res.body);
+        assert_eq!(modified().await, before);
+        let path = format!("{entries}/{}/publish", posts[0]);
+        let body = json!({"revision": 1, "correction": true}).to_string();
+        let res = send(&server, "POST", &path, &root, Some(&body)).await;
+        assert_eq!(res.status, 200, "{}", res.body);
+        assert!(modified().await > before);
+    })
+    .await;
+}

@@ -8,4 +8,5 @@ pub use yomi_schema::names;
 pub mod queries;
 mod resolvers;
 pub mod schema;
+pub mod sitemap;
 pub mod validate;

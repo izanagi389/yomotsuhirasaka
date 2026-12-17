@@ -1,4 +1,4 @@
-//! CMSが決める値の型（画像・訂正・検索・関連記事・リダイレクト・目録）の形。
+//! CMSが決める値の型（画像・訂正・検索・関連記事・リダイレクト・目録・サイトマップ）の形。
 
 use async_graphql::dynamic::{Enum, EnumItem, Field, InputValue, Object, TypeRef};
 
@@ -7,13 +7,13 @@ use super::resolve::{
     AiCatalogItemField as Ai, AlternateField as Alt, CorrectionFeedItemField as Feed,
     CorrectionField as Cor, DeletedAnchorField as Del, ImageField as Img, RedirectField as Red,
     RelatedEntryField as Rel, Resolve, Resolvers, SearchHitField as Hit, SearchMatchField as Match,
-    SearchResultField as Res,
+    SearchResultField as Res, SitemapEntryField as Map,
 };
 use crate::names::{
     AI_CATALOG_ITEM_TYPE, ALTERNATE_TYPE, CORRECTION_FEED_ITEM_TYPE, CORRECTION_TYPE,
     DELETED_ANCHOR_TYPE, FORMAT_ARG, IMAGE_FORMAT_TYPE, IMAGE_TYPE, REDIRECT_TYPE,
     RELATED_ENTRY_TYPE, SEARCH_AVAILABILITY_TYPE, SEARCH_HIT_TYPE, SEARCH_MATCH_TYPE,
-    SEARCH_MODE_TYPE, SEARCH_RESULT_TYPE, WIDTH_ARG,
+    SEARCH_MODE_TYPE, SEARCH_RESULT_TYPE, SITEMAP_ENTRY_TYPE, WIDTH_ARG,
 };
 
 /// 一覧から当てたリゾルバーを持つフィールド。
@@ -134,6 +134,31 @@ pub(super) fn catalog_item_type(r: &dyn Resolvers) -> Object {
         .field(f("title", string(), Ai::Title))
         .field(f("locale", string_nn(), Ai::Locale))
         .field(f("updatedAt", string_nn(), Ai::UpdatedAt))
+}
+
+/// サイトマップの一覧の1件の型。
+pub(super) fn sitemap_entry_type(r: &dyn Resolvers) -> Object {
+    let f = |name, ty, which| field(r, name, ty, Resolve::SitemapEntry(which));
+    Object::new(SITEMAP_ENTRY_TYPE)
+        .description("A published entry for building a sitemap.")
+        .field(f("entryId", id_nn(), Map::EntryId))
+        .field(f("contentType", string_nn(), Map::ContentType))
+        .field(f("locale", string_nn(), Map::Locale))
+        .field(f("url", string_nn(), Map::Url))
+        .field(
+            f("lastModified", string_nn(), Map::LastModified)
+                .description("When the current version was published, including as a correction."),
+        )
+        .field(
+            f(
+                "alternates",
+                TypeRef::named_nn_list_nn(ALTERNATE_TYPE),
+                Map::Alternates,
+            )
+            .description(
+                "The published entries of the same translation group in the other locales.",
+            ),
+        )
 }
 
 /// サイト内検索の結果の型。

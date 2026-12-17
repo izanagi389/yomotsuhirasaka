@@ -36,6 +36,9 @@ pub const AI_CATALOG_FIELD: &str = "aiCatalog";
 pub const AI_TRAINING_OPT_OUTS_FIELD: &str = "aiTrainingOptOuts";
 /// 公開URLで記事のMarkdown版を返すルートのフィールド（連携部品が `<記事のURL>.md` を返すため）。
 pub const AI_MARKDOWN_BY_URL_FIELD: &str = "aiMarkdownByUrl";
+/// サイトマップを作るための、公開中の記事の一覧（M5、05-urls-and-redirects.md「サイトマップ」）。
+pub const SITEMAP_FIELD: &str = "sitemap";
+pub const SITEMAP_ENTRY_TYPE: &str = "YomiSitemapEntry";
 /// サイト内検索（M3、08-search-and-related.md）。
 pub const SEARCH_FIELD: &str = "search";
 pub const SEARCH_RESULT_TYPE: &str = "YomiSearchResult";
@@ -54,6 +57,7 @@ pub const SLUG_ARG: &str = "slug";
 pub const LOCALE_ARG: &str = "locale";
 pub const LIMIT_ARG: &str = "limit";
 pub const OFFSET_ARG: &str = "offset";
+pub const AFTER_ARG: &str = "after";
 pub const FIRST_ARG: &str = "first";
 pub const URL_ARG: &str = "url";
 pub const TEXT_ARG: &str = "text";
@@ -155,6 +159,7 @@ pub fn problems(m: &Manifest) -> Vec<String> {
         AI_CATALOG_FIELD.to_owned(),
         AI_TRAINING_OPT_OUTS_FIELD.to_owned(),
         AI_MARKDOWN_BY_URL_FIELD.to_owned(),
+        SITEMAP_FIELD.to_owned(),
         SEARCH_FIELD.to_owned(),
         ANSWER_FIELD.to_owned(),
     ]);
