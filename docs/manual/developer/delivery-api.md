@@ -293,7 +293,7 @@ query ($category: String) {
 
 ### サイトマップ
 
-CMS は `sitemap.xml` を作りません。`sitemap` で公開中の記事の URL を取り、サイトの側で作ります。
+CMS は `sitemap.xml` を作りません。`sitemap` で公開中の記事の URL を取り、サイトの側で作ります。Nuxt なら[公式のモジュール](nuxt-module.md#サイトマップsitemap-を設定したとき)が作ります。ほかのフレームワークでは、[作り方の例](api-only.md#サイトマップを作る)を見てください。
 
 ```graphql
 query Sitemap($after: ID) {

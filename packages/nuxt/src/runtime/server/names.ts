@@ -11,6 +11,9 @@ export const AI_MARKDOWN_QUERY = "yomiAiMarkdown";
 export const AI_MARKDOWN_QUERY_TEXT = "query ($url: String!) { aiMarkdownByUrl(url: $url) }";
 export const AI_OPT_OUTS_QUERY = "yomiAiOptOuts";
 export const AI_OPT_OUTS_QUERY_TEXT = "{ aiTrainingOptOuts }";
+export const SITEMAP_QUERY = "yomiSitemap";
+export const SITEMAP_QUERY_TEXT =
+  "query ($limit: Int, $after: ID) { sitemap(limit: $limit, after: $after) { entryId locale url lastModified alternates { locale url } } }";
 export const SEARCH_QUERY = "yomiSearch";
 export const SEARCH_QUERY_TEXT =
   "query ($text: String!, $locale: String!, $mode: YomiSearchMode, $first: Int) { search(text: $text, locale: $locale, mode: $mode, first: $first) { vectorSearch keywordSearch hits { entryId locale url anchor breadcrumb excerpt matches { start length } score } } }";
@@ -19,7 +22,7 @@ export const ANSWER_QUERY = "yomiAnswer";
 export const ANSWER_QUERY_TEXT =
   "subscription ($question: String!, $locale: String!, $visitorId: String) { answerStream(question: $question, locale: $locale, visitorId: $visitorId) { __typename ... on YomiAnswerVerdict { answerable sources { citation entryId locale url anchor breadcrumb versionId lastReviewedAt reviewExpired } } ... on YomiAnswerDelta { text } ... on YomiAnswerFinal { status text truncated sources { citation entryId locale url anchor breadcrumb versionId lastReviewedAt reviewExpired } } } }";
 /** サイトの yomi/queries で使えない名前。 */
-export const RESERVED_QUERIES = [REDIRECTS_QUERY, CORRECTIONS_QUERY, AI_CATALOG_QUERY, AI_MARKDOWN_QUERY, AI_OPT_OUTS_QUERY, SEARCH_QUERY, ANSWER_QUERY];
+export const RESERVED_QUERIES = [REDIRECTS_QUERY, CORRECTIONS_QUERY, AI_CATALOG_QUERY, AI_MARKDOWN_QUERY, AI_OPT_OUTS_QUERY, SITEMAP_QUERY, SEARCH_QUERY, ANSWER_QUERY];
 
 /**
  * 汎用のルートから呼べないクエリか。訂正の一覧（公開の情報で、`useYomiCorrections` が汎用のルートを使う）のほかは、専用のルートだけから呼ぶ

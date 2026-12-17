@@ -234,6 +234,53 @@ export async function relayAnswer(request, visitorIp) {
 
 ブラウザは、自分のサイトの `/api/answer` を `fetch` で呼び、ストリームを読みます。回答の本文は Markdown なので、**表示する前に必ずエスケープしてください。** `YomiAnswerFinal` が届いたら、それまでの本文をその本文で置き換えます。
 
+## サイトマップを作る
+
+`sitemap.xml` は、配信 API の [`sitemap`](delivery-api.md#サイトマップ) で公開中の記事を取り、サイトの側で作ります。
+
+```graphql
+# yomi/queries/sitemap.graphql
+query ($after: ID) {
+  sitemap(after: $after) { entryId locale url lastModified alternates { locale url } }
+}
+```
+
+```js
+// sitemap.mjs（サイトのサーバーとビルドの中だけで使う）
+import { yomiQuery } from "./yomi.mjs";
+
+const escapeXml = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const href = (url) => escapeXml(new URL(url).href); // 日本語などは符号化する
+
+/** sitemap.xml の中身。pages は、トップページなど CMS にないページの URL。 */
+export async function sitemapXml(pages = []) {
+  const entries = [];
+  for (let after = null; ; after = entries.at(-1).entryId) {
+    const { sitemap } = await yomiQuery("sitemap", { after });
+    if (sitemap.length === 0) break;
+    entries.push(...sitemap);
+  }
+  const urls = pages.map((url) => `<url><loc>${href(url)}</loc></url>`);
+  for (const entry of entries) {
+    // hreflang には、記事自身も並べる
+    const links = entry.alternates.length > 0 ? [entry, ...entry.alternates] : [];
+    const hreflang = links.map((l) => `<xhtml:link rel="alternate" hreflang="${escapeXml(l.locale)}" href="${href(l.url)}"/>`);
+    urls.push(`<url><loc>${href(entry.url)}</loc><lastmod>${entry.lastModified}</lastmod>${hreflang.join("")}</url>`);
+  }
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">
+${urls.join("\n")}
+</urlset>
+`;
+}
+```
+
+- **閲覧のたびに作らず、キャッシュするか、ビルドのときに書き出してください。** 記事が変わったら、Webhook を受けて作り直します。作り直すまで、公開を終えた記事も載ったままになります。
+- 1つのファイルに書けるのは5万件、50MB までです。超えるサイトでは、ファイルを分けて `<sitemapindex>` で並べてください（[サイトマップの仕様](https://www.sitemaps.org/protocol.html)）。
+- 記事の URL がいくつかのドメインに分かれているなら、ドメインごとに、そのドメインの記事だけを載せてください。
+
+フレームワークでの置き場所は、[Next.js](#nextjsapp-router) と [Astro](#astro) の例にあります。ほかのフレームワークでは、ビルドの前に `writeFileSync("public/sitemap.xml", await sitemapXml([…]))` のようにして、静的ファイルのフォルダ（多くは `public/`）へ書き出します。
+
 ## フレームワークごとの例
 
 以下の例は、上の `yomi.mjs`（`yomiQuery`）と `startPreview` を使います。環境変数の読み方は、フレームワークの決まりに合わせてください。
@@ -290,6 +337,17 @@ export async function POST(request: Request) {
 }
 ```
 
+```ts
+// app/sitemap.xml/route.ts
+import { sitemapXml } from "@/sitemap.mjs";
+
+export const revalidate = 300; // 5分ごとに作り直す
+
+export async function GET() {
+  return new Response(await sitemapXml(["https://example.com/"]), { headers: { "Content-Type": "application/xml" } });
+}
+```
+
 - `yomi.mjs` などは、`import "server-only"` を先頭に足すと、クライアントのコンポーネントから誤って読み込んだときにビルドが止まります。
 - `verifyWebhook` は、同じイベントの再送（同じ `id`）を断る処理を足して使ってください。作り直しは何度行っても同じなので、この例では省いています。
 
@@ -318,6 +376,15 @@ const { postBySlug: post } = await yomiQuery("postBySlug", { slug, locale });
   <h1>{post.title}</h1>
   <Fragment set:html={post.bodyHtml} />
 </article>
+```
+
+```ts
+// src/pages/sitemap.xml.ts（ビルドのときに /sitemap.xml を書き出す）
+import { sitemapXml } from "../../sitemap.mjs";
+
+export async function GET() {
+  return new Response(await sitemapXml(["https://example.com/"]), { headers: { "Content-Type": "application/xml" } });
+}
 ```
 
 - 記事が変わったら、Webhook を受けたサーバー（またはホスティングの機能）からビルドのフックを呼んで、作り直します。
