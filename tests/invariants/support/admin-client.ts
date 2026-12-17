@@ -7,7 +7,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AdminOperation, AnswerError, AnswerSettings, AssistBudget, AssistSettings, ConflictCheck, EntryAssistKind, EntryAssistResult, WorkspaceLlm, QuestionCandidate, QuestionLogSettings, AnswerEvent, AnswerResult, AnswerSource, AnswerStatus, ApiKeyScope, AuditEntry, AuditFilter, Auth, YomiClient, Credentials, Draft, EmbeddingBudget, EmbeddingSwitchStatus, EntryInput, HeavyPermission, ListConditions, QuerySpec, RegisteredQuery, IssuedSecret, SearchHit, SearchMode, SearchResult, RelatedEntry, RelatedSettings, LoginOptions, Member, OperationTarget, Organization, OrganizationCaps, PasskeyHandle, RequestExtras, Session, SitemapEntry, TokenScope, SourceDiff, TemplateMapping, TodoItem, TranslationInfo, UploadFile, UrlChange, VersionInfo, WorkspaceLimits, WorkspaceRole } from "./driver.js";
+import type { AdminOperation, AnswerError, AnswerSettings, AssistBudget, AssistSettings, ConflictCheck, EntryAssistKind, EntryAssistResult, WorkspaceLlm, QuestionCandidate, QuestionLogSettings, AnswerEvent, AnswerResult, AnswerSource, AnswerStatus, ApiKeyScope, AuditEntry, AuditFilter, Auth, YomiClient, Credentials, Draft, EmbeddingBudget, EmbeddingSwitchStatus, EntryInput, HeavyPermission, ListConditions, McpCall, McpDraft, McpFields, QuerySpec, RegisteredQuery, IssuedSecret, SearchHit, SearchMode, SearchResult, RelatedEntry, RelatedSettings, LoginOptions, Member, OperationTarget, Organization, OrganizationCaps, PasskeyHandle, RequestExtras, Session, SitemapEntry, TokenScope, SourceDiff, TemplateMapping, TodoItem, TranslationInfo, UploadFile, UrlChange, VersionInfo, WorkspaceLimits, WorkspaceRole } from "./driver.js";
 import type { TiptapDoc } from "./body.js";
 import { mailCursor, waitForToken } from "./mail.js";
 import { isSuccess, parseSetCookie, toHttpResponse, type HttpResponse } from "./http.js";
@@ -635,6 +635,101 @@ export function connectAdmin(baseUrl: string, todo: (what: string) => never): Yo
       .map((e) => ({ event: e.event, data: e.raw === "" ? null : (JSON.parse(e.raw) as unknown) }));
   const isEventStream = (res: HttpResponse) => (res.headers.get("content-type") ?? "").startsWith("text/event-stream");
   const deliveryAuth = (apiKey: string | null): Auth => (apiKey === null ? { kind: "none" } : { kind: "bearer", token: apiKey });
+  // --- MCP（Streamable HTTP、仕様 2026-07-28。1回のリクエストで完結し、応答は JSON） ---
+  const MCP_VERSION = "2026-07-28";
+  const MCP_TOOLS = {
+    search: "search_entries",
+    list: "list_entries",
+    get: "get_entry",
+    types: "list_content_types",
+    listDrafts: "list_drafts",
+    getDraft: "get_draft",
+    createDraft: "create_draft",
+    updateDraft: "update_draft",
+  } as const;
+  const mcpRequest = (auth: Auth, workspaceId: string, method: string, params: Record<string, unknown>, extras?: RequestExtras): Promise<HttpResponse> => {
+    const name = params["name"];
+    return request("POST", `/ws/${workspaceId}/mcp`, {
+      auth,
+      extras: {
+        ...extras,
+        headers: {
+          Accept: "application/json, text/event-stream",
+          "MCP-Protocol-Version": MCP_VERSION,
+          "Mcp-Method": method,
+          ...(typeof name === "string" ? { "Mcp-Name": name } : {}),
+          ...(extras?.headers ?? {}),
+        },
+      },
+      body: {
+        jsonrpc: "2.0",
+        id: 1,
+        method,
+        params: {
+          ...params,
+          _meta: {
+            "io.modelcontextprotocol/protocolVersion": MCP_VERSION,
+            "io.modelcontextprotocol/clientInfo": { name: "yomi-invariants", version: "1.0.0" },
+            "io.modelcontextprotocol/clientCapabilities": {},
+          },
+        },
+      },
+    });
+  };
+  const mcpArguments = (call: McpCall): { name: string; arguments: Record<string, unknown> } => {
+    const name = call.tool === "other" ? call.name : MCP_TOOLS[call.tool];
+    switch (call.tool) {
+      case "search":
+        return { name, arguments: { query: call.text, locale: call.locale ?? "ja" } };
+      case "list":
+        return { name, arguments: { locale: call.locale ?? "ja" } };
+      case "get":
+      case "getDraft":
+        return { name, arguments: { id: call.id } };
+      case "types":
+      case "listDrafts":
+        return { name, arguments: {} };
+      case "createDraft": {
+        const fields: McpFields = { slug: `inv-${randomUUID()}`, ...call.fields };
+        return { name, arguments: { contentType: CONTENT_TYPE, locale: "ja", fields, ...call.extraArguments } };
+      }
+      case "updateDraft":
+        return { name, arguments: { id: call.id, revision: Number(call.revision), fields: call.fields, ...call.extraArguments } };
+      case "other":
+        return { name, arguments: call.arguments };
+    }
+  };
+  /** MCPの応答の `result`（JSON-RPC のエラーなら null）。 */
+  const mcpResult = (res: HttpResponse): Record<string, unknown> | null => {
+    const body = JSON.parse(res.text) as { jsonrpc?: unknown; result?: unknown; error?: unknown };
+    if (body.jsonrpc !== "2.0") throw new SetupError("MCPの応答の読み取り", res);
+    if (typeof body.result === "object" && body.result !== null) return body.result as Record<string, unknown>;
+    if (typeof body.error === "object" && body.error !== null) {
+      // -32603 はサーバーの中の失敗。断ったことにしない
+      if ((body.error as { code?: unknown }).code === -32603) throw new SetupError("MCPの呼び出し（サーバーの中の失敗）", res);
+      return null;
+    }
+    throw new SetupError("MCPの応答の読み取り", res);
+  };
+  const mcpAccepted = (res: HttpResponse): boolean => {
+    if (!isSuccess(res)) return false;
+    const result = mcpResult(res);
+    return result !== null && result["isError"] !== true;
+  };
+  /** 成功した道具の呼び出しの、構造化された中身。 */
+  const mcpContent = (what: string, res: HttpResponse): Record<string, unknown> => {
+    const content = mcpAccepted(res) ? mcpResult(res)?.["structuredContent"] : undefined;
+    if (typeof content !== "object" || content === null) throw new SetupError(what, res);
+    return content as Record<string, unknown>;
+  };
+  const mcpSaved = (res: HttpResponse): { id: string; revision: string } => {
+    const { id, revision } = mcpContent("MCPの下書きの応答の読み取り", res);
+    if (typeof id !== "string" || typeof revision !== "number") throw new SetupError("MCPの下書きの応答の読み取り", res);
+    return { id, revision: String(revision) };
+  };
+  const setMcpDraftsRaw = (auth: Auth, workspaceId: string, enabled: boolean): Promise<HttpResponse> =>
+    request("PATCH", `${ADMIN}/workspaces/${workspaceId}/settings`, { auth, body: { mcpDrafts: enabled } });
+
   // プレビュー用トークンは専用のヘッダーで送る（APIキーの Authorization とは別。server/src/delivery）
   const PREVIEW_HEADER = "X-Yomi-Preview-Token";
   const previewTokensPath = (workspaceId: string, entryId: string) => `${ADMIN}/workspaces/${workspaceId}/entries/${entryId}/preview-tokens`;
@@ -1667,6 +1762,37 @@ export function connectAdmin(baseUrl: string, todo: (what: string) => never): Yo
       ensure("既存の利用者による招待の承諾", await acceptInviteRaw(token, { session }));
     },
     // 新しい順に、続きがなくなるまでページをたどってすべて読む
+    setMcpDraftsRaw,
+    async setMcpDrafts(s: Session, workspaceId: string, enabled: boolean): Promise<void> {
+      ensure("「MCPでの下書き」の設定の変更", await setMcpDraftsRaw(session(s), workspaceId, enabled));
+    },
+    mcpRaw: (auth: Auth, workspaceId: string, call: McpCall, extras?: RequestExtras) => mcpRequest(auth, workspaceId, "tools/call", mcpArguments(call), extras),
+    mcpToolsRaw: (auth: Auth, workspaceId: string, extras?: RequestExtras) => mcpRequest(auth, workspaceId, "tools/list", {}, extras),
+    mcpToolNames(res: HttpResponse): string[] {
+      const tools = mcpResult(ensure("MCPの道具の一覧", res))?.["tools"];
+      if (!Array.isArray(tools)) throw new SetupError("MCPの道具の一覧の読み取り", res);
+      return tools.map((t: { name?: unknown }) => {
+        if (typeof t.name !== "string") throw new SetupError("MCPの道具の名前の読み取り", res);
+        return t.name;
+      });
+    },
+    mcpToolName: (tool: Exclude<McpCall["tool"], "other">): string => MCP_TOOLS[tool],
+    mcpAccepted,
+    mcpEntryIds(res: HttpResponse): string[] {
+      const { entries } = mcpContent("MCPの記事の一覧の読み取り", res);
+      if (!Array.isArray(entries)) throw new SetupError("MCPの記事の一覧の読み取り", res);
+      return entries.map((e: { id?: unknown }) => {
+        if (typeof e.id !== "string") throw new SetupError("MCPの記事の一覧の読み取り", res);
+        return e.id;
+      });
+    },
+    mcpSaved,
+    mcpDraft(res: HttpResponse): McpDraft {
+      const fields = mcpContent("MCPの下書きの読み取り", res)["fields"] as Record<string, unknown> | undefined;
+      const markdown = fields?.["body"];
+      if (typeof markdown !== "string") throw new SetupError("MCPの下書きの本文の読み取り", res);
+      return { ...mcpSaved(res), markdown };
+    },
     auditLogRaw: (auth: Auth, workspaceId: string | null, filter?: AuditFilter) => auditLogRaw(auth, workspaceId, filter),
     exportAuditLogRaw: (auth: Auth, workspaceId: string | null, filter?: AuditFilter) => exportAuditLogRaw(auth, workspaceId, filter),
     createAuditSinkRaw: (auth: Auth, workspaceId: string, url: string) => createAuditSinkRaw(auth, workspaceId, url),

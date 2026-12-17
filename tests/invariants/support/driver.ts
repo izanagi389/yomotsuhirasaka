@@ -256,12 +256,13 @@ export type WorkspaceRole = "admin" | "editor" | "author" | "viewer";
 
 /**
  * 配信APIのキーのスコープ。"read" は公開版の読み取りだけ、"register" はクエリの登録、
- * "answer" は回答API（M4、09-qa-chatbot.md。お金がかかるので read とは分ける）。
+ * "answer" は回答API（M4、09-qa-chatbot.md。お金がかかるので read とは分ける）、
+ * "mcp" はMCPの読む道具だけ（M5、07-ai-delivery.md「MCP」。ほかの範囲と混ぜられない）。
  */
-export type ApiKeyScope = "read" | "register" | "answer";
+export type ApiKeyScope = "read" | "register" | "answer" | "mcp";
 
-/** 個人トークンの範囲。"read" は読み取りだけ、"write" は本人のロールの範囲の書き込み、"deploy" はデプロイ（サーバー管理者だけ）。 */
-export type TokenScope = "read" | "write" | "deploy";
+/** 個人トークンの範囲。"read" は読み取りだけ、"write" は本人のロールの範囲の書き込み、"deploy" はデプロイ（サーバー管理者だけ）、"mcp-draft" はMCPの書く道具だけ（M5）。 */
+export type TokenScope = "read" | "write" | "deploy" | "mcp-draft";
 
 export interface IssuedSecret {
   id: string;
@@ -330,6 +331,37 @@ export interface Draft {
   body: TiptapDoc;
   slug: string;
   fields: Record<string, unknown>;
+}
+
+/**
+ * MCPの道具（M5、07-ai-delivery.md「MCP」）。道具の名前と引数の形はドライバーに閉じ込める。
+ * - 読む道具（配信APIのキー、範囲 mcp）: search・list・get
+ * - 書く道具（個人トークン、範囲 mcp-draft）: types・listDrafts・getDraft・createDraft・updateDraft
+ * - other: 上のほかの名前の道具を呼ぶ（ないことの確認に使う）
+ */
+export type McpCall =
+  | { tool: "search"; text: string; locale?: string }
+  | { tool: "list"; locale?: string }
+  | { tool: "get"; id: string }
+  | { tool: "types" }
+  | { tool: "listDrafts" }
+  | { tool: "getDraft"; id: string }
+  | { tool: "createDraft"; fields: McpFields; extraArguments?: Record<string, unknown> }
+  | { tool: "updateDraft"; id: string; revision: string; fields: McpFields; extraArguments?: Record<string, unknown> }
+  | { tool: "other"; name: string; arguments: Record<string, unknown> };
+
+/** MCPで書くフィールド。body は文字列ならMarkdown、オブジェクトならTiptapのJSON。slug は作成で省略するとドライバーが付ける。 */
+export interface McpFields {
+  title?: string;
+  slug?: string;
+  body?: string | TiptapDoc;
+}
+
+/** MCPで読んだ下書き。markdown は本文のMarkdown。 */
+export interface McpDraft {
+  id: string;
+  revision: string;
+  markdown: string;
 }
 
 /** テンプレートの切り替えの対応づけ（古い名前 → 新しい名前。null は対応づけない＝消える）。 */
@@ -704,6 +736,8 @@ export type AuditActionKind =
   | "passwordResetIssued"
   | "mfaResetIssued"
   | "loginFailuresAlert"
+  | "mcpDraftCreated"
+  | "mcpDraftSaved"
   | "schemaDeployed";
 
 export interface MailMessage {
@@ -1098,6 +1132,27 @@ export interface YomiClient {
     workspaceId: string,
     options: { template: string; allowDestructive?: boolean; dryRun?: boolean; mapping?: TemplateMapping },
   ): Promise<HttpResponse>;
+
+  // --- MCP（M5、07-ai-delivery.md「MCP」） ---
+  /** ワークスペースの設定「MCPでの下書き」を変える（管理者。再認証が要る）。 */
+  setMcpDrafts(session: Session, workspaceId: string, enabled: boolean): Promise<void>;
+  setMcpDraftsRaw(auth: Auth, workspaceId: string, enabled: boolean): Promise<HttpResponse>;
+  /** MCPの道具を1つ呼ぶ。認証の失敗は状態コードで、道具の中で断られたことは mcpAccepted で読む。 */
+  mcpRaw(auth: Auth, workspaceId: string, call: McpCall, extras?: RequestExtras): Promise<HttpResponse>;
+  /** MCPの道具の一覧を取る。 */
+  mcpToolsRaw(auth: Auth, workspaceId: string, extras?: RequestExtras): Promise<HttpResponse>;
+  /** 道具の一覧の応答から、名前を読む（順番は問わない）。 */
+  mcpToolNames(res: HttpResponse): string[];
+  /** 道具の種類に対応する、実際の名前。 */
+  mcpToolName(tool: Exclude<McpCall["tool"], "other">): string;
+  /** 道具の呼び出しが受け付けられて成功したか。MCPの応答として読めない 2xx は例外にする。 */
+  mcpAccepted(res: HttpResponse): boolean;
+  /** 検索・一覧・下書きの一覧の応答から、記事のIDを読む。 */
+  mcpEntryIds(res: HttpResponse): string[];
+  /** 作成・変更・取得の応答から、下書きのIDとリビジョンを読む。 */
+  mcpSaved(res: HttpResponse): { id: string; revision: string };
+  /** 下書きの取得の応答を読む。 */
+  mcpDraft(res: HttpResponse): McpDraft;
 
   // --- 監査ログ ---
   /** 監査ログを読む。workspaceId が null ならインスタンス全体のログ。 */
@@ -1623,6 +1678,8 @@ export const driver = {
     passwordResetIssued: "password_reset.issued",
     mfaResetIssued: "mfa_reset.issued",
     loginFailuresAlert: "alert.login_failures",
+    mcpDraftCreated: "entry.mcp_created",
+    mcpDraftSaved: "entry.mcp_draft_saved",
     schemaDeployed: "template.deployed",
   }),
 
