@@ -18,12 +18,12 @@ use super::error::ApiError;
 use super::extract::{AuthSession, JsonBody, require_cookie_session};
 use crate::access;
 use crate::audit::{self, action};
-use crate::auth::personal_tokens::{self, ExpiryError, SCOPES};
+use crate::auth::personal_tokens::{
+    self, DEPLOY_SCOPE, ExpiryError, Lifetime, MCP_DRAFT_SCOPE, SCOPES,
+};
 use crate::auth::session;
 use crate::mail::notify::Event;
 
-/// 有効期限を指定しないときの日数。
-const DEFAULT_LIFETIME_DAYS: i32 = 90;
 const MAX_NAME_CHARS: usize = 100;
 
 pub async fn list(
@@ -41,7 +41,7 @@ pub struct CreateToken {
     scopes: Vec<String>,
     #[serde(default)]
     workspace_ids: Vec<Uuid>,
-    /// RFC 3339 の時刻。省略すると90日後。最長365日。
+    /// RFC 3339 の時刻。省略したときと最長の日数は、範囲で決まる（[`Lifetime`]）。
     expires_at: Option<String>,
     /// デプロイの範囲のトークンでデプロイできる組織（デプロイの範囲だけ。省略すると既定の組織。13-security.md「デプロイ」）。
     organization_id: Option<Uuid>,
@@ -88,7 +88,7 @@ pub async fn create(
     for scope in req.scopes {
         if !SCOPES.contains(&scope.as_str()) {
             return Err(ApiError::bad_request(
-                "`scopes` may contain read, write and deploy.",
+                "`scopes` may contain read, write, deploy and mcp-draft.",
             ));
         }
         if !scopes.contains(&scope) {
@@ -98,7 +98,7 @@ pub async fn create(
     if scopes.is_empty() {
         return Err(ApiError::bad_request("`scopes` must not be empty."));
     }
-    let deploy = scopes.iter().any(|s| s == "deploy");
+    let deploy = scopes.iter().any(|s| s == DEPLOY_SCOPE);
     let organization_id =
         deploy_organization(&state, &current, deploy, req.organization_id).await?;
     // デプロイの範囲は、ほかの範囲と混ぜられない（漏れたときの影響を分ける）
@@ -108,6 +108,9 @@ pub async fn create(
             "deploy_scope_exclusive",
             "The deploy scope cannot be combined with other scopes.",
         ));
+    }
+    if scopes.len() > 1 && scopes.iter().any(|s| s == MCP_DRAFT_SCOPE) {
+        return Err(ApiError::mcp_scope_exclusive());
     }
     // 選べるのは、本人が所属するワークスペースだけ（所属していなければ、存在しないものと同じ）。
     // 組織の入口のセッションなら、その組織のワークスペースだけ（INV-ORG-12）
@@ -123,21 +126,18 @@ pub async fn create(
             workspaces.push(ws);
         }
     }
+    let lifetime = Lifetime::of(&scopes);
     let expires_at = match req.expires_at {
         Some(at) => at,
         None => sqlx::query_scalar(
             r#"SELECT to_char((now() + make_interval(days => $1)) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')"#,
         )
-        .bind(if deploy {
-            personal_tokens::MAX_DEPLOY_LIFETIME_DAYS
-        } else {
-            DEFAULT_LIFETIME_DAYS
-        })
+        .bind(lifetime.default_days)
         .fetch_one(&state.pool)
         .await
         .map_err(anyhow::Error::from)?,
     };
-    match personal_tokens::check_expiry(&state.pool, &expires_at).await? {
+    match personal_tokens::check_expiry(&state.pool, &expires_at, lifetime.max_days).await? {
         Ok(()) => {}
         Err(ExpiryError::Invalid) => {
             return Err(ApiError::bad_request(
@@ -146,16 +146,10 @@ pub async fn create(
         }
         Err(ExpiryError::OutOfRange) => {
             return Err(ApiError::bad_request(format!(
-                "`expiresAt` must be in the future and within {} days.",
-                personal_tokens::MAX_LIFETIME_DAYS
+                "`expiresAt` must be in the future and within {} days for this scope.",
+                lifetime.max_days
             )));
         }
-    }
-    if deploy && !personal_tokens::within_deploy_lifetime(&state.pool, &expires_at).await? {
-        return Err(ApiError::bad_request(format!(
-            "`expiresAt` of a token with the deploy scope must be within {} days.",
-            personal_tokens::MAX_DEPLOY_LIFETIME_DAYS
-        )));
     }
 
     let mut tx = state.pool.begin().await.map_err(anyhow::Error::from)?;

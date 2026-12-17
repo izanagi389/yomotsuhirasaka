@@ -201,6 +201,7 @@
     "outside_scope": "This person also belongs to a workspace you do not administer. Ask a server administrator.",
     "deploy_scope_forbidden": "You cannot issue a deploy token for this organization. You must be its admin and have multi-factor authentication set up.",
     "deploy_scope_exclusive": "The deploy scope cannot be combined with other scopes.",
+    "mcp_scope_exclusive": "The MCP scope cannot be combined with other scopes.",
     "last_sign_in_method": "Set a password first. This is your only way to sign in.",
     "oidc_not_configured": "Single sign-on is not available here. Ask an administrator whether the settings have changed.",
     "organization_session_restricted": "You signed in with your organization's single sign-on, which does not allow this. Sign in another way to continue.",
@@ -581,7 +582,8 @@
     "scope": {
       "read": "Read",
       "register": "Register queries",
-      "answer": "Answer API"
+      "answer": "Answer API",
+      "mcp": "Read over MCP"
     },
     "create": "Issue",
     "created": "API key \"{name}\"",
@@ -899,7 +901,8 @@
       "scope": {
         "read": "Read",
         "write": "Write",
-        "deploy": "Deploy"
+        "deploy": "Deploy",
+        "mcp-draft": "Write drafts over MCP"
       },
       "revokeTitle": "Revoke the token",
       "revokeDescription": "Revokes \"{name}\". CLIs using this token will stop working.",

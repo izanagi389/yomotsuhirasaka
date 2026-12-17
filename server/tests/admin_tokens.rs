@@ -520,3 +520,103 @@ async fn credentials_in_urls_are_rejected() {
     })
     .await;
 }
+
+/// MCP で下書きを書くトークンは、ほかの範囲と混ぜられず、期限が短く、管理APIには使えない（INV-MCP-05、13-security.md「MCP」）。
+#[tokio::test]
+async fn mcp_draft_tokens_are_separate_and_short_lived() {
+    with_scratch(|app, migration| async move {
+        let server = start(config(&app, &migration)).await;
+        let (_, root) = user(&server, "root@example.test", true, true).await;
+        let ws = create_ws(&server, &root, "A").await;
+        let (admin_id, admin) = user(&server, "admin@example.test", false, true).await;
+        add_member(&server.pool, ws, admin_id, "admin").await;
+
+        for other in ["read", "write"] {
+            let res = create_token(
+                &server,
+                &admin,
+                &format!("{{\"scopes\":[\"mcp-draft\",\"{other}\"]}}"),
+            )
+            .await;
+            assert_eq!(
+                (res.status, res.json_str("error").as_deref()),
+                (422, Some("mcp_scope_exclusive")),
+                "{other}"
+            );
+        }
+        // 発行の検査をすり抜けても、DB が断る
+        let mixed = sqlx::query(
+            "INSERT INTO yomi.personal_tokens (id, user_id, name, token_hash, display_prefix, scopes, workspace_ids, expires_at)
+             VALUES (gen_random_uuid(), $1, 'x', '\\x00', 'x', ARRAY['mcp-draft', 'write'], '{}', now() + interval '1 day')",
+        )
+        .bind(admin_id)
+        .execute(&server.pool)
+        .await;
+        let refused = mixed.unwrap_err();
+        assert_eq!(
+            refused.as_database_error().and_then(|e| e.constraint()),
+            Some("personal_tokens_mcp_exclusive")
+        );
+
+        // 期限: 指定しなければ30日、最長で90日
+        let body = |expires: &str| {
+            format!(
+                "{{\"scopes\":[\"mcp-draft\"],\"workspaceIds\":[{}]{expires}}}",
+                ids(&[ws])
+            )
+        };
+        let res = create_token(&server, &admin, &body("")).await;
+        assert_eq!(res.status, 201, "{}", res.body);
+        let token = res.json_str("token").unwrap();
+        let days: f64 = sqlx::query_scalar(
+            "SELECT extract(epoch FROM expires_at - now())::float8 / 86400
+             FROM yomi.personal_tokens WHERE scopes = ARRAY['mcp-draft']",
+        )
+        .fetch_one(&server.pool)
+        .await
+        .unwrap();
+        assert!((29.0..=30.0).contains(&days), "{days}");
+        for (days, status) in [(89, 201), (91, 400)] {
+            let at: String = sqlx::query_scalar(
+                r#"SELECT to_char((now() + make_interval(days => $1)) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')"#,
+            )
+            .bind(days)
+            .fetch_one(&server.pool)
+            .await
+            .unwrap();
+            let res = create_token(&server, &admin, &body(&format!(",\"expiresAt\":\"{at}\""))).await;
+            assert_eq!(res.status, status, "{days}: {}", res.body);
+        }
+
+        // 管理APIでは、読むことも書くこともデプロイもできない（デプロイは認証の経路が別なので、分けて確かめる）
+        for (method, path, send_body) in [
+            ("GET", "/api/admin/me".to_owned(), None),
+            ("GET", format!("/api/admin/workspaces/{ws}"), None),
+            (
+                "PATCH",
+                "/api/admin/me".to_owned(),
+                Some("{\"locale\":\"ja\"}"),
+            ),
+        ] {
+            let res = bearer(&server, method, &path, &token, send_body).await;
+            assert_eq!(
+                (res.status, res.json_str("error").as_deref()),
+                (403, Some("insufficient_scope")),
+                "{method} {path}"
+            );
+        }
+        let res = bearer(
+            &server,
+            "POST",
+            "/api/admin/templates/blog/deploy",
+            &token,
+            Some("{}"),
+        )
+        .await;
+        assert_eq!(
+            (res.status, res.json_str("error").as_deref()),
+            (403, Some("deploy_forbidden"))
+        );
+    })
+    .await;
+}

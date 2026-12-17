@@ -1,7 +1,7 @@
 //! CLI用の個人トークン（Q91, Q110, Q119）。
 //!
 //! - 形は `yomi_pat_<ランダムな43文字>`。発行時に一度だけ渡し、DBにはハッシュだけを保存する（INV-KEY-01）。
-//! - 有効期限は必須（最長365日）。範囲（read・write・deploy）と、使えるワークスペースを発行時に決める。
+//! - 有効期限は必須（最長の日数は範囲で決まる。[`Lifetime`]）。範囲と、使えるワークスペースを発行時に決める。
 //! - 有効な権限は、トークンの範囲と、リクエストの時点での本人のロールの重なりだけ。
 //!   本人がワークスペースから外されたり、無効にされたりしたら、直ちに使えなくなる（照合のたびに確かめる）。
 //! - `Authorization: Bearer` でだけ受け付ける。URLに載ったものは拒否する（INV-AUTH-11）。
@@ -17,15 +17,44 @@ use super::token;
 pub const PREFIX: &str = "yomi_pat_";
 /// 配信APIのキーの接頭辞（キーは次の段階で追加する。URLの検査はここで先に行う）。
 pub const API_KEY_PREFIX: &str = "yomi_key_";
-/// 有効期限の上限（日）。
-pub const MAX_LIFETIME_DAYS: i32 = 365;
-/// デプロイの範囲のトークンの有効期限の上限（日）。デプロイはサーバーの上でコードを動かす権限と同じなので短くする。
-pub const MAX_DEPLOY_LIFETIME_DAYS: i32 = 30;
 /// 使った時刻の記録の間隔（秒）。毎回は書き込まない。
 const TOUCH_INTERVAL_SECONDS: f64 = 60.0;
 
 /// トークンの範囲。
-pub const SCOPES: [&str; 3] = ["read", "write", "deploy"];
+pub const SCOPES: [&str; 4] = ["read", "write", DEPLOY_SCOPE, MCP_DRAFT_SCOPE];
+/// テンプレートのデプロイの範囲。ほかの範囲と混ぜられない（漏れたときの影響を分ける）。
+pub const DEPLOY_SCOPE: &str = "deploy";
+/// MCP で下書きを書く範囲。ほかの範囲と混ぜられず、MCP だけに使える（INV-MCP-05）。
+pub const MCP_DRAFT_SCOPE: &str = "mcp-draft";
+
+/// 有効期限の日数。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Lifetime {
+    /// 指定しないときの日数。
+    pub default_days: i32,
+    /// 最長の日数。
+    pub max_days: i32,
+}
+
+impl Lifetime {
+    /// 範囲ごとの日数。
+    pub fn of(scopes: &[String]) -> Self {
+        let has = |scope: &str| scopes.iter().any(|s| s == scope);
+        let (default_days, max_days) = if has(DEPLOY_SCOPE) {
+            // デプロイはサーバーの上でコードを動かす権限と同じなので短くする
+            (30, 30)
+        } else if has(MCP_DRAFT_SCOPE) {
+            // AIエージェントに渡すので短くする（13-security.md「MCP」）
+            (30, 90)
+        } else {
+            (90, 365)
+        };
+        Self {
+            default_days,
+            max_days,
+        }
+    }
+}
 
 /// 新しく発行したトークン。`secret` はこの場でだけ手に入る。
 pub struct Issued {
@@ -41,28 +70,15 @@ const RFC3339: &str = r#"'YYYY-MM-DD"T"HH24:MI:SS"Z"'"#;
 pub enum ExpiryError {
     /// 時刻として読めない。
     Invalid,
-    /// 過去、または最長の期間（365日）より先。
+    /// 過去、または最長の日数より先。
     OutOfRange,
 }
 
 /// 有効期限を確かめる（時刻の解釈と比較はPostgreSQLで行う）。`expires_at` は RFC 3339 の時刻。
-/// デプロイの範囲のトークンの有効期限の上限の内か（`check_expiry` を通った値に使う）。
-pub async fn within_deploy_lifetime<'e>(
-    executor: impl PgExecutor<'e>,
-    expires_at: &str,
-) -> Result<bool> {
-    Ok(
-        sqlx::query_scalar("SELECT $1::timestamptz <= now() + make_interval(days => $2)")
-            .bind(expires_at)
-            .bind(MAX_DEPLOY_LIFETIME_DAYS)
-            .fetch_one(executor)
-            .await?,
-    )
-}
-
 pub async fn check_expiry<'e>(
     executor: impl PgExecutor<'e>,
     expires_at: &str,
+    max_days: i32,
 ) -> Result<Result<(), ExpiryError>> {
     if !crate::timefmt::is_rfc3339(expires_at) {
         return Ok(Err(ExpiryError::Invalid));
@@ -71,7 +87,7 @@ pub async fn check_expiry<'e>(
         "SELECT $1::timestamptz > now() AND $1::timestamptz <= now() + make_interval(days => $2)",
     )
     .bind(expires_at)
-    .bind(MAX_LIFETIME_DAYS)
+    .bind(max_days)
     .fetch_one(executor)
     .await;
     match checked {
@@ -357,6 +373,18 @@ pub fn credential_in_query(query: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lifetimes_depend_on_the_scope() {
+        let days = |scopes: &[&str]| {
+            let scopes: Vec<String> = scopes.iter().map(|s| (*s).to_owned()).collect();
+            let l = Lifetime::of(&scopes);
+            (l.default_days, l.max_days)
+        };
+        assert_eq!(days(&["read", "write"]), (90, 365));
+        assert_eq!(days(&["deploy"]), (30, 30));
+        assert_eq!(days(&["mcp-draft"]), (30, 90));
+    }
 
     #[test]
     fn credentials_in_urls_are_detected() {

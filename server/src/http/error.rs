@@ -88,6 +88,15 @@ impl ApiError {
         )
     }
 
+    /// MCP の範囲のキーとトークンは、ほかの範囲と混ぜて発行できない（INV-MCP-05）。
+    pub fn mcp_scope_exclusive() -> Self {
+        Self::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "mcp_scope_exclusive",
+            "The MCP scope cannot be combined with other scopes.",
+        )
+    }
+
     pub fn not_found() -> Self {
         Self::new(StatusCode::NOT_FOUND, "not_found", "Not found.")
     }
