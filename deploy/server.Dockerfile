@@ -2,7 +2,7 @@
 # ビルドの文脈はリポジトリのルート（deploy/docker-compose.yml の build.context）。
 
 # 管理画面（Nuxt の SPA）。静的なファイルにしてサーバーのイメージに入れる。本番で Node.js は動かさない
-FROM node:26-trixie-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d1856b8820bc AS admin
+FROM node:26-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS admin
 WORKDIR /src
 # ルートの npm workspaces（管理画面と、共有パッケージ）
 COPY package.json package-lock.json ./
