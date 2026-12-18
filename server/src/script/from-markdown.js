@@ -3167,12 +3167,12 @@ function strikethrough_tokenize(state, silent) {
     });
   return state.pos += scanned.length, !0;
 }
-function postProcess$1(state, delimiters) {
-  let token, loneMarkers = [], max = delimiters.length;
+function postProcess$1(state, delimiters2) {
+  let token, loneMarkers = [], max = delimiters2.length;
   for (let i = 0; i < max; i++) {
-    let startDelim = delimiters[i];
+    let startDelim = delimiters2[i];
     if (startDelim.marker !== 126 || startDelim.end === -1) continue;
-    let endDelim = delimiters[startDelim.end];
+    let endDelim = delimiters2[startDelim.end];
     token = state.tokens[startDelim.token], token.type = "s_open", token.tag = "s", token.nesting = 1, token.markup = "~~", token.content = "", token = state.tokens[endDelim.token], token.type = "s_close", token.tag = "s", token.nesting = -1, token.markup = "~~", token.content = "", state.tokens[endDelim.token - 1].type === "text" && state.tokens[endDelim.token - 1].content === "~" && loneMarkers.push(endDelim.token - 1);
   }
   for (; loneMarkers.length; ) {
@@ -3186,8 +3186,8 @@ function strikethrough_postProcess(state) {
   postProcess$1(state, state.delimiters);
   for (let curr = 0; curr < max; curr++) {
     var _tokens_meta$curr;
-    let delimiters = (_tokens_meta$curr = tokens_meta[curr]) === null || _tokens_meta$curr === void 0 ? void 0 : _tokens_meta$curr.delimiters;
-    delimiters && postProcess$1(state, delimiters);
+    let delimiters2 = (_tokens_meta$curr = tokens_meta[curr]) === null || _tokens_meta$curr === void 0 ? void 0 : _tokens_meta$curr.delimiters;
+    delimiters2 && postProcess$1(state, delimiters2);
   }
 }
 var strikethrough_default = {
@@ -3211,15 +3211,15 @@ function emphasis_tokenize(state, silent) {
   }
   return state.pos += scanned.length, !0;
 }
-function postProcess(state, delimiters) {
-  let max = delimiters.length;
+function postProcess(state, delimiters2) {
+  let max = delimiters2.length;
   for (let i = max - 1; i >= 0; i--) {
-    let startDelim = delimiters[i];
+    let startDelim = delimiters2[i];
     if (startDelim.marker !== 95 && startDelim.marker !== 42 || startDelim.end === -1) continue;
-    let endDelim = delimiters[startDelim.end], isStrong = i > 0 && delimiters[i - 1].end === startDelim.end + 1 && delimiters[i - 1].marker === startDelim.marker && delimiters[i - 1].token === startDelim.token - 1 && delimiters[startDelim.end + 1].token === endDelim.token + 1, ch = String.fromCharCode(startDelim.marker), token_o = state.tokens[startDelim.token];
+    let endDelim = delimiters2[startDelim.end], isStrong = i > 0 && delimiters2[i - 1].end === startDelim.end + 1 && delimiters2[i - 1].marker === startDelim.marker && delimiters2[i - 1].token === startDelim.token - 1 && delimiters2[startDelim.end + 1].token === endDelim.token + 1, ch = String.fromCharCode(startDelim.marker), token_o = state.tokens[startDelim.token];
     token_o.type = isStrong ? "strong_open" : "em_open", token_o.tag = isStrong ? "strong" : "em", token_o.nesting = 1, token_o.markup = isStrong ? ch + ch : ch, token_o.content = "";
     let token_c = state.tokens[endDelim.token];
-    token_c.type = isStrong ? "strong_close" : "em_close", token_c.tag = isStrong ? "strong" : "em", token_c.nesting = -1, token_c.markup = isStrong ? ch + ch : ch, token_c.content = "", isStrong && (state.tokens[delimiters[i - 1].token].content = "", state.tokens[delimiters[startDelim.end + 1].token].content = "", i--);
+    token_c.type = isStrong ? "strong_close" : "em_close", token_c.tag = isStrong ? "strong" : "em", token_c.nesting = -1, token_c.markup = isStrong ? ch + ch : ch, token_c.content = "", isStrong && (state.tokens[delimiters2[i - 1].token].content = "", state.tokens[delimiters2[startDelim.end + 1].token].content = "", i--);
   }
 }
 function emphasis_post_process(state) {
@@ -3227,8 +3227,8 @@ function emphasis_post_process(state) {
   postProcess(state, state.delimiters);
   for (let curr = 0; curr < max; curr++) {
     var _tokens_meta$curr;
-    let delimiters = (_tokens_meta$curr = tokens_meta[curr]) === null || _tokens_meta$curr === void 0 ? void 0 : _tokens_meta$curr.delimiters;
-    delimiters && postProcess(state, delimiters);
+    let delimiters2 = (_tokens_meta$curr = tokens_meta[curr]) === null || _tokens_meta$curr === void 0 ? void 0 : _tokens_meta$curr.delimiters;
+    delimiters2 && postProcess(state, delimiters2);
   }
 }
 var emphasis_default = {
@@ -3419,13 +3419,13 @@ function entity(state, silent) {
   }
   return !1;
 }
-function processDelimiters(delimiters) {
-  let openersBottom = {}, max = delimiters.length;
+function processDelimiters(delimiters2) {
+  let openersBottom = {}, max = delimiters2.length;
   if (!max) return;
   let headerIdx = 0, lastTokenIdx = -2, jumps = [];
   for (let closerIdx = 0; closerIdx < max; closerIdx++) {
-    let closer = delimiters[closerIdx];
-    if (jumps.push(0), (delimiters[headerIdx].marker !== closer.marker || lastTokenIdx !== closer.token - 1) && (headerIdx = closerIdx), lastTokenIdx = closer.token, closer.length = closer.length || 0, !closer.close) continue;
+    let closer = delimiters2[closerIdx];
+    if (jumps.push(0), (delimiters2[headerIdx].marker !== closer.marker || lastTokenIdx !== closer.token - 1) && (headerIdx = closerIdx), lastTokenIdx = closer.token, closer.length = closer.length || 0, !closer.close) continue;
     openersBottom.hasOwnProperty(closer.marker) || (openersBottom[closer.marker] = [
       -1,
       -1,
@@ -3436,11 +3436,11 @@ function processDelimiters(delimiters) {
     ]);
     let minOpenerIdx = openersBottom[closer.marker][(closer.open ? 3 : 0) + closer.length % 3], openerIdx = headerIdx - jumps[headerIdx] - 1, newMinOpenerIdx = openerIdx;
     for (; openerIdx > minOpenerIdx; openerIdx -= jumps[openerIdx] + 1) {
-      let opener = delimiters[openerIdx];
+      let opener = delimiters2[openerIdx];
       if (opener.marker === closer.marker && opener.open && opener.end < 0) {
         let isOddMatch = !1;
         if ((opener.close || closer.open) && (opener.length + closer.length) % 3 === 0 && (opener.length % 3 !== 0 || closer.length % 3 !== 0) && (isOddMatch = !0), !isOddMatch) {
-          let lastJump = openerIdx > 0 && !delimiters[openerIdx - 1].open ? jumps[openerIdx - 1] + 1 : 0;
+          let lastJump = openerIdx > 0 && !delimiters2[openerIdx - 1].open ? jumps[openerIdx - 1] + 1 : 0;
           jumps[closerIdx] = closerIdx - openerIdx + lastJump, jumps[openerIdx] = lastJump, closer.open = !1, opener.end = closerIdx, opener.close = !1, newMinOpenerIdx = -1, lastTokenIdx = -2;
           break;
         }
@@ -3454,8 +3454,8 @@ function link_pairs(state) {
   processDelimiters(state.delimiters);
   for (let curr = 0; curr < max; curr++) {
     var _tokens_meta$curr;
-    let delimiters = (_tokens_meta$curr = tokens_meta[curr]) === null || _tokens_meta$curr === void 0 ? void 0 : _tokens_meta$curr.delimiters;
-    delimiters && processDelimiters(delimiters);
+    let delimiters2 = (_tokens_meta$curr = tokens_meta[curr]) === null || _tokens_meta$curr === void 0 ? void 0 : _tokens_meta$curr.delimiters;
+    delimiters2 && processDelimiters(delimiters2);
   }
 }
 function fragments_join(state) {
@@ -4053,9 +4053,10 @@ function parseMarkdown(text2, options) {
   }
   function paragraphs(inlines, line) {
     let out = [], run = [], flush = () => {
-      for (; run[0]?.type === "text" && run[0].text?.trim() === ""; )
+      let blank = (n) => n?.type === "text" && !n.marks?.some((m) => m.type === "code") && /^[ \t]*$/.test(n.text ?? "");
+      for (; blank(run[0]); )
         run.shift();
-      for (; run.at(-1)?.type === "text" && run.at(-1).text?.trim() === ""; )
+      for (; blank(run.at(-1)); )
         run.pop();
       run.length > 0 && out.push(node("paragraph", line, { content: run })), run = [];
     };
@@ -4213,19 +4214,19 @@ function html(n, custom) {
       return customOutput(n, custom, "html");
   }
 }
+var NEEDS_ESCAPE = /[\\`*_{}[\]()<>#+!|~&\n\r\u2028\u2029]|^\s*[-=\d]/;
 function escapeMarkdown(s) {
-  return s.replace(/[\\`*_{}[\]()<>#+!|~]/g, "\\$&").replace(/^(\s*)([-=])/gm, "$1\\$2").replace(/^(\s*)(\d+)\./gm, "$1$2\\.");
+  return NEEDS_ESCAPE.test(s) ? s.replace(/[\\`*_{}[\]()<>#+!|~]/g, "\\$&").replace(/&(?=[A-Za-z0-9]+;)/g, "\\&").replace(/^(\s*)([-=])/gm, "$1\\$2").replace(/^(\s*)(\d+)\./gm, "$1$2\\.") : s;
 }
-function textMarkdown(n) {
-  let marks = n.marks ?? [];
-  if (marks.some((m) => m.type === "code")) {
-    let t = str(n.text), fence2 = "`".repeat(longestRun(t, "`") + 1);
-    return `${fence2}${t.startsWith("`") || t.endsWith("`") ? ` ${t} ` : t}${fence2}`;
-  }
-  let out = escapeMarkdown(str(n.text));
-  for (let m of marks)
-    m.type === "bold" ? out = `**${out}**` : m.type === "italic" ? out = `*${out}*` : m.type === "strike" ? out = `~~${out}~~` : m.type === "link" && (out = `[${out}](<${str(m.attrs?.href).replace(/[<>]/g, encodeURIComponent)}>)`);
-  return out;
+function escapeHref(href) {
+  return href.replace(/[<>]/g, encodeURIComponent).replace(/\\/g, "\\\\").replace(/&(?=#?[A-Za-z0-9]+;)/g, "\\&");
+}
+function codeSpan(text2) {
+  let fence2 = "`".repeat(longestRun(text2, "`") + 1);
+  return `${fence2}${codePadding(text2) ? ` ${text2} ` : text2}${fence2}`;
+}
+function codePadding(text2) {
+  return text2.startsWith("`") || text2.endsWith("`") ? !0 : text2.startsWith(" ") && text2.endsWith(" ") && text2.trim() !== "";
 }
 function longestRun(s, ch) {
   let best = 0, run = 0;
@@ -4233,28 +4234,25 @@ function longestRun(s, ch) {
     run = c === ch ? run + 1 : 0, best = Math.max(best, run);
   return best;
 }
-var indent = (s, prefix, first = prefix) => s.split(`
-`).map((line, i) => (i === 0 ? first : line === "" ? "" : prefix) + line).join(`
+var indent = (s, prefix, first = prefix, blank = "") => s.split(`
+`).map((line, i) => i === 0 ? first + line : line === "" ? blank : prefix + line).join(`
 `);
 function blocksMarkdown(nodes, custom) {
   return (nodes ?? []).map((c) => markdown(c, custom)).join(`
 
 `);
 }
-function inlineMarkdown(nodes, custom) {
-  return (nodes ?? []).map((c) => markdown(c, custom)).join("");
-}
 function markdown(n, custom) {
   switch (n.type) {
     case "doc":
       return blocksMarkdown(n.content, custom);
     case "text":
-      return textMarkdown(n);
+      return inlineMarkdown([n], custom, "inline");
     case "paragraph":
-      return inlineMarkdown(n.content, custom);
+      return inlineMarkdown(n.content, custom, "paragraph");
     case "heading": {
       let level = Math.min(6, Math.max(1, Number(n.attrs?.level) || 2)), id = str(n.attrs?.id);
-      return `${"#".repeat(level)} ${inlineMarkdown(n.content, custom)}${id ? ` {#${id}}` : ""}`;
+      return `${"#".repeat(level)} ${inlineMarkdown(n.content, custom, "heading")}${id ? ` {#${id}}` : ""}`;
     }
     case "bulletList":
       return (n.content ?? []).map((li) => indent(markdown(li, custom), "  ", "- ")).join(`
@@ -4270,7 +4268,7 @@ function markdown(n, custom) {
     case "listItem":
       return blocksMarkdown(n.content, custom);
     case "blockquote":
-      return indent(blocksMarkdown(n.content, custom), "> ");
+      return indent(blocksMarkdown(n.content, custom), "> ", "> ", ">");
     case "codeBlock": {
       let code2 = (n.content ?? []).map((c) => str(c.text)).join(""), fence2 = "`".repeat(Math.max(3, longestRun(code2, "`") + 1)), lang = str(n.attrs?.language).replace(/[^A-Za-z0-9_+-]/g, "");
       return `${fence2}${lang}
@@ -4284,7 +4282,7 @@ ${fence2}`;
 `;
     case "image": {
       let alt = n.attrs?.decorative === !0 ? "" : str(n.attrs?.alt);
-      return `![${escapeMarkdown(alt)}](${MEDIA_SCHEME}${str(n.attrs?.mediaId)})`;
+      return `![${escapeMarkdown(oneLine(alt))}](${MEDIA_SCHEME}${str(n.attrs?.mediaId)})`;
     }
     case "embed":
       return `<${str(n.attrs?.src).replace(/[<>]/g, encodeURIComponent)}>`;
@@ -4292,13 +4290,264 @@ ${fence2}`;
       return customOutput(n, custom, "markdown");
   }
 }
+var EMPHASES = ["strike", "bold", "italic"], MARKERS = { strike: "~~", bold: "**", italic: "*" }, isEmphasis = (type) => EMPHASES.includes(type), BITS = { strike: 1, bold: 2, italic: 4 }, has = (emphasis, e) => (emphasis & BITS[e]) !== 0, MAX_SETTLE_ROUNDS = 16, SETTLE_BUDGET = 1e5, WHITESPACE = /^[\t\n\v\f\r    -   　]$/, PUNCTUATION = /^[\p{P}\p{S}]$/u, ASCII_PUNCTUATION = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~", CLASSES = /* @__PURE__ */ new Map(), MAX_CLASSES = 4096;
+function classOf(c) {
+  if (c === "")
+    return "space";
+  if (c.charCodeAt(0) < 128)
+    return c === " " || c >= "	" && c <= "\r" ? "space" : ASCII_PUNCTUATION.includes(c) ? "punct" : "other";
+  let found = CLASSES.get(c);
+  return found === void 0 && (found = WHITESPACE.test(c) ? "space" : PUNCTUATION.test(c) ? "punct" : "other", CLASSES.size < MAX_CLASSES && CLASSES.set(c, found)), found;
+}
+var isSpace2 = (c) => classOf(c) === "space", isPunct = (c) => classOf(c) === "punct";
+function flanking(prev, next) {
+  let before = classOf(prev), after = classOf(next);
+  return { open: after !== "space" && (after !== "punct" || before !== "other"), close: before !== "space" && (before !== "punct" || after !== "other") };
+}
+var LINE_ENDING = /\r\n?|\n/g, oneLine = (text2) => text2.replace(LINE_ENDING, " ");
+function atomize(nodes) {
+  return nodes.map((n) => {
+    if (n.type !== "text")
+      return { node: n, text: void 0, emphasis: 0, href: void 0 };
+    let marks = n.marks ?? [], link2 = marks.find((m) => m.type === "link"), href = link2 ? str(link2.attrs?.href) : void 0, emphasis = marks.reduce((bits, m) => bits | (isEmphasis(m.type) ? BITS[m.type] : 0), 0), code2 = marks.some((m) => m.type === "code");
+    return { node: code2 ? { ...n, text: oneLine(str(n.text)) } : n, text: code2 ? void 0 : oneLine(str(n.text)), emphasis, href };
+  });
+}
+function trimAtoms(atoms, kind) {
+  if (kind === "inline")
+    return atoms;
+  let out = [];
+  for (let original of atoms) {
+    let atom = kind === "heading" && original.node.type === "hardBreak" ? { node: { type: "text", text: " " }, text: " ", emphasis: 0, href: void 0 } : original, prev = out.at(-1);
+    atom.text !== void 0 && (prev === void 0 || kind === "paragraph" && prev.node.type === "hardBreak") && (atom.text = atom.text.replace(/^[ \t]+/, ""), atom.text === "") || out.push(atom);
+  }
+  for (; ; ) {
+    let last = out.at(-1);
+    if (last?.text !== void 0 && (last.text = last.text.replace(/[ \t]+$/, "")), last?.text === "" || kind === "paragraph" && last?.node.type === "hardBreak")
+      out.pop();
+    else
+      return out;
+  }
+}
+function extent(atoms, i, emphasis) {
+  let length = 0;
+  for (let j = i; j < atoms.length && has(atoms[j].emphasis, emphasis) && atoms[j].href === atoms[i].href; j++)
+    length += atoms[j].text?.length ?? 1;
+  return length;
+}
+function layout(atoms, custom, escape2 = !0) {
+  let pieces = [], open = [], href, text2 = "", code2, openBits = 0, flush = () => {
+    text2 !== "" && pieces.push({ out: escape2 ? escapeMarkdown(text2) : text2 }), text2 = "";
+  }, close = (from, at) => {
+    flush();
+    for (let pair of open.splice(from).reverse())
+      pair.end = at, openBits &= ~BITS[pair.emphasis], pieces.push({ out: MARKERS[pair.emphasis], pair, open: !1 });
+  };
+  return atoms.forEach((atom, i) => {
+    atom.href !== href && (close(0, i), href !== void 0 && pieces.push({ out: `](<${escapeHref(href)}>)`, link: "close" }), atom.href !== void 0 && pieces.push({ out: "[", link: "open" }), href = atom.href), (openBits & ~atom.emphasis) !== 0 && close(open.findIndex((pair) => !has(atom.emphasis, pair.emphasis)), i);
+    let starting = (atom.emphasis & ~openBits) === 0 ? [] : EMPHASES.filter((e) => has(atom.emphasis & ~openBits, e)).sort((a, b) => extent(atoms, i, b) - extent(atoms, i, a));
+    starting.length > 0 && flush();
+    for (let emphasis of starting) {
+      let pair = { emphasis, start: i, end: atoms.length };
+      open.push(pair), openBits |= BITS[emphasis], pieces.push({ out: MARKERS[emphasis], pair, open: !0 });
+    }
+    atom.text !== void 0 ? text2 += atom.text : atom.node.type === "text" ? (flush(), code2?.index === pieces.length - 1 ? code2.text += str(atom.node.text) : code2 = { index: pieces.push({ out: "" }) - 1, text: str(atom.node.text) }, pieces[code2.index] = { out: codeSpan(code2.text) }) : (flush(), pieces.push({ out: markdown(atom.node, custom) }));
+  }), close(0, atoms.length), href !== void 0 && pieces.push({ out: `](<${escapeHref(href)}>)`, link: "close" }), pieces;
+}
+var delimiterChar = (p) => p?.pair ? p.out[0] : void 0;
+function charBefore(pieces, i) {
+  for (let k = i - 1; k >= 0; k--)
+    if (pieces[k].out !== "")
+      return charAt(pieces[k].out, pieces[k].out.length, "end");
+  return "";
+}
+function charAfter(pieces, i) {
+  for (let k = i; k < pieces.length; k++)
+    if (pieces[k].out !== "")
+      return String.fromCodePoint(pieces[k].out.codePointAt(0));
+  return "";
+}
+function delimiters(pieces) {
+  let lists = [[]], out = lists[0], token = 0;
+  for (let i = 0; i < pieces.length; ) {
+    let marker = delimiterChar(pieces[i]);
+    if (marker === void 0) {
+      let link2 = pieces[i].link;
+      link2 === "open" && lists.push(out = []), link2 === "close" && (out = lists[0]), i++, token++;
+      continue;
+    }
+    let j = i, length = 0;
+    for (; delimiterChar(pieces[j]) === marker; )
+      length += pieces[j++].out.length;
+    let prev = charBefore(pieces, i), next = charAfter(pieces, j), { open, close } = flanking(prev, next);
+    for (let k = i; k < j; k++) {
+      let piece = pieces[k], count = marker === "~" ? 1 : piece.out.length;
+      for (let c = 0; c < count; c++)
+        out.push({ piece, marker, length: marker === "~" ? 0 : length, token: token++, open, close, end: -1 });
+    }
+    token++, i = j;
+  }
+  return lists;
+}
+function balance(delims2) {
+  let bottoms = {}, jumps = [], header = 0, lastToken = -2;
+  delims2.forEach((closer, closerIdx) => {
+    if (jumps.push(0), (delims2[header].marker !== closer.marker || lastToken !== closer.token - 1) && (header = closerIdx), lastToken = closer.token, !closer.close)
+      return;
+    let bottom = bottoms[closer.marker] ??= [-1, -1, -1, -1, -1, -1], slot = (closer.open ? 3 : 0) + closer.length % 3, newBottom = header - jumps[header] - 1;
+    for (let openerIdx = newBottom; openerIdx > bottom[slot]; openerIdx -= jumps[openerIdx] + 1) {
+      let opener = delims2[openerIdx];
+      if (opener.marker !== closer.marker || !opener.open || opener.end >= 0 || (opener.close || closer.open) && (opener.length + closer.length) % 3 === 0 && (opener.length % 3 !== 0 || closer.length % 3 !== 0))
+        continue;
+      let lastJump = openerIdx > 0 && !delims2[openerIdx - 1].open ? jumps[openerIdx - 1] + 1 : 0;
+      jumps[closerIdx] = closerIdx - openerIdx + lastJump, jumps[openerIdx] = lastJump, closer.open = !1, opener.end = closerIdx, opener.close = !1, newBottom = -1, lastToken = -2;
+      break;
+    }
+    newBottom !== -1 && (bottom[(closer.open ? 3 : 0) + closer.length % 3] = newBottom);
+  });
+}
+var atOf = (d) => d.piece.open ? d.piece.pair.start : d.piece.pair.end;
+function readEmphasis(delims2, read2) {
+  let mark = (from, to, emphasis) => {
+    for (let k = atOf(from); k < atOf(to); k++)
+      read2[k] |= BITS[emphasis];
+  };
+  for (let i = delims2.length - 1; i >= 0; i--) {
+    let start = delims2[i];
+    if (start.end < 0)
+      continue;
+    let end = delims2[start.end];
+    if (start.marker === "~") {
+      mark(start, end, "strike");
+      continue;
+    }
+    let outer = delims2[i - 1], strong = outer !== void 0 && outer.end === start.end + 1 && outer.marker === start.marker && outer.token === start.token - 1 && delims2[start.end + 1].token === end.token + 1;
+    mark(start, end, strong ? "bold" : "italic"), strong && i--;
+  }
+}
+function misplaced(pieces, atoms) {
+  let side = (d) => ({ pair: d.piece.pair, side: d.piece.open ? "start" : "end" }), lone = [], crossed = [];
+  if (!pieces.some((p) => p.pair))
+    return [];
+  let read2 = atoms.map(() => 0);
+  for (let delims2 of delimiters(pieces)) {
+    balance(delims2);
+    let matched = delims2.map(() => !1);
+    for (let d of delims2)
+      d.end >= 0 && (matched[d.end] = !0);
+    delims2.forEach((d, i) => {
+      d.end < 0 && !matched[i] ? lone.push(side(d)) : d.end >= 0 && delims2[d.end].piece.pair !== d.piece.pair && crossed.push(side(d), side(delims2[d.end]));
+    }), readEmphasis(delims2, read2);
+  }
+  let wrong = atoms.findIndex((atom, k) => atom.emphasis !== read2[k]);
+  if (lone.length > 0)
+    return lone.concat(crossed);
+  if (wrong < 0)
+    return [];
+  if (crossed.length > 0)
+    return crossed;
+  let pairs = pieces.flatMap((p) => p.pair && p.open ? [p.pair] : []), differs = (pair) => {
+    for (let k = pair.start; k < pair.end; k++)
+      if (((atoms[k].emphasis ^ read2[k]) & BITS[pair.emphasis]) !== 0)
+        return !0;
+    return !1;
+  }, found = pairs.filter(differs);
+  return (found.length > 0 ? found : pairs.slice(0, 1)).map((pair) => ({ pair, side: "start" }));
+}
+function settle(atoms, custom) {
+  let plain = (a) => a.text !== void 0 && a.text !== "" && a.emphasis === 0 && a.href === void 0, settled = [], dropped = !1, from = 0;
+  for (let i = 0; i <= atoms.length; i++) {
+    if (i < atoms.length && !plain(atoms[i]))
+      continue;
+    let chunk = atoms.slice(from, Math.min(i + 1, atoms.length));
+    chunk.some((a) => a.emphasis !== 0) && settleChunk(chunk, custom) && (dropped = !0);
+    for (let k = settled.length === 0 ? 0 : 1; k < chunk.length; k++)
+      settled.push(chunk[k]);
+    from = i;
+  }
+  return { atoms: settled, pieces: layout(settled, custom), dropped };
+}
+function settleChunk(atoms, custom) {
+  let limit = Math.max(2, Math.min(MAX_SETTLE_ROUNDS, Math.floor(SETTLE_BUDGET / atoms.length))), dropped = !1;
+  for (let round = 0; ; round++) {
+    let found = misplaced(layout(atoms, custom, !1), atoms);
+    if (found.length === 0)
+      return dropped;
+    if (moveInward(atoms, found) || (dropped = !0), round >= limit) {
+      for (let atom of atoms)
+        atom.emphasis = 0;
+      return !0;
+    }
+  }
+}
+function charAt(text2, from, side) {
+  if (side === "start")
+    return from < text2.length ? String.fromCodePoint(text2.codePointAt(from)) : "";
+  if (from <= 0)
+    return "";
+  let low = text2.charCodeAt(from - 1), high = from >= 2 ? text2.charCodeAt(from - 2) : 0;
+  return low >= 56320 && low <= 57343 && high >= 55296 && high <= 56319 ? text2.slice(from - 2, from) : text2.slice(from - 1, from);
+}
+function movable(text2, side) {
+  let at = (taken2) => charAt(text2, side === "start" ? taken2 : text2.length - taken2, side), first = at(0), taken = 0;
+  if (isPunct(first) && !isSpace2(first))
+    taken = first.length;
+  else if (first !== "" && isSpace2(first))
+    for (let c = first; c !== "" && isSpace2(c); c = at(taken))
+      taken += c.length;
+  return side === "start" ? text2.slice(0, taken) : text2.slice(text2.length - taken);
+}
+function moveInward(atoms, found) {
+  let starts = /* @__PURE__ */ new Map(), ends = /* @__PURE__ */ new Map();
+  for (let { pair, side } of found) {
+    let index = side === "start" ? pair.start : pair.end - 1, atom = atoms[index];
+    if (atom.text === void 0 || !has(atom.emphasis, pair.emphasis) || movable(atom.text, side) === "")
+      continue;
+    let moves = side === "start" ? starts : ends;
+    moves.set(index, (moves.get(index) ?? 0) | BITS[pair.emphasis]);
+  }
+  if (starts.size === 0 && ends.size === 0) {
+    for (let { pair } of found)
+      for (let k = pair.start; k < pair.end; k++)
+        atoms[k].emphasis &= ~BITS[pair.emphasis];
+    return !1;
+  }
+  let next = [];
+  atoms.forEach((atom, i) => {
+    let start = starts.get(i) ?? 0, end = ends.get(i) ?? 0, text2 = atom.text;
+    if (text2 === void 0 || start === 0 && end === 0)
+      return next.push(atom);
+    let head = start !== 0 ? movable(text2, "start") : "", tail = end !== 0 ? movable(text2, "end") : "";
+    return head.length + tail.length >= text2.length ? next.push({ ...atom, emphasis: atom.emphasis & ~(start | end) }) : (head !== "" && next.push({ ...atom, text: head, emphasis: atom.emphasis & ~start }), next.push({ ...atom, text: text2.slice(head.length, text2.length - tail.length) }), tail !== "" && next.push({ ...atom, text: tail, emphasis: atom.emphasis & ~end }), next.length);
+  }), atoms.length = 0;
+  for (let atom of next)
+    atoms.push(atom);
+  return !0;
+}
+function toNodes(atoms) {
+  let out = [], last;
+  for (let atom of atoms) {
+    let node = { ...atom.node };
+    atom.node.marks && (node.marks = atom.node.marks.filter((m) => !isEmphasis(m.type) || has(atom.emphasis, m.type)));
+    let prev = out.at(-1), same2 = prev && last?.text !== void 0 && last.node === atom.node && last.emphasis === atom.emphasis;
+    atom.text === void 0 ? out.push(node) : same2 ? prev.text = str(prev.text) + atom.text : out.push({ ...node, text: atom.text }), last = atom;
+  }
+  return out;
+}
+function inlineMarkdown(nodes, custom, kind) {
+  return settle(trimAtoms(atomize(nodes ?? []), kind), custom).pieces.map((p) => p.out).join("");
+}
+function settleInline(nodes, kind) {
+  let { atoms, dropped } = settle(trimAtoms(atomize(nodes), kind), {});
+  return { content: toNodes(atoms), dropped };
+}
 function customOutput(n, custom, format2) {
   let def = Object.prototype.hasOwnProperty.call(custom, n.type) ? custom[n.type] : void 0, ctx = (f) => ({
     format: f,
     children: () => {
       let kids = n.content ?? [];
       return f === "html" ? kids.map((c) => html(c, custom)).join(def?.inline ? "" : `
-`) : def?.inline ? inlineMarkdown(kids, custom) : blocksMarkdown(kids, custom);
+`) : def?.inline ? inlineMarkdown(kids, custom, "inline") : blocksMarkdown(kids, custom);
     }
   });
   if (!def) {
@@ -4342,10 +4591,12 @@ function canonicalAttrs(n) {
   let attrs = n.attrs ?? {};
   return Object.entries(attrs).filter(([name, value]) => value == null ? !1 : n.type === "orderedList" && name === "start" ? value !== 1 : n.type === "image" && name === "decorative" ? value !== !1 : n.type === "image" && name === "alt" ? !(value === "" && attrs.decorative === !0) : !0).sort(([a], [b]) => a < b ? -1 : 1);
 }
-var isBlank = (paragraph2) => (paragraph2.content ?? []).every((c) => c.type === "text" && (c.text ?? "").trim() === "");
+var isBlank = (paragraph2) => settleInline(paragraph2.content ?? [], "paragraph").content.length === 0;
 function canonical(n) {
+  let children = n.content ?? [], dropped = !1;
+  (n.type === "paragraph" || n.type === "heading") && ({ content: children, dropped } = settleInline(children, n.type));
   let content = [], run;
-  for (let child of n.content ?? []) {
+  for (let child of children) {
     if (child.type === "text") {
       let marks = JSON.stringify((child.marks ?? []).map((m) => [m.type, canonicalAttrs(m)]).sort((a, b) => String(a[0]) < String(b[0]) ? -1 : 1));
       run?.marks === marks ? run.text += child.text ?? "" : content.push(run = { marks, text: child.text ?? "" });
@@ -4353,13 +4604,7 @@ function canonical(n) {
     }
     run = void 0, !(child.type === "paragraph" && isBlank(child)) && content.push(canonical(child));
   }
-  return (n.type === "paragraph" || n.type === "heading") && trimEnds(content), [n.type, canonicalAttrs(n), content];
-}
-function trimEnds(content) {
-  let first = content[0];
-  first && !Array.isArray(first) && (first.text = first.text.replace(/^[ \t]+/, ""));
-  let last = content.at(-1);
-  last && !Array.isArray(last) && (last.text = last.text.replace(/[ \t]+$/, ""));
+  return [n.type, canonicalAttrs(n), content, ...dropped ? ["dropped emphasis"] : []];
 }
 var same = (a, b) => JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
 function headings(n) {

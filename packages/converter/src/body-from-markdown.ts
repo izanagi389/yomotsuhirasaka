@@ -7,7 +7,7 @@
 // - ここでの検査は、直し方を伝えるためのもの。保存してよいかは、サーバーが管理画面からの保存と同じ検証で決める。
 
 import { parseMarkdown } from "./from-markdown.ts";
-import { MEDIA_SCHEME, type Node, convert, plainText } from "./index.ts";
+import { MEDIA_SCHEME, type Node, convert, plainText, settleInline } from "./index.ts";
 
 export interface Input {
   markdown: string;
@@ -61,17 +61,22 @@ function canonicalAttrs(n: { type: string; attrs?: Record<string, unknown> }): [
     .sort(([a], [b]) => (a < b ? -1 : 1));
 }
 
-/** 空か、空白だけの段落。 */
-const isBlank = (paragraph: Node) => (paragraph.content ?? []).every((c) => c.type === "text" && (c.text ?? "").trim() === "");
+/** Markdown に書くと何も残らない段落（空、空白だけ、改行だけなど）。 */
+const isBlank = (paragraph: Node) => settleInline(paragraph.content ?? [], "paragraph").content.length === 0;
 
 /**
- * 比べるための形。既定の値の属性、マークの並び順、テキストの分かれ方、空の段落、段落の両端の空白の違いをなくす。
- * 空の段落と両端の空白は Markdown にはないが、内容を持たないので、なくなっても失われたとは見なさない。
+ * 比べるための形。既定の値の属性、マークの並び順、テキストの分かれ方、空の段落の違いをなくす。
+ * 段落と見出しの中身は、変換器が Markdown に書くとおりの形にしてから比べる（settleInline）。両端の空白や、
+ * 句読点の外に出した強調は、Markdown に残らないか形が変わるだけなので、失われたとは見なさない。
+ * 強調を落とした所があれば、印を付けて、読み直したものと一致しないようにする。
  */
 function canonical(n: Node): unknown {
+  let children = n.content ?? [];
+  let dropped = false;
+  if (n.type === "paragraph" || n.type === "heading") ({ content: children, dropped } = settleInline(children, n.type));
   const content: unknown[] = [];
   let run: Run | undefined;
-  for (const child of n.content ?? []) {
+  for (const child of children) {
     if (child.type === "text") {
       const marks = JSON.stringify((child.marks ?? []).map((m) => [m.type, canonicalAttrs(m)]).sort((a, b) => (String(a[0]) < String(b[0]) ? -1 : 1)));
       if (run?.marks === marks) run.text += child.text ?? "";
@@ -82,22 +87,13 @@ function canonical(n: Node): unknown {
     if (child.type === "paragraph" && isBlank(child)) continue;
     content.push(canonical(child));
   }
-  if (n.type === "paragraph" || n.type === "heading") trimEnds(content as (Run | unknown[])[]);
-  return [n.type, canonicalAttrs(n), content];
+  return [n.type, canonicalAttrs(n), content, ...(dropped ? ["dropped emphasis"] : [])];
 }
 
 /** 同じマークが続くテキスト。 */
 interface Run {
   marks: string;
   text: string;
-}
-
-/** 最初と最後のテキストの、外側の半角の空白を除く（全角の空白は字下げに使うので残す）。 */
-function trimEnds(content: (Run | unknown[])[]): void {
-  const first = content[0];
-  if (first && !Array.isArray(first)) first.text = first.text.replace(/^[ \t]+/, "");
-  const last = content.at(-1);
-  if (last && !Array.isArray(last)) last.text = last.text.replace(/[ \t]+$/, "");
 }
 
 const same = (a: Node, b: Node) => JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));

@@ -224,8 +224,10 @@ export function parseMarkdown(text: string, options: ParseOptions): Parsed {
     const out: BodyNode[] = [];
     let run: BodyNode[] = [];
     const flush = () => {
-      while (run[0]?.type === "text" && run[0].text?.trim() === "" ) run.shift();
-      while (run.at(-1)?.type === "text" && run.at(-1)!.text?.trim() === "") run.pop();
+      // 段落の両端の半角の空白とタブだけを除く（CommonMark と同じ。全角の空白は字下げに使うので残す。コードは残す）
+      const blank = (n: BodyNode | undefined) => n?.type === "text" && !n.marks?.some((m) => m.type === "code") && /^[ \t]*$/.test(n.text ?? "");
+      while (blank(run[0])) run.shift();
+      while (blank(run.at(-1))) run.pop();
       if (run.length > 0) out.push(node("paragraph", line, { content: run }));
       run = [];
     };

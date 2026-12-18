@@ -86,6 +86,58 @@ describe("content that Markdown cannot express stops the save", () => {
   });
 });
 
+describe("delivered Markdown is read back as it was", () => {
+  const link = { type: "link", attrs: { href: "https://example.com/?a=1&amp;b=\\*" } };
+  const cases: [string, Node][] = [
+    ["blockquote with several blocks", { type: "blockquote", content: [p(t("一")), p(t("二")), { type: "codeBlock", attrs: { language: "ts" }, content: [t("a\n\nb")] }] }],
+    ["blockquote in a list", { type: "bulletList", content: [{ type: "listItem", content: [{ type: "blockquote", content: [p(t("一")), p(t("二"))] }] }] }],
+    ["code with a link", p(t("前"), { type: "text", text: "x()", marks: [{ type: "code" }, link] }, t("後"))],
+    ["spaces at the edges of bold", p(t("a"), t(" b ", "bold"), t("c"))],
+    ["code with spaces at its edges", p(t("前"), t(" x ", "code"), t("後"))],
+    ["full-width space before bold at the start", p(t("\u3000強調", "bold"), t("です"))],
+    ["code of a space at the start", p(t(" ", "code"), t("a"))],
+    ["line break inside a paragraph", p(t("一"), { type: "hardBreak" }, t("二"))],
+    ["character references", p({ type: "text", text: "&amp; &#1; &lt;", marks: [link] })],
+  ];
+  test.each(cases)("%s", (_, node) => {
+    const current = doc(node);
+    const out = from(convert(current, "markdown"), current);
+    expect(out).toHaveProperty("doc");
+    expect(convert((out as { doc: Node }).doc, "markdown")).toBe(convert(current, "markdown"));
+  });
+});
+
+describe("spaces and line breaks at the ends of a paragraph are not a loss", () => {
+  // 段落と見出しの両端の空白は Markdown に残らないが、内容ではないので、保存を断らない
+  const link = { type: "link", attrs: { href: "https://example.com/" } };
+  const cases: [string, Node][] = [
+    ["paragraph", p(t(" a", "bold"), t("b"), t("c ", "italic"))],
+    ["heading", { type: "heading", attrs: { level: 2 }, content: [t(" 見出し ", "bold")] }],
+    ["link", p({ type: "text", text: " b ", marks: [{ type: "bold" }, link] })],
+    ["indented paragraph", p(t("    字下げ"))],
+    ["paragraph with only a line break", p({ type: "hardBreak" })],
+    ["spaces after a line break", p(t("一"), { type: "hardBreak" }, t("  二"))],
+    ["line breaks at the end", p(t("a "), { type: "hardBreak" }, t(" "), { type: "hardBreak" })],
+  ];
+  test.each(cases)("%s", (_, node) => {
+    const current = doc(node);
+    expect(from(convert(current, "markdown"), current)).toHaveProperty("doc");
+  });
+});
+
+describe("emphasis next to punctuation", () => {
+  test("moving the markers inside punctuation is not a loss", () => {
+    const current = doc(p(t("前"), t("「太字」", "bold"), t("と")), p(t("a"), t("(b)", "italic"), t("c")));
+    expect(convert(current, "markdown")).toBe("前「**太字**」と\n\na\\(*b*\\)c");
+    expect(from(convert(current, "markdown"), current)).toHaveProperty("doc");
+  });
+
+  test("emphasis that cannot be written stops the save", () => {
+    const current = doc(p(t("前"), t("強調", "bold", "strike"), t("後")));
+    for (const markdown of [convert(current, "markdown"), "全体を置き換える"]) expect(from(markdown, current)).toEqual({ lossy: true });
+  });
+});
+
 test("alternative text with symbols is read back as it was", () => {
   const image: Node = { type: "image", attrs: { mediaId: MEDIA, alt: "猫(黒) screen_1 [x]" } };
   expect(from(convert(doc(image), "markdown"), doc(image))).toEqual({ doc: doc(image) });
