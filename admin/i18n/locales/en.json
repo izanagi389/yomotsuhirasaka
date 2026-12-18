@@ -675,6 +675,8 @@
         "deleted": "Entry deleted",
         "draft_saved": "Draft saved",
         "imported": "Entries imported",
+        "mcp_created": "Entry created over MCP",
+        "mcp_draft_saved": "Draft saved over MCP",
         "published": "Entry published",
         "published_as_correction": "Published as correction",
         "settings_changed": "Publish settings changed",
