@@ -8,6 +8,7 @@ WORKDIR /src
 COPY package.json package-lock.json ./
 COPY admin/package.json admin/
 COPY cli/package.json cli/
+COPY packages/converter/package.json packages/converter/
 COPY packages/editor-schema/package.json packages/editor-schema/
 COPY packages/nuxt/package.json packages/nuxt/
 COPY packages/preview/package.json packages/preview/

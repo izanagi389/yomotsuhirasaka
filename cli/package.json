@@ -17,12 +17,12 @@
     "test": "npm run build && node --test \"dist/**/*.test.js\""
   },
   "dependencies": {
+    "@yomotsuhirasaka/converter": "1.0.0-rc.9",
     "@yomotsuhirasaka/editor-schema": "1.0.0-rc.9",
     "@tiptap/core": "3.35.2",
     "@tiptap/pm": "3.35.2",
     "@tiptap/starter-kit": "3.35.2",
     "esbuild": "0.28.2",
-    "markdown-it": "15.0.3",
     "yaml": "2.9.1"
   },
   "devDependencies": {

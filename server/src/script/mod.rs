@@ -17,6 +17,7 @@
 //! - 関数の受け取る値と返す値、例外の文は、記事の内容を含みうるので、ログにも応答にも出さない（原則7）。失敗は種類だけを返す。
 
 mod host;
+mod markdown;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,6 +29,7 @@ use serde_json::{Map, Value};
 use tokio::sync::Semaphore;
 
 pub use host::Host;
+pub use markdown::FromMarkdown;
 // 関数の宣言の型と上限は、テンプレートの定義と同じクレートに置く（CLI の WebAssembly でも使うため）
 pub use yomi_schema::script::{MAX_SOURCE_BYTES, Permission, Script};
 
