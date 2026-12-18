@@ -15,7 +15,7 @@
   docker build -f deploy/server.Dockerfile -t yomotsuhirasaka/server:eval .
   ```
 
-- 取り込みの CLI（`npm run build -w cli`）
+- 取り込みの CLI（`npm run build -w @yomotsuhirasaka/editor-schema -w @yomotsuhirasaka/converter -w @yomotsuhirasaka/cli`）
 - Node 24 以上（型の除去で TypeScript をそのまま動かす。依存はない）
 
 ## データ

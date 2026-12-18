@@ -19,7 +19,7 @@ npm ci
 ```
 
 ```bash
-npm run build -w @yomotsuhirasaka/preview -w @yomotsuhirasaka/nuxt -w @yomotsuhirasaka/editor-schema -w @yomotsuhirasaka/cli
+npm run build -w @yomotsuhirasaka/preview -w @yomotsuhirasaka/nuxt -w @yomotsuhirasaka/editor-schema -w @yomotsuhirasaka/converter -w @yomotsuhirasaka/cli
 ```
 
 CLI は `node cli/dist/index.js` で動きます。以下ではこれを `yomi` と書きます。

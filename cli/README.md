@@ -8,5 +8,5 @@
 
 ```sh
 # リポジトリのルートで
-npm ci && npm run build -w @yomotsuhirasaka/editor-schema && npm run build -w @yomotsuhirasaka/cli
+npm ci && npm run build -w @yomotsuhirasaka/editor-schema -w @yomotsuhirasaka/converter -w @yomotsuhirasaka/cli
 ```

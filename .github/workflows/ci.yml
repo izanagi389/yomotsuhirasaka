@@ -113,7 +113,7 @@ jobs:
                   npm run typecheck -w @yomotsuhirasaka/editor-schema
                   npm test -w @yomotsuhirasaka/editor-schema
                   npm run build -w @yomotsuhirasaka/editor-schema
-            # 変換器のテストは、サーバーに同梱したコピー（server/src/script/converter.js）が最新かも確かめる
+            # 変換器のテストは、サーバーに同梱したファイル（server/src/script/converter.js・from-markdown.js）が最新かも確かめる
             - name: Type check and test the body converter
               run: |
                   npm run typecheck -w @yomotsuhirasaka/converter

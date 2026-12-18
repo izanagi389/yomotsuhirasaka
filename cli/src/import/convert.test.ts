@@ -54,6 +54,11 @@ test("images move out of paragraphs; missing alt text becomes decorative with a 
   assert.equal(r.warnings.length, 1);
 });
 
+test("escapes in alternative text are resolved", () => {
+  const r = run("![猫\\(黒\\)](./cat.png)");
+  assert.deepEqual(r.images.map((i) => i.node.attrs), [{ mediaId: "", alt: "猫(黒)" }]);
+});
+
 test("markup the template does not allow is reported with its line", () => {
   const r = run("ok\n\n*italic*\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n<div>x</div>\n");
   assert.ok(r.problems.some((p) => p.startsWith("a.md:7:") && p.includes('"italic"')), r.problems.join("\n"));
