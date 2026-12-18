@@ -22,12 +22,6 @@
 # 6. 組織
 # 7. サイトマップ、公開の終了の予約
 # 8. MCP
-inv_mcp_02
-inv_mcp_03
-inv_mcp_04
-inv_mcp_06
-inv_mcp_07
-inv_mcp_08
 # 9. 署名
 inv_sig_01
 inv_sig_02

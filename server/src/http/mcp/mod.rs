@@ -13,6 +13,7 @@
 //! - キーとトークンで、使える道具を分ける。使えない道具は、一覧にも出さない。
 
 mod draft;
+mod draft_save;
 mod read;
 
 use std::sync::Arc;
@@ -33,6 +34,7 @@ use rmcp::{ErrorData, RoleServer, ServerHandler};
 use uuid::Uuid;
 
 use super::AppState;
+use super::admin_entries::can_edit;
 use super::delivery;
 use super::error::ApiError;
 use super::extract::{ClientIp, check_origin, count_admin_request, mfa_setup_pending};
@@ -53,8 +55,8 @@ const INSTRUCTIONS: &str = "Read the published entries of one CMS workspace. \
 enum Caller {
     /// 範囲 `mcp` の配信APIのキー（読む道具）。
     Key(Uuid),
-    /// 範囲 `mcp-draft` の個人トークン（下書きの道具）。
-    Token(Uuid),
+    /// 範囲 `mcp-draft` の個人トークン（下書きの道具）と、その本人。
+    Token(Uuid, draft::Member),
 }
 
 /// 個人トークンが送られたか（接頭辞で見分ける。キーとトークンの照合を混ぜない）。
@@ -77,7 +79,7 @@ async fn authenticate_writer(
     ip: std::net::IpAddr,
     headers: &axum::http::HeaderMap,
     ws: &str,
-) -> Result<Uuid, ApiError> {
+) -> Result<(Uuid, draft::Member), ApiError> {
     let ws = Uuid::parse_str(ws).map_err(|_| ApiError::not_found())?;
     delivery::refuse_invalid_key_source(state, ip)?;
     let presented = delivery::bearer(headers).map_or("", str::trim);
@@ -101,8 +103,14 @@ async fn authenticate_writer(
     }
     count_admin_request(state, &current, Some(ws)).await?;
     // トークンで選んでいないワークスペースと、所属していないワークスペースは、ないものと同じに扱う
-    access::member(&state.pool, &current, ws).await??;
-    Ok(ws)
+    let access = access::member(&state.pool, &current, ws).await??;
+    Ok((
+        ws,
+        draft::Member {
+            user_id: current.user_id,
+            can_edit: can_edit(&access),
+        },
+    ))
 }
 
 pub async fn post(
@@ -113,14 +121,15 @@ pub async fn post(
 ) -> Result<Response, ApiError> {
     check_origin(request.headers(), &state.public_origin)?;
     let caller = if presents_personal_token(request.headers()) {
-        Caller::Token(authenticate_writer(&state, ip, request.headers(), &ws).await?)
+        let (ws, member) = authenticate_writer(&state, ip, request.headers(), &ws).await?;
+        Caller::Token(ws, member)
     } else {
         let (ws, _) =
             delivery::authenticate(&state, ip, request.headers(), &ws, &[MCP_SCOPE]).await?;
         Caller::Key(ws)
     };
     let ws = match &caller {
-        Caller::Key(ws) | Caller::Token(ws) => *ws,
+        Caller::Key(ws) | Caller::Token(ws, _) => *ws,
     };
     // rmcp はヘッダーを道具の処理まで運ぶ。照合は済んだので、キーやトークンを渡さない
     let (mut head, body) = request.into_parts();
@@ -150,9 +159,10 @@ pub async fn post(
             };
             serve(reader, request, limit).await
         }
-        Caller::Token(_) => {
+        Caller::Token(_, member) => {
             let writer = draft::Writer {
                 workspace_id: ws,
+                member,
                 db,
                 state,
             };

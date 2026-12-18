@@ -11,9 +11,8 @@
 //! - 作成と保存は管理者・編集者・執筆者とサーバー管理者（執筆者は他の人の記事も編集できる。Q192）。
 //!   サーバー管理者が所属せずに書いたときは、そのワークスペースの監査ログに残す（Q122）。
 //! - 移行待ちのワークスペースでは、作成と保存を受け付けない（INV-SCH-04）。
-//! - 下書きの保存は、送られたリビジョン番号が最新でなければ 409 にし、何も書かない（INV-EDIT-01、Q185）。
-//! - 作成と保存では、保存前のフック（beforeSave）の直しを重ねてから検査して保存する。フックが失敗したら直さずに保存し、
-//!   応答の `hookFailure` で知らせる（`content/hooks.rs`）。保存の後、保存後のフック（afterSave）を積む。
+//! - 作成と保存の中身は `entry_write`（MCP と共通）。下書きの保存は、送られたリビジョン番号が最新でなければ 409 にする
+//!   （INV-EDIT-01、Q185）。保存前のフックが失敗したときは、応答の `hookFailure` で知らせる。
 
 use axum::Json;
 use axum::extract::{Path, State};
@@ -23,25 +22,22 @@ use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use super::AppState;
+use super::entry_write::{self, Author, Changes, NewEntry, Via, Written};
 use super::error::ApiError;
 use super::extract::{AuthSession, JsonBody};
 use crate::access::{self, Access, Role};
-use crate::audit;
 use crate::auth::session::Current;
-use crate::content::entries::{self, Draft, Saved, Summary};
-use crate::content::fields::{self, Column};
-use crate::content::hooks;
-use crate::content::targets::Targets;
+use crate::content::entries::{self, Draft, Summary};
 use crate::content::{Applied, applied_schema};
-use crate::schema::manifest::{ContentType, FieldType};
-use crate::script::{Failure, Host};
+use crate::script::Failure;
 use crate::workspace_db;
 
 pub(super) fn parse(id: &str) -> Result<Uuid, ApiError> {
     Uuid::parse_str(id).map_err(|_| ApiError::not_found())
 }
 
-fn can_edit(access: &Access) -> bool {
+/// 記事を作成・保存できる立場か（Q192）。
+pub(super) fn can_edit(access: &Access) -> bool {
     access.server_admin || matches!(access.role, Some(Role::Admin | Role::Editor | Role::Author))
 }
 
@@ -101,35 +97,6 @@ pub(super) async fn db(state: &AppState, ws: Uuid) -> Result<workspace_db::Works
         .ok_or_else(ApiError::not_found)
 }
 
-/// 参照・スラッグ・画像のフィールドの検査（ワークスペースのデータと照らし合わせるもの）。
-/// 参照と画像は、グループの中も同じ規則で確かめる（`content/targets.rs`）。
-async fn check_against_data(
-    conn: &mut sqlx::PgConnection,
-    ct: &ContentType,
-    entry_id: Uuid,
-    locale: &str,
-    columns: &[(String, Column)],
-    targets: &Targets,
-) -> Result<Result<(), ApiError>, ApiError> {
-    for (name, value) in columns {
-        if let (Some(FieldType::Slug), Column::Text(Some(slug))) =
-            (ct.field(name).map(|f| f.kind), value)
-            && entries::slug_taken(conn, ct, locale, slug, entry_id).await?
-        {
-            return Ok(Err(ApiError::new(
-                StatusCode::CONFLICT,
-                "slug_taken",
-                format!("Another entry in this locale already uses this value of `{name}`."),
-            )));
-        }
-    }
-    let unknown = targets.unknown(conn).await?;
-    if !unknown.is_empty() {
-        return Ok(Err(invalid(unknown)));
-    }
-    Ok(Ok(()))
-}
-
 pub async fn list(
     State(state): State<AppState>,
     AuthSession(current): AuthSession,
@@ -182,6 +149,15 @@ pub struct SavedDraft {
     hook_failure: Option<&'static str>,
 }
 
+impl From<Written> for SavedDraft {
+    fn from((draft, hook_failure): Written) -> Self {
+        Self {
+            draft,
+            hook_failure: hook_failure.map(Failure::code),
+        }
+    }
+}
+
 /// 記事の数の上限に達している。
 pub(super) fn entry_limit_reached() -> ApiError {
     ApiError::new(
@@ -200,80 +176,15 @@ pub async fn create(
     let ws = parse(&ws)?;
     let access = editor(&state, &current, ws).await?;
     let applied = writable(&state, ws).await?;
-    let manifest = &applied.manifest;
-    let ct = manifest
-        .content_type(&req.content_type)
-        .ok_or_else(|| invalid(vec!["contentType: unknown content type".to_owned()]))?;
-    let locale = req
-        .locale
-        .unwrap_or_else(|| manifest.default_locale.clone());
-    if !manifest.locales.contains(&locale) {
-        return Err(invalid(vec![
-            "locale: not a locale of this workspace".to_owned(),
-        ]));
-    }
-    // 送られた値そのものが正しくなければ、フックを動かさずに断る
-    fields::convert_all(manifest, ct, &req.fields).map_err(invalid)?;
     let db = db(&state, ws).await?;
-    let id = Uuid::new_v4();
-    let entry = serde_json::json!({ "id": id, "contentType": ct.name, "locale": locale });
-    let (changes, hook_failure) = hooks::before_save(
-        &state.scripts,
-        Host::new(state.pool.clone(), db.clone()),
-        manifest,
-        ct,
-        entry.as_object().cloned().unwrap_or_default(),
-        &Map::new(),
-        req.fields,
-    )
-    .await;
-    let columns = fields::convert_all(manifest, ct, &changes).map_err(invalid)?;
-    let mut tx = workspace_db::begin(&state.pool, &db).await?;
-    check_against_data(
-        &mut tx,
-        ct,
-        id,
-        &locale,
-        &columns,
-        &Targets::of(&ct.fields, &changes),
-    )
-    .await??;
-    if !entries::room_for(&mut tx, state.config.limits.max_entries_per_workspace, 1).await? {
-        return Err(entry_limit_reached());
-    }
-    entries::create(
-        &mut tx,
-        ct,
-        id,
-        &locale,
-        Uuid::new_v4(),
-        current.user_id,
-        &columns,
-    )
-    .await?;
-    let draft = entries::draft(&mut tx, manifest, id)
-        .await?
-        .ok_or_else(ApiError::internal)?;
-    if access.server_admin {
-        workspace_db::audit(
-            &mut tx,
-            &db,
-            Some(ws),
-            Some(current.user_id),
-            audit::action::ENTRY_CREATED,
-            &[id],
-        )
-        .await?;
-    }
-    tx.commit().await.map_err(anyhow::Error::from)?;
-    schedule_after_save(&state, ct, ws, id, &locale).await;
-    Ok((
-        StatusCode::CREATED,
-        Json(SavedDraft {
-            draft,
-            hook_failure: hook_failure.map(Failure::code),
-        }),
-    ))
+    let author = author(&access, &db, &current);
+    let new = NewEntry {
+        content_type: req.content_type,
+        locale: req.locale,
+        fields: req.fields,
+    };
+    let written = entry_write::create(&state, &author, &applied.manifest, new).await?;
+    Ok((StatusCode::CREATED, Json(SavedDraft::from(written))))
 }
 
 #[derive(Deserialize)]
@@ -297,13 +208,6 @@ pub(super) fn revision_conflict() -> ApiError {
     )
 }
 
-/// 保存後のフックを積む。積めなくても保存は確定しているので、記録して続ける。
-async fn schedule_after_save(state: &AppState, ct: &ContentType, ws: Uuid, id: Uuid, locale: &str) {
-    if let Err(e) = hooks::schedule_after_save(&state.pool, &state.keys, ct, ws, id, locale).await {
-        tracing::error!(workspace_id = %ws, entry_id = %id, "cannot queue the afterSave hook: {e:#}");
-    }
-}
-
 pub async fn save_draft(
     State(state): State<AppState>,
     AuthSession(current): AuthSession,
@@ -313,66 +217,26 @@ pub async fn save_draft(
     let (ws, id) = (parse(&ws)?, parse(&id)?);
     let access = editor(&state, &current, ws).await?;
     let applied = writable(&state, ws).await?;
-    let manifest = &applied.manifest;
     let db = db(&state, ws).await?;
-    let mut tx = workspace_db::begin(&state.pool, &db).await?;
-    let before = entries::draft(&mut tx, manifest, id)
-        .await?
-        .ok_or_else(ApiError::not_found)?;
-    let ct = manifest
-        .content_type(&before.content_type)
-        .ok_or_else(ApiError::not_found)?;
-    fields::convert_all(manifest, ct, &req.fields).map_err(invalid)?;
-    let entry = serde_json::json!({ "id": id, "contentType": ct.name, "locale": before.locale });
-    let (changes, hook_failure) = hooks::before_save(
-        &state.scripts,
-        Host::new(state.pool.clone(), db.clone()),
-        manifest,
-        ct,
-        entry.as_object().cloned().unwrap_or_default(),
-        &before.fields,
-        req.fields,
-    )
-    .await;
-    let columns = fields::convert_all(manifest, ct, &changes).map_err(invalid)?;
-    check_against_data(
-        &mut tx,
-        ct,
+    let author = author(&access, &db, &current);
+    let changes = Changes {
         id,
-        &before.locale,
-        &columns,
-        &Targets::of(&ct.fields, &changes),
-    )
-    .await??;
-    // ほかの画面が編集中なら保存しない（INV-LOCK-01。保存ではロックを取らない）
-    if crate::content::locks::blocking_save(&mut tx, id, req.lock_id)
-        .await?
-        .is_some()
-    {
-        return Err(super::admin_locks::entry_locked());
+        revision: req.revision,
+        fields: req.fields,
+        lock_id: req.lock_id,
+    };
+    let written = entry_write::save(&state, &author, &applied.manifest, changes).await?;
+    Ok(Json(SavedDraft::from(written)))
+}
+
+/// 管理APIから書く人（所属していないサーバー管理者なら、監査ログに残す。Q122）。
+fn author<'a>(access: &Access, db: &'a workspace_db::WorkspaceDb, current: &Current) -> Author<'a> {
+    Author {
+        workspace_id: access.workspace_id,
+        db,
+        user_id: current.user_id,
+        via: Via::Admin {
+            server_admin: access.server_admin,
+        },
     }
-    match entries::save(&mut tx, ct, id, req.revision, &columns).await? {
-        Saved::Ok(_) => {}
-        Saved::Conflict => return Err(revision_conflict()),
-    }
-    let draft = entries::draft(&mut tx, manifest, id)
-        .await?
-        .ok_or_else(ApiError::internal)?;
-    if access.server_admin {
-        workspace_db::audit(
-            &mut tx,
-            &db,
-            Some(ws),
-            Some(current.user_id),
-            audit::action::ENTRY_DRAFT_SAVED,
-            &[id],
-        )
-        .await?;
-    }
-    tx.commit().await.map_err(anyhow::Error::from)?;
-    schedule_after_save(&state, ct, ws, id, &before.locale).await;
-    Ok(Json(SavedDraft {
-        draft,
-        hook_failure: hook_failure.map(Failure::code),
-    }))
 }

@@ -45,6 +45,7 @@ pub mod admin_webhooks;
 pub mod admin_workspace_llm;
 pub mod admin_workspaces;
 pub mod delivery;
+mod entry_write;
 pub mod error;
 pub mod extract;
 mod mcp;

@@ -675,6 +675,8 @@
         "deleted": "記事を削除",
         "draft_saved": "下書きを保存",
         "imported": "記事を取り込み",
+        "mcp_created": "MCPで記事を作成",
+        "mcp_draft_saved": "MCPで下書きを保存",
         "published": "記事を公開",
         "published_as_correction": "訂正として公開",
         "settings_changed": "公開設定を変更",

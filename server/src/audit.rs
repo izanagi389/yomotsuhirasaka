@@ -77,6 +77,9 @@ pub mod action {
     /// 所属していないサーバー管理者による記事の作成と下書きの保存（Q122）。
     pub const ENTRY_CREATED: &str = "entry.created";
     pub const ENTRY_DRAFT_SAVED: &str = "entry.draft_saved";
+    /// MCP の下書きの道具による記事の作成と下書きの保存（誰が行っても記録する。INV-MCP-04）。
+    pub const ENTRY_MCP_CREATED: &str = "entry.mcp_created";
+    pub const ENTRY_MCP_DRAFT_SAVED: &str = "entry.mcp_draft_saved";
     pub const ENTRY_PUBLISHED: &str = "entry.published";
     /// 訂正としての公開（重い操作として、誰が行っても記録する）。
     pub const ENTRY_PUBLISHED_AS_CORRECTION: &str = "entry.published_as_correction";
