@@ -188,7 +188,7 @@ async fn media_uploaded_before_the_migration_is_counted() {
             .unwrap();
         // 控えの移行より後の移行が変えたものも戻す（移行をやり直せるように）
         sqlx::query(sqlx::AssertSqlSafe(format!(
-            "ALTER TABLE ws_{}.entries DROP COLUMN unpublish_at",
+            "ALTER TABLE ws_{}.entries DROP COLUMN unpublish_at, DROP COLUMN written_by_mcp",
             ws.simple()
         )))
         .execute(&server.state.migration)

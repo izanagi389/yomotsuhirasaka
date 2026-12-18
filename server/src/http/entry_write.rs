@@ -4,6 +4,7 @@
 //!   フックが失敗したら直さずに保存し、その種類を返す（`content/hooks.rs`）。保存の後、保存後のフック（afterSave）を積む。
 //! - 下書きの保存は、送られたリビジョン番号が最新でなければ断り、何も書かない（INV-EDIT-01、Q185）。
 //!   ほかの画面が編集中なら保存しない（INV-LOCK-01。保存ではロックを取らない）。
+//! - 最後に MCP で書いたかを記事に残す（編集画面の「AIの道具が書いた下書き」。人が保存すると消える）。
 //! - 監査ログ: 所属していないサーバー管理者が書いたとき（Q122）と、MCP で書いたとき（INV-MCP-04）に残す。
 //!   記録は記事のIDと操作の種類だけで、内容は残さない（原則7）。
 
@@ -33,6 +34,10 @@ pub(super) enum Via {
 }
 
 impl Via {
+    fn is_mcp(self) -> bool {
+        matches!(self, Self::Mcp)
+    }
+
     fn created(self) -> Option<&'static str> {
         match self {
             Self::Admin { server_admin: true } => Some(audit::action::ENTRY_CREATED),
@@ -150,6 +155,7 @@ pub(super) async fn create(
         &columns,
     )
     .await?;
+    entries::mark_written_by_mcp(&mut tx, id, author.via.is_mcp()).await?;
     let draft = entries::draft(&mut tx, manifest, id)
         .await?
         .ok_or_else(ApiError::internal)?;
@@ -205,6 +211,7 @@ pub(super) async fn save(
         Saved::Ok(_) => {}
         Saved::Conflict => return Err(revision_conflict()),
     }
+    entries::mark_written_by_mcp(&mut tx, id, author.via.is_mcp()).await?;
     let draft = entries::draft(&mut tx, manifest, id)
         .await?
         .ok_or_else(ApiError::internal)?;

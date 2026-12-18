@@ -50,6 +50,8 @@ pub struct Draft {
     pub unpublish_at: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+    /// 最後に MCP の下書きの道具で書かれたか（人が保存すると false に戻る。07-ai-delivery.md「MCP」）。
+    pub written_by_mcp: bool,
     pub fields: Map<String, Value>,
 }
 
@@ -136,6 +138,7 @@ type EntryRow = (
     Option<String>,
     String,
     String,
+    bool,
 );
 
 /// 下書きを読む（削除した記事や、マニフェストにないコンテンツタイプの記事は None）。
@@ -147,7 +150,8 @@ pub async fn draft(
     let row: Option<EntryRow> = sqlx::query_as(crate::sql!(
         "SELECT e.id, e.content_type, e.locale, e.translation_group_id, e.draft_revision,
                 CASE WHEN {} THEN e.published_version_id END, {UNPUBLISH_AT},
-                to_char(e.created_at AT TIME ZONE 'UTC', {RFC3339}), to_char(e.updated_at AT TIME ZONE 'UTC', {RFC3339})
+                to_char(e.created_at AT TIME ZONE 'UTC', {RFC3339}), to_char(e.updated_at AT TIME ZONE 'UTC', {RFC3339}),
+                e.written_by_mcp
          FROM entries e WHERE e.id = $1 AND e.deleted_at IS NULL",
         not_ended("e")
     ))
@@ -164,6 +168,7 @@ pub async fn draft(
         unpublish_at,
         created_at,
         updated_at,
+        written_by_mcp,
     )) = row
     else {
         return Ok(None);
@@ -182,6 +187,7 @@ pub async fn draft(
         unpublish_at,
         created_at,
         updated_at,
+        written_by_mcp,
         fields,
     }))
 }
@@ -429,6 +435,20 @@ pub enum Saved {
     Ok(i64),
     /// リビジョン番号が最新でない（何も書いていない）。
     Conflict,
+}
+
+/// 下書きを最後に書いたのが MCP の下書きの道具か、を記録する（作成と保存のたびに、同じトランザクションで呼ぶ）。
+pub async fn mark_written_by_mcp(
+    conn: &mut PgConnection,
+    entry_id: Uuid,
+    by_mcp: bool,
+) -> Result<()> {
+    sqlx::query("UPDATE entries SET written_by_mcp = $2 WHERE id = $1")
+        .bind(entry_id)
+        .bind(by_mcp)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
 }
 
 /// 下書きを保存する。`expected` が最新のリビジョン番号と一致するときだけ書く。
