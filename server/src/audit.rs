@@ -105,6 +105,8 @@ pub mod action {
     pub const TRANSLATION_SOURCE_CHANGED: &str = "translation.source_changed";
     /// ワークスペースの設定（編集の引き継ぎを誰ができるか）を変えた。
     pub const WORKSPACE_SETTINGS_CHANGED: &str = "workspace.settings_changed";
+    /// 「MCPでの下書き」を ON・OFF にした（07-ai-delivery.md「MCP」。詳細は変えた後の値 `{"enabled": bool}`）。
+    pub const WORKSPACE_MCP_DRAFTS_CHANGED: &str = "workspace.mcp_drafts_changed";
     pub const SCHEDULE_CANCELLED: &str = "entry.schedule_cancelled";
     pub const SCHEDULE_CANCELLED_BY_CORRECTION: &str = "entry.schedule_cancelled_by_correction";
     pub const SCHEDULE_FAILED: &str = "entry.schedule_failed";

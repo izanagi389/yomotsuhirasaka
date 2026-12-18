@@ -208,6 +208,56 @@ pub async fn list(conn: &mut PgConnection, manifest: &Manifest) -> Result<Vec<Su
     ))
     .fetch_all(&mut *conn)
     .await?;
+    summaries(conn, manifest, rows).await
+}
+
+/// 一覧の絞り込みとページ。
+pub struct Page<'a> {
+    pub content_type: Option<&'a str>,
+    pub locale: Option<&'a str>,
+    pub limit: i64,
+    pub offset: i64,
+}
+
+/// 記事の一覧の1ページ（新しく更新した順）。絞り込み・並べ替え・件数は軽い列だけで SQL で行い、そのページの記事だけ
+/// フィールドを読む（大きなワークスペースでも、読む量がページの大きさで決まるように）。テンプレートにないコンテンツタイプの
+/// 記事は数えない。
+pub async fn list_page(
+    conn: &mut PgConnection,
+    manifest: &Manifest,
+    page: &Page<'_>,
+) -> Result<Vec<Summary>> {
+    let known: Vec<&str> = manifest
+        .content_types
+        .iter()
+        .map(|c| c.name.as_str())
+        .collect();
+    let rows: Vec<SummaryRow> = sqlx::query_as(crate::sql!(
+        "SELECT e.id, e.content_type, e.locale, e.translation_group_id, e.draft_revision,
+                e.published_version_id IS NOT NULL AND {}, {UNPUBLISH_AT},
+                to_char(e.updated_at AT TIME ZONE 'UTC', {RFC3339})
+         FROM entries e
+         WHERE e.deleted_at IS NULL AND e.content_type = ANY($1)
+           AND ($2::text IS NULL OR e.content_type = $2) AND ($3::text IS NULL OR e.locale = $3)
+         ORDER BY e.updated_at DESC, e.id LIMIT $4 OFFSET $5",
+        not_ended("e")
+    ))
+    .bind(&known)
+    .bind(page.content_type)
+    .bind(page.locale)
+    .bind(page.limit)
+    .bind(page.offset)
+    .fetch_all(&mut *conn)
+    .await?;
+    summaries(conn, manifest, rows).await
+}
+
+/// 一覧の行に、短いフィールドの値を添える。
+async fn summaries(
+    conn: &mut PgConnection,
+    manifest: &Manifest,
+    rows: Vec<SummaryRow>,
+) -> Result<Vec<Summary>> {
     let mut out = Vec::with_capacity(rows.len());
     for (
         id,

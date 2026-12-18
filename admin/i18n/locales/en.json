@@ -742,6 +742,7 @@
         "created": "Workspace created",
         "limits_changed": "Workspace limits changed",
         "settings_changed": "Workspace settings changed",
+        "mcp_drafts_changed": "MCP drafts setting changed",
         "deleted": "Workspace deleted"
       },
       "audit_sink": {

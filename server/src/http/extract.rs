@@ -80,6 +80,15 @@ async fn check_admin_rate(
     state: &AppState,
     current: &session::Current,
 ) -> Result<(), ApiError> {
+    count_admin_request(state, current, workspace_in_path(parts.uri.path())).await
+}
+
+/// 管理APIと同じ枠で、1回を数える（[`check_admin_rate`]。MCP の書く道具も、個人トークンの回数をこの枠で数える）。
+pub(super) async fn count_admin_request(
+    state: &AppState,
+    current: &session::Current,
+    workspace: Option<Uuid>,
+) -> Result<(), ApiError> {
     let limits = &state.config.limits;
     let user = current.user_id;
     let per_user = current
@@ -91,7 +100,7 @@ async fn check_admin_rate(
         .count_request(per_user, limits.admin_requests_per_user_per_minute)
         .await?
         .map_err(rate_limited)?;
-    if let Some(ws) = workspace_in_path(parts.uri.path())
+    if let Some(ws) = workspace
         && access::own_role_in(&state.pool, ws, current)
             .await?
             .is_some()
