@@ -36,7 +36,7 @@ pub use yomi_schema::script::{MAX_SOURCE_BYTES, Permission, Script};
 /// 本文の変換器（`packages/converter` をビルドしたもの。`npm run sync:server -w @yomotsuhirasaka/converter` で更新する）。
 pub const CONVERTER_SOURCE: &str = include_str!("converter.js");
 /// 変換器の版（`packages/converter` の `VERSION`。テストで一致を確かめる）。版に保存し、変わったら作り直す（Q58）。
-pub const CONVERTER_VERSION: &str = "1";
+pub const CONVERTER_VERSION: &str = "2";
 
 /// カスタムノードの変換関数（変換器に渡す）。
 #[derive(Debug, Clone)]
