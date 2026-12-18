@@ -66,6 +66,9 @@ pub struct WorkspaceInfo {
     /// サイトのプレビュー用ルートのパス（1件の取得のときだけ）。
     #[serde(skip_serializing_if = "Option::is_none")]
     preview_path: Option<String>,
+    /// 「MCPでの下書き」が ON か（1件の取得のときだけ）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mcp_drafts: Option<bool>,
     /// ワークスペースの紋（選んでいなければ null。管理画面が ID から決める）。
     crest: Option<super::admin_settings::Crest>,
 }
@@ -97,6 +100,7 @@ fn workspace_info(
         take_over_policy: None,
         preview_origins: None,
         preview_path: None,
+        mcp_drafts: None,
         crest: motif
             .zip(color)
             .map(|(motif, color)| super::admin_settings::Crest { motif, color }),
@@ -166,6 +170,7 @@ pub async fn get_workspace(
         Some(super::admin_settings::take_over_policy_of(&state.pool, id).await?);
     info.preview_origins = Some(super::admin_settings::preview_origins_of(&state.pool, id).await?);
     info.preview_path = Some(super::admin_settings::preview_path_of(&state.pool, id).await?);
+    info.mcp_drafts = Some(super::admin_settings::mcp_drafts_of(&state.pool, id).await?);
     Ok(Json(info))
 }
 

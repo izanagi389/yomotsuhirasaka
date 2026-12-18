@@ -2,7 +2,7 @@
 //!
 //! | メソッド | パス | 内容 | 誰が |
 //! |---|---|---|---|
-//! | PATCH | /api/admin/workspaces/{ws}/settings | 設定の変更（`{takeOverPolicy?, previewOrigins?, previewPath?, crest?}`。送った項目だけ変える） | 管理者・サーバー管理者（多要素認証・再認証） |
+//! | PATCH | /api/admin/workspaces/{ws}/settings | 設定の変更（`{takeOverPolicy?, previewOrigins?, previewPath?, crest?, mcpDrafts?}`。送った項目だけ変える） | 管理者・サーバー管理者（多要素認証・再認証） |
 //!
 //! - 編集の引き継ぎを誰ができるか（03-content-and-editing.md「同時編集（Q73）」、計画の10番）: `anyone` か `permission`。
 //! - プレビューを許すサイトのオリジン（03「プレビュー（Q72）」、13-security.md「ライブプレビュー」、計画の13番）:
@@ -12,6 +12,8 @@
 //!   `/` で始まり、英数字と `-` `_` `.` `/` だけ（`//` と `..` は受け付けない）。最大100文字。
 //! - ワークスペースの紋（`{motif, color}`。`null` で選ぶのをやめ、管理画面が ID から決める既定に戻す）: 管理画面で
 //!   ワークスペースを見分けるための飾り。形は [`CREST_MOTIFS`]、色は [`CREST_COLORS`] から選ぶ。
+//! - 「MCPでの下書き」（07-ai-delivery.md「MCP」）: ON のときだけ、`mcp-draft` のトークンで下書きを読み書きできる。
+//!   既定は OFF（INV-MCP-06）。変更は、ほかの設定とは別の操作として、変えた後の値とともに監査ログに残す。
 //! - 変更は監査ログに残す。値は1件の取得（`admin_workspaces.rs`）で所属者に返す（紋は一覧でも返す）。
 
 use axum::extract::{Path, State};
@@ -61,6 +63,17 @@ pub(super) async fn take_over_policy_of(pool: &sqlx::PgPool, ws: Uuid) -> Result
     .await
     .map_err(anyhow::Error::from)?;
     Ok(policy.unwrap_or_else(|| "anyone".to_owned()))
+}
+
+/// 「MCPでの下書き」が ON か（行がなければ既定の OFF）。MCP の道具を呼ぶたびに読む（原則3）。
+pub(super) async fn mcp_drafts_of(pool: &sqlx::PgPool, ws: Uuid) -> anyhow::Result<bool> {
+    let on: Option<bool> = sqlx::query_scalar(
+        "SELECT mcp_drafts FROM yomi.workspace_settings WHERE workspace_id = $1",
+    )
+    .bind(ws)
+    .fetch_optional(pool)
+    .await?;
+    Ok(on.unwrap_or(false))
 }
 
 /// プレビューを許すサイトのオリジン（行がなければ空）。
@@ -147,6 +160,9 @@ pub struct Settings {
     #[allow(clippy::option_option)]
     // 「項目なし」（変えない）と null（既定に戻す）を区別するため
     crest: Option<Option<Crest>>,
+    /// 「MCPでの下書き」。
+    #[serde(default)]
+    mcp_drafts: Option<bool>,
 }
 
 /// ワークスペースの設定の変更（管理者・多要素認証・再認証。監査ログに記録）。
@@ -158,6 +174,11 @@ pub async fn patch_settings(
 ) -> Result<StatusCode, ApiError> {
     let ws = parse(&ws)?;
     access::workspace_admin(&state.pool, &current, ws).await??;
+    // AIの道具に記事の中身を読み書きさせるかは、記事の中身に触れる管理（Q14）。決定どおり、ワークスペースの管理者の
+    // ロールを持つ人とサーバー管理者だけが変えられる（ロールのない組織の管理者は変えられない。07-ai-delivery.md「MCP」）
+    if req.mcp_drafts.is_some() {
+        access::workspace_admin_by_role(&state.pool, &current, ws).await??;
+    }
     if !current.reauth_fresh {
         return Err(ApiError::reauth_required());
     }
@@ -210,17 +231,29 @@ pub async fn patch_settings(
         && origins.is_none()
         && req.preview_path.is_none()
         && req.crest.is_none()
+        && req.mcp_drafts.is_none()
     {
         return Err(ApiError::bad_request(
             "Send at least one setting to change.",
         ));
     }
     let mut tx = state.pool.begin().await.map_err(anyhow::Error::from)?;
+    // 変える前の値（変わったときだけ記録する。同時の変更は行のロックで順に並べる）
+    let mcp_drafts_before: Option<bool> = sqlx::query_scalar(
+        "SELECT mcp_drafts FROM yomi.workspace_settings WHERE workspace_id = $1 FOR UPDATE",
+    )
+    .bind(ws)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(anyhow::Error::from)?;
     sqlx::query(
         "INSERT INTO yomi.workspace_settings
-           (workspace_id, take_over_policy, preview_origins, preview_path, crest_motif, crest_color)
-         VALUES ($1, COALESCE($2, 'anyone'), COALESCE($3, '{}'), COALESCE($4, '/_yomi/preview'), $6, $7)
+           (workspace_id, take_over_policy, preview_origins, preview_path, crest_motif, crest_color,
+            mcp_drafts)
+         VALUES ($1, COALESCE($2, 'anyone'), COALESCE($3, '{}'), COALESCE($4, '/_yomi/preview'), $6, $7,
+                 COALESCE($8, false))
          ON CONFLICT (workspace_id) DO UPDATE SET
+           mcp_drafts = COALESCE($8, yomi.workspace_settings.mcp_drafts),
            take_over_policy = COALESCE($2, yomi.workspace_settings.take_over_policy),
            preview_origins = COALESCE($3, yomi.workspace_settings.preview_origins),
            preview_path = COALESCE($4, yomi.workspace_settings.preview_path),
@@ -234,19 +267,54 @@ pub async fn patch_settings(
     .bind(req.crest.is_some())
     .bind(req.crest.as_ref().and_then(|c| c.as_ref().map(|c| c.motif.clone())))
     .bind(req.crest.as_ref().and_then(|c| c.as_ref().map(|c| c.color.clone())))
+    .bind(req.mcp_drafts)
     .execute(&mut *tx)
     .await
     .map_err(anyhow::Error::from)?;
-    audit::record(
-        &mut *tx,
-        Some(ws),
-        Some(current.user_id),
-        action::WORKSPACE_SETTINGS_CHANGED,
-        &[ws],
-    )
-    .await?;
+    let others = req.take_over_policy.is_some()
+        || origins.is_some()
+        || req.preview_path.is_some()
+        || req.crest.is_some();
+    let mcp_drafts_changed = req
+        .mcp_drafts
+        .filter(|on| *on != mcp_drafts_before.unwrap_or(false));
+    record_changes(&mut tx, ws, current.user_id, others, mcp_drafts_changed).await?;
     tx.commit().await.map_err(anyhow::Error::from)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// 設定の変更を監査ログに残す。「MCPでの下書き」は、値が変わったときだけ、変えた後の値とともに別の操作として残す
+/// （AIの道具に下書きを読み書きさせ始めた時期を、後から追えるように。2026-12-18 の持ち主の判断）。
+async fn record_changes(
+    tx: &mut sqlx::PgConnection,
+    ws: Uuid,
+    user: Uuid,
+    others: bool,
+    mcp_drafts_changed: Option<bool>,
+) -> Result<(), ApiError> {
+    if let Some(enabled) = mcp_drafts_changed {
+        audit::record_full(
+            &mut *tx,
+            Some(ws),
+            Some(user),
+            action::WORKSPACE_MCP_DRAFTS_CHANGED,
+            &[ws],
+            false,
+            Some(&serde_json::json!({ "enabled": enabled })),
+        )
+        .await?;
+    }
+    if others {
+        audit::record(
+            &mut *tx,
+            Some(ws),
+            Some(user),
+            action::WORKSPACE_SETTINGS_CHANGED,
+            &[ws],
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

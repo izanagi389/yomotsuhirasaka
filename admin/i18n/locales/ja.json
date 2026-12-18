@@ -742,6 +742,7 @@
         "created": "ワークスペースを作成",
         "limits_changed": "ワークスペースの上限を変更",
         "settings_changed": "ワークスペースの設定の変更",
+        "mcp_drafts_changed": "MCPでの下書きの設定を変更",
         "deleted": "ワークスペースを削除"
       },
       "audit_sink": {

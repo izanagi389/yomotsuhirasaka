@@ -98,7 +98,7 @@ async fn preview_entry(
     Ok((entry, expires_at))
 }
 
-fn bearer(headers: &HeaderMap) -> Option<&str> {
+pub(super) fn bearer(headers: &HeaderMap) -> Option<&str> {
     headers
         .get(header::AUTHORIZATION)?
         .to_str()
@@ -123,6 +123,29 @@ fn denied(d: Denied) -> ApiError {
     }
 }
 
+/// 無効なキーやトークンを送り続ける接続元は、DBに問い合わせる前に断る。
+pub(super) fn refuse_invalid_key_source(state: &AppState, ip: IpAddr) -> Result<(), ApiError> {
+    match state.rate_limiter.exceeded(Subject::InvalidKeyIp(ip)) {
+        Some(retry_after) => Err(ApiError::rate_limited(retry_after)),
+        None => Ok(()),
+    }
+}
+
+/// 無効なキーやトークンを1回数える。断る理由は無効なキーのまま（上限に達したかは、次のリクエストから効かせる）。
+/// 数えられなくても、このリクエストはどのみち断るので、記録だけ残す。
+pub(super) async fn count_invalid_key(state: &AppState, ip: IpAddr) {
+    if let Err(e) = state
+        .rate_limiter
+        .check(
+            Subject::InvalidKeyIp(ip),
+            state.config.limits.invalid_api_keys_per_ip_per_minute,
+        )
+        .await
+    {
+        tracing::error!("rate limit unavailable: {e:#}");
+    }
+}
+
 /// キーを照合し、回数制限を数える。`scopes` のどれかを持つキーだけを通す（呼ぶ側が、操作に要るものを確かめる）。
 pub(super) async fn authenticate(
     state: &AppState,
@@ -132,26 +155,12 @@ pub(super) async fn authenticate(
     scopes: &[&str],
 ) -> Result<(Uuid, Grant), ApiError> {
     let ws = Uuid::parse_str(ws).map_err(|_| ApiError::not_found())?;
-    // 無効なキーを送り続ける接続元は、DBに問い合わせる前に断る
-    if let Some(retry_after) = state.rate_limiter.exceeded(Subject::InvalidKeyIp(ip)) {
-        return Err(ApiError::rate_limited(retry_after));
-    }
+    refuse_invalid_key_source(state, ip)?;
     let grant = match api_keys::authenticate_any(&state.pool, bearer(headers), ws, scopes).await? {
         Ok(grant) => grant,
         Err(d) => {
             if matches!(d, Denied::Invalid) {
-                // 断る理由は無効なキーのまま（上限に達したかは、次のリクエストから効かせる）。
-                // 数えられなくても、このリクエストはどのみち断るので 401 のままにする
-                if let Err(e) = state
-                    .rate_limiter
-                    .check(
-                        Subject::InvalidKeyIp(ip),
-                        state.config.limits.invalid_api_keys_per_ip_per_minute,
-                    )
-                    .await
-                {
-                    tracing::error!("rate limit unavailable: {e:#}");
-                }
+                count_invalid_key(state, ip).await;
             }
             return Err(denied(d));
         }

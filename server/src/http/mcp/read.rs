@@ -136,7 +136,7 @@ pub(super) async fn call(
 }
 
 /// 引数を読む。読めない理由（`serde_json` の文）は、相手が自分で直せるように返す（ログには残さない）。
-fn parse<T: DeserializeOwned>(arguments: JsonObject) -> Result<T, ToolError> {
+pub(super) fn parse<T: DeserializeOwned>(arguments: JsonObject) -> Result<T, ToolError> {
     serde_json::from_value(Value::Object(arguments))
         .map_err(|e| refused(format!("The arguments are not valid: {e}")))
 }
@@ -144,8 +144,14 @@ fn parse<T: DeserializeOwned>(arguments: JsonObject) -> Result<T, ToolError> {
 /// 引数のロケール（なければ既定）。ワークスペースにないロケールは、空の結果にせず、使えるものを知らせる。
 fn locale_or_default(manifest: &Manifest, given: Option<String>) -> Result<String, ToolError> {
     let locale = given.unwrap_or_else(|| manifest.default_locale.clone());
-    if manifest.locales.contains(&locale) {
-        return Ok(locale);
+    refuse_unknown_locale(manifest, &locale)?;
+    Ok(locale)
+}
+
+/// ワークスペースにないロケールは、空の結果にせず、使えるものを知らせる。
+pub(super) fn refuse_unknown_locale(manifest: &Manifest, locale: &str) -> Result<(), ToolError> {
+    if manifest.locales.iter().any(|l| l == locale) {
+        return Ok(());
     }
     Err(refused(format!(
         "Unknown locale. This workspace has: {}.",

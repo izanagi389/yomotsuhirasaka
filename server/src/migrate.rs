@@ -285,6 +285,11 @@ pub const MIGRATIONS: &[(i32, &str, &str)] = &[
         "mcp_scopes",
         include_str!("../migrations/0058_mcp_scopes.sql"),
     ),
+    (
+        59,
+        "mcp_drafts",
+        include_str!("../migrations/0059_mcp_drafts.sql"),
+    ),
 ];
 
 /// 共通のスキーマの名前。
