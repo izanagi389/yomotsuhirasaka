@@ -45,6 +45,7 @@ pub mod schema;
 pub mod script;
 pub mod search;
 pub mod signing;
+pub mod signing_backfill;
 pub mod startup;
 pub mod timefmt;
 pub mod webhooks;

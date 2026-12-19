@@ -337,3 +337,146 @@ async fn rotating_signing_keys_waits_for_publishing_and_keeps_old_signatures_ver
     })
     .await;
 }
+
+#[tokio::test]
+async fn versions_published_before_signing_are_signed_later() {
+    with_scratch(|app, migration| async move {
+        let server = start(config(&app, &migration)).await;
+        let (root, token) = root_with_deploy_token(&server).await;
+        assert_eq!(
+            deploy(&server, &token, "blog", &blog_manifest(), "")
+                .await
+                .status,
+            200
+        );
+        let ws = workspace_with_template(&server, &root, "A", "blog").await;
+        let unpublished_only = workspace_with_template(&server, &root, "B", "blog").await;
+        let entries = format!("/api/admin/workspaces/{ws}/entries");
+        let create = |slug: &'static str| {
+            let (server, root, entries) = (&server, &root, &entries);
+            async move {
+                let body = json!({"contentType": "post", "fields": {"title": slug, "slug": slug}});
+                let res = send(server, "POST", entries, root, Some(&body.to_string())).await;
+                assert_eq!(res.status, 201, "{}", res.body);
+                format!("{entries}/{}", parse(&res)["id"].as_str().unwrap())
+            }
+        };
+        let publish = |entry: String, rev: i64| {
+            let (server, root) = (&server, &root);
+            async move {
+                let res = send(
+                    server,
+                    "POST",
+                    &format!("{entry}/publish"),
+                    root,
+                    Some(&json!({"revision": rev}).to_string()),
+                )
+                .await;
+                assert_eq!(res.status, 200, "{}", res.body);
+                parse(&res)["versionId"].as_str().unwrap().to_owned()
+            }
+        };
+        let a = create("a").await;
+        let a_old = publish(a.clone(), 1).await;
+        let res = send(
+            &server,
+            "PUT",
+            &format!("{a}/draft"),
+            &root,
+            Some(&json!({"revision": 1, "fields": {"title": "a2"}}).to_string()),
+        )
+        .await;
+        assert_eq!(res.status, 200, "{}", res.body);
+        let a_current = publish(a.clone(), 2).await;
+        let b_current = publish(create("b").await, 1).await;
+        let deleted = create("c").await;
+        let deleted_version = publish(deleted.clone(), 1).await;
+        assert_eq!(send(&server, "DELETE", &deleted, &root, None).await.status, 204);
+        let draft_only = format!("/api/admin/workspaces/{unpublished_only}/entries");
+        let res = send(
+            &server,
+            "POST",
+            &draft_only,
+            &root,
+            Some(
+                &json!({"contentType": "post", "fields": {"title": "d", "slug": "d"}}).to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(res.status, 201, "{}", res.body);
+
+        // この機能より前に公開した版（署名がない）にする
+        let db = yomi_server::workspace_db::lookup(&server.pool, ws)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut tx = yomi_server::workspace_db::begin(&server.pool, &db)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE versions SET signing_key_id = NULL, signature = NULL, signed_content = NULL",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+
+        // 公開中の版にだけ署名する。古い版と、公開した版のないワークスペースには何もしない（鍵も作らない）
+        let keys = &server.state.keys;
+        assert_eq!(
+            yomi_server::signing_backfill::run_once(&server.pool, keys)
+                .await
+                .unwrap()
+                .signed,
+            2
+        );
+        for skipped in [&a_old, &deleted_version] {
+            assert_eq!(stored_signature(&server, ws, skipped).await, (None, None, None));
+        }
+        let (key_id, public_key, _) = signing_keys(&server, ws).await[0].clone();
+        let public = UnparsedPublicKey::new(&ED25519, public_key);
+        for version in [&a_current, &b_current] {
+            let (signed_by, signature, content) = stored_signature(&server, ws, version).await;
+            assert_eq!(signed_by, Some(key_id));
+            let content = content.unwrap();
+            public
+                .verify(content.as_bytes(), &signature.unwrap())
+                .unwrap();
+            let signed: Value = serde_json::from_str(&content).unwrap();
+            assert!(
+                signed["publishedAt"].is_string() && signed["signedAt"].is_string(),
+                "{content}"
+            );
+        }
+        let a_signed: Value =
+            serde_json::from_str(&stored_signature(&server, ws, &a_current).await.2.unwrap())
+                .unwrap();
+        assert_eq!(
+            (
+                a_signed["version"].as_i64(),
+                a_signed["fields"]["title"].as_str()
+            ),
+            (Some(2), Some("a2"))
+        );
+        assert!(signing_keys(&server, unpublished_only).await.is_empty());
+        // 署名のない公開版がなくなれば、何もしない
+        assert_eq!(
+            yomi_server::signing_backfill::run_once(&server.pool, keys)
+                .await
+                .unwrap(),
+            yomi_server::signing_backfill::Outcome::default()
+        );
+        // 鍵を入れ替えた後は、新しい鍵で署名する
+        let rotated = yomi_server::signing::rotate(&server.pool, keys, Some(ws)).await.unwrap();
+        let mut tx = yomi_server::workspace_db::begin(&server.pool, &db).await.unwrap();
+        sqlx::query("UPDATE versions SET signing_key_id = NULL, signature = NULL, signed_content = NULL WHERE id = $1::uuid")
+            .bind(&b_current)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(yomi_server::signing_backfill::run_once(&server.pool, keys).await.unwrap().signed, 1);
+        assert_eq!(stored_signature(&server, ws, &b_current).await.0, Some(rotated[0].new_key_id));
+    })
+    .await;
+}

@@ -1079,6 +1079,7 @@ async fn serve(config: Config) -> Result<()> {
     worker::spawn(&state);
     worker::spawn_sweeper(state.clone());
     yomi_server::search::batch::spawn_scheduler(state.clone());
+    yomi_server::signing_backfill::spawn(state.clone());
     yomi_server::audit_export::spawn(state.clone());
     yomi_server::alerts::spawn(state.pool.clone(), state.config.alerts.clone());
     // メトリクスは管理用の別のポートからだけ返す（INV-MET-01）

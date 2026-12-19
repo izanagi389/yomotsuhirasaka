@@ -20,6 +20,8 @@ pub enum Task {
     Alerts,
     /// 関連記事の毎日の一括計算を積む（`search::batch`）。
     RelatedBatchScheduler,
+    /// この機能より前に公開した版への署名（`signing_backfill`）。
+    SigningBackfill,
 }
 
 impl Task {
@@ -29,6 +31,7 @@ impl Task {
             Self::AuditExport => "yomi:periodic:audit_export",
             Self::Alerts => "yomi:periodic:alerts",
             Self::RelatedBatchScheduler => "yomi:periodic:related_batch_scheduler",
+            Self::SigningBackfill => "yomi:periodic:signing_backfill",
         }
     }
 }
