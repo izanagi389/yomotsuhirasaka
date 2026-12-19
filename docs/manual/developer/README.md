@@ -14,5 +14,6 @@ CMS はデータを返すだけで、公開サイトの見た目や部品は持�
 6. [API だけで連携する](api-only.md)（Next.js、Astro、Vue、React など）
 7. [Webhookの受け方と署名の書式](webhooks.md)
 8. [回答API（チャットボット）](answer-api.md)
+9. [MCP（AI エージェントから使う）](mcp.md)
 
 権限やエラーの意味は [共通の資料](../reference/README.md) を見てください。
