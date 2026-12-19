@@ -14,7 +14,7 @@ use crate::manifest::{ContentType, Field as TemplateField, FieldType, GROUP_ITEM
 use crate::names::{
     self, AI_MARKDOWN_FIELD, ALTERNATE_TYPE, CORRECTION_TYPE, CORRECTIONS_FIELD,
     DELETED_ANCHOR_TYPE, FIRST_ARG, IMAGE_TYPE, JSON_SCALAR, RELATED_ENTRIES_FIELD,
-    RELATED_ENTRY_TYPE,
+    RELATED_ENTRY_TYPE, VERSION_SIGNATURE_FIELD, VERSION_SIGNATURE_TYPE,
 };
 
 /// 記事の型と、その中のグループの各件の型（`extra` に足す）。
@@ -43,6 +43,15 @@ pub(super) fn entry_type(r: &dyn Resolvers, ct: &ContentType, extra: &mut Vec<Ob
             .description(format!("Related entries of the same content type and locale (default {RELATED_DEFAULT_FIRST}, at most {RELATED_MAX_FIRST}). Unpublished and deleted entries are never included.")),
         );
     obj = correction_fields(r, obj, ct);
+    // 公開版の署名（M5、06-corrections-and-freshness.md「改ざんの検知」）
+    obj = obj.field(
+        f(
+            VERSION_SIGNATURE_FIELD,
+            TypeRef::named(VERSION_SIGNATURE_TYPE),
+            E::VersionSignature,
+        )
+        .description("The signature of the published version. Null for previews, erased versions and versions not signed yet."),
+    );
     obj = ai_fields(r, obj, ct);
     if let Some(d) = &ct.description {
         obj = obj.description(d.clone());

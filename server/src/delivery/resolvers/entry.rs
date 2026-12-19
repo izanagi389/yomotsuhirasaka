@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use async_graphql::Value as GqlValue;
-use async_graphql::dynamic::FieldFuture;
+use async_graphql::dynamic::{FieldFuture, FieldValue};
 use serde_json::Value;
 use uuid::Uuid;
 use yomi_schema::delivery::resolve::{EntryField as E, FieldResolver, Rendering};
@@ -38,8 +38,28 @@ pub(super) fn for_field(f: E<'_>, manifest: &Arc<Manifest>) -> FieldResolver {
         E::AiTrainingOptOut => {
             value::<Entry, _>(|e| Some(GqlValue::from(e.opt_out_of_ai_training)))
         }
+        E::VersionSignature => version_signature(),
         E::Rendered { field, rendering } => rendered(field, rendering),
     }
+}
+
+/// 公開版の署名（06-corrections-and-freshness.md「改ざんの検知」）。返した版のIDで読むので、返した値と同じ版の署名になる。
+/// プレビュー（下書き）と、本文を抹消した版・まだ署名していない版は null。
+fn version_signature() -> FieldResolver {
+    resolver(|ctx| {
+        FieldFuture::new(async move {
+            let Some(version_id) = parent(&ctx)?.version_id else {
+                return Ok(None);
+            };
+            let req = request(&ctx)?;
+            let mut guard = req.tx.lock().await;
+            let Some(tx) = guard.as_mut() else {
+                return Ok(None);
+            };
+            let signature = data::signature(tx, version_id).await.map_err(internal)?;
+            Ok(signature.map(FieldValue::owned_any))
+        })
+    })
 }
 
 fn alternates() -> FieldResolver {

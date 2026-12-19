@@ -80,7 +80,8 @@ inv("inv_sig_01", "配信APIが返す公開版の署名は、公開されてい�
     ["タイトル", driver.signature.withContent(sig, (c) => ({ ...c, fields: { ...c.fields, title: `${String(c.fields["title"])}（改）` } }))],
     ["公開URL", driver.signature.withContent(sig, (c) => ({ ...c, url: `${c.url ?? ""}-tampered` }))],
     ["版の番号", driver.signature.withContent(sig, (c) => ({ ...c, version: c.version + 1 }))],
-    ["記事のID", driver.signature.withContent(sig, (c) => ({ ...c, entryId: a.target.entryId }))],
+    // どの記事でもない ID（署名した記事と違う値にする）
+    ["記事のID", driver.signature.withContent(sig, (c) => ({ ...c, entryId: "00000000-0000-4000-8000-000000000000" }))],
   ];
   for (const [what, t] of tampered) {
     expect(verifiedBy(t, keys.wellKnown), `${what}を変えた内容が、元の署名で検証できてしまう`).toBe(false);

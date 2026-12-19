@@ -30,8 +30,8 @@ use crate::names::{
     self, AFTER_ARG, AI_CATALOG_FIELD, AI_CATALOG_ITEM_TYPE, AI_MARKDOWN_BY_URL_FIELD,
     AI_TRAINING_OPT_OUTS_FIELD, CORRECTION_FEED_ITEM_TYPE, CORRECTIONS_FIELD, FIRST_ARG, ID_ARG,
     JSON_SCALAR, LIMIT_ARG, LOCALE_ARG, MODE_ARG, OFFSET_ARG, QUERY_TYPE, REDIRECT_TYPE,
-    REDIRECTS_FIELD, SEARCH_FIELD, SEARCH_MODE_TYPE, SEARCH_RESULT_TYPE, SITEMAP_ENTRY_TYPE,
-    SITEMAP_FIELD, SLUG_ARG, TEXT_ARG, URL_ARG,
+    REDIRECTS_FIELD, SEARCH_FIELD, SEARCH_MODE_TYPE, SEARCH_RESULT_TYPE, SIGNING_KEY_TYPE,
+    SIGNING_KEYS_FIELD, SITEMAP_ENTRY_TYPE, SITEMAP_FIELD, SLUG_ARG, TEXT_ARG, URL_ARG,
 };
 use limits::{SEARCH_MAX_FIRST, SITEMAP_LIMIT};
 use list_filter::{ListSpec, ORDER_BY_ARG, WHERE_ARG};
@@ -119,6 +119,17 @@ fn sitemap_field(r: &dyn Resolvers) -> Field {
     .argument(InputValue::new(LIMIT_ARG, TypeRef::named(TypeRef::INT)))
     .argument(InputValue::new(AFTER_ARG, TypeRef::named(TypeRef::ID)))
     .description(format!("Published entries of all locales for building a sitemap, ordered by entry ID. At most {SITEMAP_LIMIT} at a time; pass the last `entryId` as `after` to get the next ones."))
+}
+
+/// 公開版の署名の公開鍵の一覧（INV-SIG-01, 03）。使い終えた鍵も、使い終えた日時とともに返す。
+fn signing_keys_field(r: &dyn Resolvers) -> Field {
+    field(
+        r,
+        SIGNING_KEYS_FIELD,
+        TypeRef::named_nn_list_nn(SIGNING_KEY_TYPE),
+        Resolve::Query(Q::SigningKeys),
+    )
+    .description("Public keys of the workspace for verifying version signatures, oldest first, including retired ones.")
 }
 
 /// コンテンツタイプのルートのフィールド（1件・スラッグで1件・一覧）。
@@ -220,6 +231,9 @@ fn schema_types(manifest: &Manifest, r: &dyn Resolvers) -> Vec<Type> {
     if root_field_free(manifest, SITEMAP_FIELD) {
         query = query.field(sitemap_field(r));
     }
+    if root_field_free(manifest, SIGNING_KEYS_FIELD) {
+        query = query.field(signing_keys_field(r));
+    }
     let subscription =
         Subscription::new(names::SUBSCRIPTION_TYPE).field(answer::answer_stream_field(r));
     let mut types: Vec<Type> = vec![
@@ -237,6 +251,8 @@ fn schema_types(manifest: &Manifest, r: &dyn Resolvers) -> Vec<Type> {
         values::correction_feed_item_type(r).into(),
         values::catalog_item_type(r).into(),
         values::sitemap_entry_type(r).into(),
+        values::signing_key_type(r).into(),
+        values::version_signature_type(r).into(),
         values::search_result_type(r).into(),
         values::search_hit_type(r).into(),
         values::search_availability_type().into(),
@@ -313,6 +329,8 @@ mod tests {
         assert!(sdl.contains("type Query"));
         assert!(sdl.contains("answerStream("));
         assert!(sdl.contains("sitemap(limit: Int, after: ID): [YomiSitemapEntry!]!"));
+        assert!(sdl.contains("signingKeys: [YomiSigningKey!]!"));
+        assert!(sdl.contains("versionSignature: YomiVersionSignature"));
     }
 
     /// サイトマップを加える前に `sitemap` という名前のコンテンツタイプを適用していても、配信を止めない。

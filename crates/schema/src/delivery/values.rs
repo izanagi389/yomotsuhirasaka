@@ -7,13 +7,15 @@ use super::resolve::{
     AiCatalogItemField as Ai, AlternateField as Alt, CorrectionFeedItemField as Feed,
     CorrectionField as Cor, DeletedAnchorField as Del, ImageField as Img, RedirectField as Red,
     RelatedEntryField as Rel, Resolve, Resolvers, SearchHitField as Hit, SearchMatchField as Match,
-    SearchResultField as Res, SitemapEntryField as Map,
+    SearchResultField as Res, SigningKeyField as Key, SitemapEntryField as Map,
+    VersionSignatureField as Sig,
 };
 use crate::names::{
     AI_CATALOG_ITEM_TYPE, ALTERNATE_TYPE, CORRECTION_FEED_ITEM_TYPE, CORRECTION_TYPE,
     DELETED_ANCHOR_TYPE, FORMAT_ARG, IMAGE_FORMAT_TYPE, IMAGE_TYPE, REDIRECT_TYPE,
     RELATED_ENTRY_TYPE, SEARCH_AVAILABILITY_TYPE, SEARCH_HIT_TYPE, SEARCH_MATCH_TYPE,
-    SEARCH_MODE_TYPE, SEARCH_RESULT_TYPE, SITEMAP_ENTRY_TYPE, WIDTH_ARG,
+    SEARCH_MODE_TYPE, SEARCH_RESULT_TYPE, SIGNING_KEY_TYPE, SITEMAP_ENTRY_TYPE,
+    VERSION_SIGNATURE_TYPE, WIDTH_ARG,
 };
 
 /// 一覧から当てたリゾルバーを持つフィールド。
@@ -159,6 +161,38 @@ pub(super) fn sitemap_entry_type(r: &dyn Resolvers) -> Object {
                 "The published entries of the same translation group in the other locales.",
             ),
         )
+}
+
+/// 公開版の署名の公開鍵の型（06-corrections-and-freshness.md「改ざんの検知」）。
+pub(super) fn signing_key_type(r: &dyn Resolvers) -> Object {
+    let f = |name, ty, which| field(r, name, ty, Resolve::SigningKey(which));
+    Object::new(SIGNING_KEY_TYPE)
+        .description("A public key of the workspace for verifying version signatures.")
+        .field(f("keyId", id_nn(), Key::KeyId))
+        .field(f("algorithm", string_nn(), Key::Algorithm).description("Always `Ed25519`."))
+        .field(
+            f("publicKey", string_nn(), Key::PublicKey)
+                .description("The raw 32-byte public key, Base64 encoded."),
+        )
+        .field(f("createdAt", string_nn(), Key::CreatedAt))
+        .field(f("retiredAt", string(), Key::RetiredAt).description(
+            "When the key stopped being used for new signatures. Null for the key in use.",
+        ))
+}
+
+/// 公開版の署名の型。
+pub(super) fn version_signature_type(r: &dyn Resolvers) -> Object {
+    let f = |name, ty, which| field(r, name, ty, Resolve::VersionSignature(which));
+    Object::new(VERSION_SIGNATURE_TYPE)
+        .description("The signature made when the version was published. It shows the content is what the CMS published, not that the content is correct.")
+        .field(f("keyId", id_nn(), Sig::KeyId))
+        .field(
+            f("value", string_nn(), Sig::Value)
+                .description("The 64-byte Ed25519 signature of `content` (UTF-8), Base64 encoded."),
+        )
+        .field(f("content", string_nn(), Sig::Content).description(
+            "The signed JSON text. Compare its values with the delivered values.",
+        ))
 }
 
 /// サイト内検索の結果の型。
