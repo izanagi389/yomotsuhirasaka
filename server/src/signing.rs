@@ -1,0 +1,218 @@
+//! 公開版の署名（06-corrections-and-freshness.md「改ざんの検知」、INV-SIG-01〜03）。
+//!
+//! - ワークスペースごとに Ed25519 の鍵の組を持つ（`yomi.signing_keys`）。秘密鍵は PKCS#8 にして、ほかの秘密と同じく
+//!   暗号化の鍵で暗号化して保存し、どのAPIからも返さない（INV-SIG-02）。使っている鍵はワークスペースごとに1つで、
+//!   入れ替えた鍵は使い終えた日時を付けて残す（INV-SIG-03）。
+//! - 鍵は、ワークスペースで初めて要るときに作る。
+//! - 署名するのは、版の内容をまとめた JSON（[`Version`]）の UTF-8 のバイト列。オブジェクトのキーは辞書順で、空白を入れない。
+//!   署名した JSON の文字列そのものを版に保存して返すので、確かめる側は正規化をやり直さなくてよい。
+//! - 暗号処理は `aws-lc-rs` を使う（自作しない。13-security.md「鍵の管理」）。
+
+use anyhow::{Context as _, Result, anyhow, bail};
+use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair as _};
+use serde_json::{Map, Value, json};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use crate::keys::KeyRing;
+
+/// 署名の方式の名前（公開鍵の一覧で返す）。
+pub const ALGORITHM: &str = "Ed25519";
+
+/// 秘密鍵の暗号化のAAD。暗号文を別のワークスペースや別の鍵の行に移しても復号できないように。
+pub fn aad(workspace_id: Uuid, key_id: Uuid) -> Vec<u8> {
+    format!("yomi:signing-key:{workspace_id}:{key_id}").into_bytes()
+}
+
+/// 署名する版の内容。
+pub struct Version<'a> {
+    pub entry_id: Uuid,
+    pub locale: &'a str,
+    pub number: i32,
+    pub url: &'a str,
+    /// 公開日時（配信APIの `publishedAt` と同じ書式）
+    pub published_at: &'a str,
+    /// 署名した日時（公開日時と同じ書式）
+    pub signed_at: &'a str,
+    /// 版のフィールドの値（保存した形のまま。画像やメディアは `yomi-media:<ID>` のまま）
+    pub fields: &'a Map<String, Value>,
+}
+
+/// 版の署名。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Signature {
+    pub key_id: Uuid,
+    /// Ed25519 の署名（64バイト）
+    pub value: Vec<u8>,
+    /// 署名した JSON の文字列そのもの
+    pub content: String,
+}
+
+/// ワークスペースの、使っている鍵で署名するもの。
+pub struct Signer {
+    workspace_id: Uuid,
+    key_id: Uuid,
+    pair: Ed25519KeyPair,
+}
+
+impl Signer {
+    pub fn key_id(&self) -> Uuid {
+        self.key_id
+    }
+
+    /// 版の内容に署名する。
+    pub fn sign(&self, version: &Version<'_>) -> Result<Signature> {
+        let content = canonical_json(json!({
+            "workspaceId": self.workspace_id,
+            "entryId": version.entry_id,
+            "locale": version.locale,
+            "version": version.number,
+            "url": version.url,
+            "publishedAt": version.published_at,
+            "signedAt": version.signed_at,
+            "keyId": self.key_id,
+            "fields": Value::Object(version.fields.clone()),
+        }))?;
+        let value = self
+            .pair
+            .try_sign(content.as_bytes())
+            .map_err(|_| anyhow!("signing a version failed"))?;
+        Ok(Signature {
+            key_id: self.key_id,
+            value: value.as_ref().to_vec(),
+            content,
+        })
+    }
+}
+
+/// ワークスペースの使っている鍵。なければ作る。
+pub async fn active(pool: &PgPool, keys: &KeyRing, workspace_id: Uuid) -> Result<Signer> {
+    if let Some(signer) = load_active(pool, keys, workspace_id).await? {
+        return Ok(signer);
+    }
+    create(pool, keys, workspace_id).await?;
+    load_active(pool, keys, workspace_id)
+        .await?
+        .context("the signing key is missing right after it was created")
+}
+
+/// 新しい鍵を作って、使っている鍵にする。すでに使っている鍵があれば何もしない（同時に作ろうとしたとき）。
+async fn create(pool: &PgPool, keys: &KeyRing, workspace_id: Uuid) -> Result<()> {
+    let pair =
+        Ed25519KeyPair::generate().map_err(|_| anyhow!("generating a signing key failed"))?;
+    let pkcs8 = pair
+        .to_pkcs8()
+        .map_err(|_| anyhow!("encoding a signing key failed"))?;
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO yomi.signing_keys (id, workspace_id, public_key, private_key_enc)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (workspace_id) WHERE retired_at IS NULL DO NOTHING",
+    )
+    .bind(id)
+    .bind(workspace_id)
+    .bind(pair.public_key().as_ref())
+    .bind(keys.encrypt(pkcs8.as_ref(), &aad(workspace_id, id))?)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+async fn load_active(pool: &PgPool, keys: &KeyRing, workspace_id: Uuid) -> Result<Option<Signer>> {
+    let row: Option<(Uuid, Vec<u8>, Vec<u8>)> = sqlx::query_as(
+        "SELECT id, public_key, private_key_enc FROM yomi.signing_keys
+         WHERE workspace_id = $1 AND retired_at IS NULL",
+    )
+    .bind(workspace_id)
+    .fetch_optional(pool)
+    .await?;
+    let Some((key_id, public_key, sealed)) = row else {
+        return Ok(None);
+    };
+    let pkcs8 = keys.decrypt(&sealed, &aad(workspace_id, key_id))?;
+    let pair = Ed25519KeyPair::from_pkcs8(&pkcs8)
+        .map_err(|_| anyhow!("the stored signing key of workspace {workspace_id} is not valid"))?;
+    // 公開する鍵と署名する鍵の食い違い（DB の書き換えなど）に、署名する前に気づく
+    if pair.public_key().as_ref() != public_key.as_slice() {
+        bail!("the stored signing key of workspace {workspace_id} does not match its public key");
+    }
+    Ok(Some(Signer {
+        workspace_id,
+        key_id,
+        pair,
+    }))
+}
+
+/// オブジェクトのキーを辞書順（UTF-8 のバイト順）に並べ、空白を入れずに書いた JSON。
+/// `serde_json` の `Map` の並びは機能の有無（`preserve_order`）で変わるので、ここで並べる。
+fn canonical_json(mut value: Value) -> Result<String> {
+    value.sort_all_objects();
+    Ok(serde_json::to_string(&value)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use aws_lc_rs::signature::{ED25519, UnparsedPublicKey};
+
+    use super::*;
+
+    fn signer() -> Signer {
+        Signer {
+            workspace_id: Uuid::nil(),
+            key_id: Uuid::from_u128(1),
+            pair: Ed25519KeyPair::generate().unwrap(),
+        }
+    }
+
+    #[test]
+    fn canonical_json_sorts_keys_and_has_no_spaces() {
+        let value = json!({ "b": [1, { "z": true, "a": null }], "a": "x y", "é": 1.5 });
+        assert_eq!(
+            canonical_json(value).unwrap(),
+            r#"{"a":"x y","b":[1,{"a":null,"z":true}],"é":1.5}"#
+        );
+    }
+
+    #[test]
+    fn signature_verifies_with_the_public_key_and_fails_when_changed() {
+        let signer = signer();
+        let fields = json!({ "title": "題名", "cover": "yomi-media:abc" });
+        let Value::Object(fields) = fields else {
+            unreachable!()
+        };
+        let version = Version {
+            entry_id: Uuid::from_u128(2),
+            locale: "ja",
+            number: 3,
+            url: "/posts/a",
+            published_at: "2026-12-19T00:00:00Z",
+            signed_at: "2026-12-19T00:00:00Z",
+            fields: &fields,
+        };
+        let signed = signer.sign(&version).unwrap();
+        assert_eq!(signed.key_id, signer.key_id());
+        let content: Value = serde_json::from_str(&signed.content).unwrap();
+        assert_eq!(content["version"], 3);
+        assert_eq!(content["fields"]["cover"], "yomi-media:abc");
+        assert_eq!(content["keyId"], Uuid::from_u128(1).to_string());
+
+        let public = UnparsedPublicKey::new(&ED25519, signer.pair.public_key().as_ref().to_vec());
+        assert!(
+            public
+                .verify(signed.content.as_bytes(), &signed.value)
+                .is_ok()
+        );
+        let changed = signed.content.replace("題名", "題名（改）");
+        assert!(public.verify(changed.as_bytes(), &signed.value).is_err());
+    }
+
+    #[test]
+    fn aad_ties_the_key_to_its_workspace_and_row() {
+        let ws = Uuid::from_u128(7);
+        assert_ne!(aad(ws, Uuid::from_u128(1)), aad(ws, Uuid::from_u128(2)));
+        assert_ne!(
+            aad(ws, Uuid::from_u128(1)),
+            aad(Uuid::from_u128(8), Uuid::from_u128(1))
+        );
+    }
+}

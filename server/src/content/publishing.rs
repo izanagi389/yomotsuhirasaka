@@ -23,6 +23,7 @@ use super::unpublish_schedule::not_ended;
 use super::{acyclic, fields, groups, sections};
 use crate::schema::manifest::{ContentType, FieldType, Manifest};
 use crate::script::{Engine, Failure, Host};
+use crate::signing::{self, Signer};
 
 /// URL生成関数とフックを動かすための組（関数を動かすワークスペース）。
 pub struct Scripts<'a> {
@@ -564,6 +565,7 @@ pub async fn publish(
     correction: bool,
     published_by: Uuid,
     limits: VersionLimits,
+    signer: &Signer,
 ) -> Result<Result<Published, Refused>> {
     let Some((revision, current, previous_url)) = lock(conn, entry_id).await? else {
         return Ok(Err(Refused::NotFound));
@@ -602,14 +604,18 @@ pub async fn publish(
     }
     insert_version(
         conn,
-        entry_id,
-        number,
-        &prepared,
-        correction,
-        affected,
-        published_by,
-        current.is_some(),
-        previous_url,
+        NewVersion {
+            entry_id,
+            locale: &draft.locale,
+            number,
+            prepared: &prepared,
+            correction,
+            affected,
+            published_by,
+            was_published: current.is_some(),
+            previous_url,
+        },
+        signer,
     )
     .await
     .map(Ok)
@@ -644,6 +650,7 @@ pub async fn publish_prepared(
     prepared: &Prepared,
     published_by: Uuid,
     limits: VersionLimits,
+    signer: &Signer,
 ) -> Result<Result<Published, Refused>> {
     let Some((_, current, previous_url)) = lock(conn, entry_id).await? else {
         return Ok(Err(Refused::NotFound));
@@ -671,42 +678,80 @@ pub async fn publish_prepared(
     }
     insert_version(
         conn,
-        entry_id,
-        number,
-        prepared,
-        false,
-        None,
-        published_by,
-        current.is_some(),
-        previous_url,
+        NewVersion {
+            entry_id,
+            locale: &locale,
+            number,
+            prepared,
+            correction: false,
+            affected: None,
+            published_by,
+            was_published: current.is_some(),
+            previous_url,
+        },
+        signer,
     )
     .await
     .map(Ok)
 }
 
-/// 版を作り、記事の公開中の版とURLを切り替え、URLの依存と変更履歴を記録する。
-#[allow(clippy::too_many_arguments)]
-async fn insert_version(
-    conn: &mut PgConnection,
+/// 作る版。
+struct NewVersion<'a> {
     entry_id: Uuid,
+    locale: &'a str,
     number: i32,
-    prepared: &Prepared,
+    prepared: &'a Prepared,
     correction: bool,
     affected: Option<(Vec<String>, bool)>,
     published_by: Uuid,
     was_published: bool,
     previous_url: Option<String>,
+}
+
+/// 版を作って署名し、記事の公開中の版とURLを切り替え、URLの依存と変更履歴を記録する。
+async fn insert_version(
+    conn: &mut PgConnection,
+    new: NewVersion<'_>,
+    signer: &Signer,
 ) -> Result<Published> {
+    let NewVersion {
+        entry_id,
+        locale,
+        number,
+        prepared,
+        correction,
+        affected,
+        published_by,
+        was_published,
+        previous_url,
+    } = new;
     let url = prepared.url.clone();
     let (affected_anchors, affects_lead) = match affected {
         Some((a, lead)) => (Some(a), Some(lead)),
         None => (None, None),
     };
     let version_id = Uuid::new_v4();
+    // 公開日時（versions.published_at の既定値と同じ、トランザクションの開始の時刻）を配信APIの publishedAt と同じ
+    // 書式で読み、署名に入れて、署名と一緒に版を保存する（06-corrections-and-freshness.md「改ざんの検知」）
+    let published_at: String = sqlx::query_scalar(crate::sql!(
+        "SELECT to_char(now() AT TIME ZONE 'UTC', {RFC3339})"
+    ))
+    .fetch_one(&mut *conn)
+    .await?;
+    let signature = signer.sign(&signing::Version {
+        entry_id,
+        locale,
+        number,
+        url: &url,
+        published_at: &published_at,
+        signed_at: &published_at,
+        fields: &prepared.fields,
+    })?;
     sqlx::query(
         "INSERT INTO versions (id, entry_id, number, fields, published_by, correction,
-                               url, anchors, affected_anchors, affects_lead, rendered, rendered_with)
-         VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, $8, $9, $10, $11::jsonb, $12)",
+                               url, anchors, affected_anchors, affects_lead, rendered, rendered_with,
+                               signing_key_id, signature, signed_content)
+         VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, $8, $9, $10, $11::jsonb, $12, $13, $14, $15)",
     )
     .bind(version_id)
     .bind(entry_id)
@@ -720,6 +765,9 @@ async fn insert_version(
     .bind(affects_lead)
     .bind(prepared.rendered.to_string())
     .bind(crate::script::CONVERTER_VERSION)
+    .bind(signature.key_id)
+    .bind(&signature.value)
+    .bind(&signature.content)
     .execute(&mut *conn)
     .await?;
     // 公開し直したので、復元した記事のURLの「消えた」の印を下ろし（INV-DEL-01）、日時を過ぎた公開の終了の予約を閉じる

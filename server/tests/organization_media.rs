@@ -194,6 +194,13 @@ async fn media_uploaded_before_the_migration_is_counted() {
         .execute(&server.state.migration)
         .await
         .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE ws_{}.versions DROP COLUMN signing_key_id, DROP COLUMN signature, DROP COLUMN signed_content",
+            ws.simple()
+        )))
+        .execute(&server.state.migration)
+        .await
+        .unwrap();
         sqlx::query("UPDATE yomi.workspaces SET base_version = 31")
             .execute(&server.state.migration)
             .await

@@ -68,6 +68,8 @@ pub async fn import(
     let plan = import::plan(manifest, ct, &req.entries).map_err(invalid)?;
 
     let db = db(&state, ws).await?;
+    // 署名の鍵は共通のスキーマにあるので、ワークスペースのロールのトランザクションの前に読む
+    let signer = crate::signing::active(&state.pool, &state.keys, ws).await?;
     let _hook_slot = state.hook_slot().await?;
     let mut tx = workspace_db::begin(&state.pool, &db).await?;
     let limit = state.config.limits.max_entries_per_workspace;
@@ -86,6 +88,7 @@ pub async fn import(
         plan,
         current.user_id,
         crate::content::publishing::VersionLimits::from_config(&state.config.limits),
+        &signer,
     )
     .await
     {
