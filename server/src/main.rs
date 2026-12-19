@@ -124,6 +124,21 @@ enum Command {
         #[arg(long)]
         yes: bool,
     },
+    /// Replace the key that signs published versions.
+    ///
+    /// The old public keys stay published with the time they were retired, so signatures made before
+    /// the rotation can still be verified. The old private keys are deleted. Workspaces that have no
+    /// signing key yet are skipped (they get one when they first publish).
+    RotateSigningKeys {
+        #[arg(long)]
+        config: PathBuf,
+        /// Only the key of this workspace.
+        #[arg(long)]
+        workspace: Option<Uuid>,
+        /// Confirm the operation (required).
+        #[arg(long)]
+        yes: bool,
+    },
     /// Key rotation, step 1: add a new encryption key to the key file.
     ///
     /// New secrets are encrypted with the newest key. Restart every server process so that all of them
@@ -285,6 +300,11 @@ fn main() -> ExitCode {
             workspace,
             yes,
         } => rotate_api_keys_main(&config, workspace, yes),
+        Command::RotateSigningKeys {
+            config,
+            workspace,
+            yes,
+        } => rotate_signing_keys_main(&config, workspace, yes),
         Command::AddEncryptionKey { config } => add_encryption_key_main(&config),
         Command::ReencryptSecrets { config, yes } => reencrypt_secrets_main(&config, yes),
         Command::RemoveEncryptionKey {
@@ -840,6 +860,35 @@ fn rotate_api_keys_main(config_path: &Path, workspace: Option<Uuid>, yes: bool) 
         }
         Ok(())
     })
+}
+
+fn rotate_signing_keys_main(config_path: &Path, workspace: Option<Uuid>, yes: bool) -> ExitCode {
+    if !confirmed(
+        yes,
+        "replace the signing key of every workspace (or the one given); the old private keys are deleted",
+    ) {
+        return ExitCode::FAILURE;
+    }
+    with_checked_config(
+        config_path,
+        "cannot rotate signing keys",
+        |config| async move {
+            let ring = keys::KeyRing::load(&key_file_of(&config)?)?;
+            let (pool, migration, _) = prepare_database(&config).await?;
+            migration.close().await;
+            let rotated = yomi_server::signing::rotate(&pool, &ring, workspace).await?;
+            eprintln!("Rotated the signing keys of {} workspaces.", rotated.len());
+            let mut out = std::io::stdout().lock();
+            for r in &rotated {
+                writeln!(
+                    out,
+                    "{}\t{}\t{}",
+                    r.workspace_id, r.retired_key_id, r.new_key_id
+                )?;
+            }
+            Ok(())
+        },
+    )
 }
 
 fn key_file_of(config: &Config) -> Result<PathBuf> {

@@ -64,6 +64,8 @@ pub mod action {
     pub const EMERGENCY_SESSIONS_REVOKED: &str = "emergency.sessions_revoked";
     /// 緊急停止: 配信APIのキーの入れ替え（サーバー上のCLI）。
     pub const API_KEYS_ROTATED: &str = "api_key.rotated";
+    /// 公開版の署名の鍵の入れ替え（サーバー上のCLI。06-corrections-and-freshness.md「改ざんの検知」）。
+    pub const SIGNING_KEYS_ROTATED: &str = "signing_key.rotated";
     /// 暗号化の鍵の入れ替え（サーバー上のCLI。Q93）。
     pub const ENCRYPTION_KEY_ADDED: &str = "encryption_key.added";
     pub const SECRETS_REENCRYPTED: &str = "encryption_key.secrets_reencrypted";
@@ -235,6 +237,7 @@ pub const NOTIFY: &[&str] = &[
     action::SERVER_ADMIN_CREATED,
     action::EMERGENCY_SESSIONS_REVOKED,
     action::API_KEYS_ROTATED,
+    action::SIGNING_KEYS_ROTATED,
     action::ENCRYPTION_KEY_ADDED,
     action::ENCRYPTION_KEY_REMOVED,
     action::MFA_RESET_ISSUED,

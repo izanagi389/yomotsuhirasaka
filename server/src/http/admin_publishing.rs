@@ -277,10 +277,12 @@ pub async fn publish(
     }
     let applied = writable(&state, ws).await?;
     let db = db(&state, ws).await?;
-    // 署名の鍵は共通のスキーマにあるので、ワークスペースのロールのトランザクションの前に読む
-    let signer = crate::signing::active(&state.pool, &state.keys, ws).await?;
+    // 署名の鍵がなければ作る（公開のトランザクションの中では作らない）
+    crate::signing::ensure(&state.pool, &state.keys, ws).await?;
     let _hook_slot = state.hook_slot().await?;
     let mut tx = workspace_db::begin(&state.pool, &db).await?;
+    // 使っている鍵を読んで共有のロックを掛ける（公開の途中で入れ替えさせない）
+    let signer = crate::signing::locked(&mut tx, &db, &state.keys, ws).await?;
     // 説明は公開と同じトランザクションで保存する（定型文はその時点の文を写す）
     let note = match &req.correction_note {
         Some(input) => match corrections::resolve_note(&mut tx, input).await? {

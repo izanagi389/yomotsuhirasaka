@@ -14,10 +14,11 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::keys::KeyRing;
+use crate::workspace_db::{self, WorkspaceDb};
 
 const RFC3339: &str = r#"'YYYY-MM-DD"T"HH24:MI:SS"Z"'"#;
 
@@ -127,26 +128,154 @@ pub async fn public_keys(pool: &PgPool, workspace_id: Uuid) -> Result<Vec<Public
         .collect())
 }
 
-/// ワークスペースの使っている鍵。なければ作る。
+/// ワークスペースの使っている鍵。なければ作る。ロックを掛けないので、署名には使わない（公開は [`locked`]）。結合テストが使う。
 pub async fn active(pool: &PgPool, keys: &KeyRing, workspace_id: Uuid) -> Result<Signer> {
-    if let Some(signer) = load_active(pool, keys, workspace_id).await? {
-        return Ok(signer);
-    }
-    create(pool, keys, workspace_id).await?;
-    load_active(pool, keys, workspace_id)
-        .await?
-        .context("the signing key is missing right after it was created")
+    ensure(pool, keys, workspace_id).await?;
+    let row: Option<KeyRow> = sqlx::query_as(ACTIVE_KEY)
+        .bind(workspace_id)
+        .fetch_optional(pool)
+        .await?;
+    signer(
+        row.context("the workspace has no signing key")?,
+        keys,
+        workspace_id,
+    )
 }
 
-/// 新しい鍵を作って、使っている鍵にする。すでに使っている鍵があれば何もしない（同時に作ろうとしたとき）。
-async fn create(pool: &PgPool, keys: &KeyRing, workspace_id: Uuid) -> Result<()> {
+/// ワークスペースに使っている鍵がなければ作る。公開のトランザクションを始める前に呼ぶ（[`locked`] は鍵を作らない）。
+pub async fn ensure(pool: &PgPool, keys: &KeyRing, workspace_id: Uuid) -> Result<()> {
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM yomi.signing_keys WHERE workspace_id = $1 AND retired_at IS NULL)",
+    )
+    .bind(workspace_id)
+    .fetch_one(pool)
+    .await?;
+    if !exists {
+        create(pool, keys, workspace_id).await?;
+    }
+    Ok(())
+}
+
+/// 公開のトランザクションの中で、使っている鍵を読み、トランザクションの終わりまで共有のロックを掛ける。
+/// 入れ替え（[`rotate`]）は排他のロックを取るので、公開が終わるまで待つ。こうして、使い終えた後に古い鍵で署名することがない。
+/// 鍵は共通のスキーマにあるので、普段用のロールに戻して読む。
+pub async fn locked(
+    tx: &mut Transaction<'_, Postgres>,
+    db: &WorkspaceDb,
+    keys: &KeyRing,
+    workspace_id: Uuid,
+) -> Result<Signer> {
+    workspace_db::leave_role(tx).await?;
+    let read = read_locked(tx, workspace_id).await;
+    // 読めなかったときも、ワークスペースのロールに戻してから返す
+    workspace_db::enter_role(tx, db).await?;
+    let row = read?.context("the active signing key changed or is missing")?;
+    signer(row, keys, workspace_id)
+}
+
+/// 使っている鍵の行を、共有のロックを掛けて読む。
+async fn read_locked(
+    tx: &mut Transaction<'_, Postgres>,
+    workspace_id: Uuid,
+) -> Result<Option<KeyRow>> {
+    // ロックを待つ間に入れ替えが終わると、その文では新しい鍵が見えないので、文をやり直す（1回で足りる）
+    for _ in 0..2 {
+        let row: Option<KeyRow> = sqlx::query_as(crate::sql!("{ACTIVE_KEY} FOR SHARE"))
+            .bind(workspace_id)
+            .fetch_optional(&mut **tx)
+            .await?;
+        if row.is_some() {
+            return Ok(row);
+        }
+    }
+    Ok(None)
+}
+
+/// 入れ替えた鍵（ワークスペース、使い終えた鍵、新しい鍵）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rotated {
+    pub workspace_id: Uuid,
+    pub retired_key_id: Uuid,
+    pub new_key_id: Uuid,
+}
+
+/// 署名の鍵を入れ替える（サーバー上のCLI `rotate-signing-keys`。`workspace` が None ならすべてのワークスペース）。
+/// 使っている鍵に使い終えた日時を付けて秘密鍵を消し（公開鍵は公開し続ける。INV-SIG-03）、新しい鍵を作る。
+/// まだ鍵のないワークスペースは対象にしない（初めて要るときに作る）。ワークスペースごとに確定し、監査ログに残して管理者に知らせる。
+pub async fn rotate(
+    pool: &PgPool,
+    keys: &KeyRing,
+    workspace: Option<Uuid>,
+) -> Result<Vec<Rotated>> {
+    let workspaces: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT workspace_id FROM yomi.signing_keys
+         WHERE retired_at IS NULL AND ($1::uuid IS NULL OR workspace_id = $1)
+         ORDER BY workspace_id",
+    )
+    .bind(workspace)
+    .fetch_all(pool)
+    .await?;
+    let mut rotated = Vec::with_capacity(workspaces.len());
+    // ワークスペースごとに確定する（公開を待つ間、ほかのワークスペースの公開を止めないように）
+    for workspace_id in workspaces {
+        if let Some(r) = rotate_one(pool, keys, workspace_id).await? {
+            rotated.push(r);
+        }
+    }
+    Ok(rotated)
+}
+
+/// 1つのワークスペースの鍵を入れ替える。公開中の処理の共有のロックが外れるのを待つ。
+async fn rotate_one(pool: &PgPool, keys: &KeyRing, workspace_id: Uuid) -> Result<Option<Rotated>> {
+    let mut tx = pool.begin().await?;
+    let current: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM yomi.signing_keys WHERE workspace_id = $1 AND retired_at IS NULL FOR UPDATE",
+    )
+    .bind(workspace_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(retired_key_id) = current else {
+        // 一覧を取った後にワークスペースが削除された
+        return Ok(None);
+    };
+    sqlx::query(
+        "UPDATE yomi.signing_keys SET retired_at = now(), private_key_enc = NULL WHERE id = $1",
+    )
+    .bind(retired_key_id)
+    .execute(&mut *tx)
+    .await?;
+    let new_key_id = create(&mut *tx, keys, workspace_id)
+        .await?
+        .context("a new signing key could not be added")?;
+    crate::audit::record(
+        &mut *tx,
+        Some(workspace_id),
+        None,
+        crate::audit::action::SIGNING_KEYS_ROTATED,
+        &[retired_key_id, new_key_id],
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Some(Rotated {
+        workspace_id,
+        retired_key_id,
+        new_key_id,
+    }))
+}
+
+/// 新しい鍵を作って、使っている鍵にする。すでに使っている鍵があれば何もしない（同時に作ろうとしたとき）。作った鍵のIDを返す。
+async fn create<'e>(
+    exec: impl sqlx::PgExecutor<'e>,
+    keys: &KeyRing,
+    workspace_id: Uuid,
+) -> Result<Option<Uuid>> {
     let pair =
         Ed25519KeyPair::generate().map_err(|_| anyhow!("generating a signing key failed"))?;
     let pkcs8 = pair
         .to_pkcs8()
         .map_err(|_| anyhow!("encoding a signing key failed"))?;
     let id = Uuid::new_v4();
-    sqlx::query(
+    let inserted = sqlx::query(
         "INSERT INTO yomi.signing_keys (id, workspace_id, public_key, private_key_enc)
          VALUES ($1, $2, $3, $4)
          ON CONFLICT (workspace_id) WHERE retired_at IS NULL DO NOTHING",
@@ -155,22 +284,19 @@ async fn create(pool: &PgPool, keys: &KeyRing, workspace_id: Uuid) -> Result<()>
     .bind(workspace_id)
     .bind(pair.public_key().as_ref())
     .bind(keys.encrypt(pkcs8.as_ref(), &aad(workspace_id, id))?)
-    .execute(pool)
+    .execute(exec)
     .await?;
-    Ok(())
+    Ok((inserted.rows_affected() == 1).then_some(id))
 }
 
-async fn load_active(pool: &PgPool, keys: &KeyRing, workspace_id: Uuid) -> Result<Option<Signer>> {
-    let row: Option<(Uuid, Vec<u8>, Vec<u8>)> = sqlx::query_as(
-        "SELECT id, public_key, private_key_enc FROM yomi.signing_keys
-         WHERE workspace_id = $1 AND retired_at IS NULL",
-    )
-    .bind(workspace_id)
-    .fetch_optional(pool)
-    .await?;
-    let Some((key_id, public_key, sealed)) = row else {
-        return Ok(None);
-    };
+/// 使っている鍵の行（ID、公開鍵、暗号化した秘密鍵）。
+type KeyRow = (Uuid, Vec<u8>, Vec<u8>);
+
+const ACTIVE_KEY: &str = "SELECT id, public_key, private_key_enc FROM yomi.signing_keys
+     WHERE workspace_id = $1 AND retired_at IS NULL";
+
+fn signer(row: KeyRow, keys: &KeyRing, workspace_id: Uuid) -> Result<Signer> {
+    let (key_id, public_key, sealed) = row;
     let pkcs8 = keys.decrypt(&sealed, &aad(workspace_id, key_id))?;
     let pair = Ed25519KeyPair::from_pkcs8(&pkcs8)
         .map_err(|_| anyhow!("the stored signing key of workspace {workspace_id} is not valid"))?;
@@ -178,11 +304,11 @@ async fn load_active(pool: &PgPool, keys: &KeyRing, workspace_id: Uuid) -> Resul
     if pair.public_key().as_ref() != public_key.as_slice() {
         bail!("the stored signing key of workspace {workspace_id} does not match its public key");
     }
-    Ok(Some(Signer {
+    Ok(Signer {
         workspace_id,
         key_id,
         pair,
-    }))
+    })
 }
 
 /// オブジェクトのキーを辞書順（UTF-8 のバイト順）に並べ、空白を入れずに書いた JSON。
