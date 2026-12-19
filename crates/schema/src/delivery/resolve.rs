@@ -59,6 +59,8 @@ pub enum Resolve<'a> {
     CorrectionFeedItem(CorrectionFeedItemField),
     AiCatalogItem(AiCatalogItemField),
     SitemapEntry(SitemapEntryField),
+    SigningKey(SigningKeyField),
+    VersionSignature(VersionSignatureField),
     SearchResult(SearchResultField),
     SearchHit(SearchHitField),
     SearchMatch(SearchMatchField),
@@ -86,6 +88,7 @@ pub enum QueryField<'a> {
     AiMarkdownByUrl,
     AiTrainingOptOuts,
     Sitemap,
+    SigningKeys,
     Search,
     Answer,
     /// IDで1件。
@@ -118,6 +121,8 @@ pub enum EntryField<'a> {
     AiMarkdown,
     ReadingTime(&'a ContentType),
     AiTrainingOptOut,
+    /// 公開版の署名（M5）。
+    VersionSignature,
     /// 本文のフィールドを変換したもの（`<名前>Html`・`<名前>Markdown`）。
     Rendered {
         field: &'a str,
@@ -199,6 +204,22 @@ pub enum SitemapEntryField {
     Url,
     LastModified,
     Alternates,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SigningKeyField {
+    KeyId,
+    Algorithm,
+    PublicKey,
+    CreatedAt,
+    RetiredAt,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VersionSignatureField {
+    KeyId,
+    Value,
+    Content,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

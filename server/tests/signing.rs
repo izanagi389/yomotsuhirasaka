@@ -7,6 +7,8 @@
 mod common;
 
 use aws_lc_rs::signature::{ED25519, UnparsedPublicKey};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use common::content::*;
 use common::server::*;
 use common::with_scratch;
@@ -115,6 +117,7 @@ async fn versions_are_signed_when_published() {
         let (signed_by, signature, content) = stored_signature(&server, ws, &v1).await;
         let (signature, content) = (signature.unwrap(), content.unwrap());
         assert_eq!(signed_by, Some(key_id));
+        let public_key_bytes = public_key.clone();
         let public = UnparsedPublicKey::new(&ED25519, public_key);
         public.verify(content.as_bytes(), &signature).unwrap();
         assert!(
@@ -151,6 +154,66 @@ async fn versions_are_signed_when_published() {
         let v2 = publish(2).await;
         assert_eq!(stored_signature(&server, ws, &v2).await.0, Some(key_id));
         assert_eq!(signing_keys(&server, ws).await.len(), 1);
+
+        // 配信API: 公開版と一緒に、保存した署名をそのまま返す。公開鍵は配信APIと /.well-known/ で返す
+        let key = |scopes: &[&str]| {
+            let (server, root) = (&server, &root);
+            let scopes: Vec<String> = scopes.iter().map(|s| (*s).to_owned()).collect();
+            async move {
+                let res = send(server, "POST", &format!("/api/admin/workspaces/{ws}/api-keys"), root, Some(&json!({"scopes": scopes}).to_string())).await;
+                assert_eq!(res.status, 201, "{}", res.body);
+                res.json_str("key").unwrap()
+            }
+        };
+        let (read, reg) = (key(&["read"]).await, key(&["register"]).await);
+        let register = |query: &str| {
+            let (server, reg) = (&server, &reg);
+            let body = json!({"query": query}).to_string();
+            async move {
+                let res = request(server, "POST", &format!("/ws/{ws}/graphql/queries"), &[("Authorization", &format!("Bearer {reg}"))], Some(&body)).await;
+                assert!(matches!(res.status, 200 | 201), "{}", res.body);
+                parse(&res)["id"].as_str().unwrap().to_owned()
+            }
+        };
+        let by_id = register("query ($id: ID!) { post(id: $id) { title versionSignature { keyId value content } } }").await;
+        let keys_query = register("{ signingKeys { keyId algorithm publicKey createdAt retiredAt } }").await;
+        let deliver = |query: &str, headers: Vec<(&'static str, String)>| {
+            let (server, read) = (&server, &read);
+            let variables: String = json!({"id": id}).to_string().bytes().map(|b| format!("%{b:02X}")).collect();
+            let path = format!("/ws/{ws}/graphql?id={query}&variables={variables}");
+            async move {
+                let auth = format!("Bearer {read}");
+                let mut h: Vec<(&str, &str)> = vec![("Authorization", auth.as_str())];
+                h.extend(headers.iter().map(|(k, v)| (*k, v.as_str())));
+                let res = request(server, "GET", &path, &h, None).await;
+                assert_eq!(res.status, 200, "{}", res.body);
+                parse(&res)
+            }
+        };
+        let delivered = deliver(&by_id, Vec::new()).await;
+        let sig = &delivered["data"]["post"]["versionSignature"];
+        // 返すのは公開中の版（v2）の署名
+        let (_, current_value, current_content) = stored_signature(&server, ws, &v2).await;
+        assert_eq!(sig["keyId"], key_id.to_string());
+        assert_eq!(sig["content"], current_content.unwrap());
+        assert_eq!(sig["value"], STANDARD.encode(current_value.unwrap()));
+        let listed = deliver(&keys_query, Vec::new()).await;
+        let expected = json!([{"keyId": key_id.to_string(), "algorithm": "Ed25519", "publicKey": STANDARD.encode(public_key_bytes.clone()), "createdAt": listed["data"]["signingKeys"][0]["createdAt"].clone(), "retiredAt": null}]);
+        assert_eq!(listed["data"]["signingKeys"], expected);
+        let well_known = request(&server, "GET", &format!("/.well-known/yomi-signing-keys/{ws}"), &[], None).await;
+        assert_eq!(well_known.status, 200, "{}", well_known.body);
+        assert_eq!(parse(&well_known)["keys"], expected);
+        // ないワークスペースにも空の一覧を返す（あるかどうかを漏らさない）。IDの形でなければ 404
+        let unknown = request(&server, "GET", &format!("/.well-known/yomi-signing-keys/{}", Uuid::new_v4()), &[], None).await;
+        assert_eq!((unknown.status, parse(&unknown)["keys"].clone()), (200, json!([])));
+        assert_eq!(request(&server, "GET", "/.well-known/yomi-signing-keys/not-an-id", &[], None).await.status, 404);
+        // プレビュー（下書きから作る）には署名を付けない
+        let res = send(&server, "POST", &format!("{entry}/preview-tokens"), &admin, Some("{}")).await;
+        assert_eq!(res.status, 201, "{}", res.body);
+        let token = res.json_str("token").unwrap();
+        let previewed = deliver(&by_id, vec![("x-yomi-preview-token", token)]).await;
+        assert!(previewed["data"]["post"]["title"].is_string(), "{previewed}");
+        assert_eq!(previewed["data"]["post"]["versionSignature"], Value::Null);
 
         // 版の本文を抹消したら、署名も消える（署名した内容に本文が入っているため）
         let res = send(

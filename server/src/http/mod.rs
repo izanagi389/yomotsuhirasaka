@@ -52,6 +52,7 @@ mod mcp;
 pub mod media_serve;
 pub mod realtime;
 pub mod serve;
+mod signing_keys;
 
 use std::ops::Deref;
 use std::sync::Arc;
@@ -1032,6 +1033,10 @@ pub fn router(state: AppState) -> Router {
         .route("/ws/{ws}/graphql/queries", post(delivery::register))
         .route("/ws/{ws}/preview", get(delivery::preview_info))
         .route("/ws/{ws}/mcp", post(mcp::post))
+        .route(
+            "/.well-known/yomi-signing-keys/{ws}",
+            get(signing_keys::well_known),
+        )
         .nest("/api/admin", admin)
         .route("/admin", get(admin_ui::root_redirect))
         .route("/admin/", get(admin_ui::index))

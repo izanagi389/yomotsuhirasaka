@@ -8,19 +8,21 @@ use yomi_schema::delivery::resolve::{
     AiCatalogItemField as Ai, AlternateField as Alt, CorrectionFeedItemField as Feed,
     CorrectionField as Cor, DeletedAnchorField as Del, FieldResolver, ImageField as Img,
     RedirectField as Red, RelatedEntryField as Rel, SearchHitField as HitField,
-    SearchMatchField as MatchField, SearchResultField as Res, SitemapEntryField as Map,
+    SearchMatchField as MatchField, SearchResultField as Res, SigningKeyField as Key,
+    SitemapEntryField as Map, VersionSignatureField as Sig,
 };
 
 use yomi_schema::names::{FORMAT_ARG, WIDTH_ARG};
 
 use super::super::ai::CatalogItem;
-use super::super::data::{Alternate, DeliveredImage};
+use super::super::data::{Alternate, DeliveredImage, VersionSignature};
 use super::super::sitemap::SitemapEntry;
 use super::{count, enum_value, id, items, optional_text, request, resolver, strings, text, value};
 use crate::content::corrections::{Correction, DeletedAnchor, FeedItem};
 use crate::content::redirects::Rule;
 use crate::media::store;
 use crate::search::query::{Availability, Hit, Match, Outcome as SearchOutcome};
+use crate::signing::PublicKey;
 
 pub(super) fn alternate(f: Alt) -> FieldResolver {
     match f {
@@ -137,6 +139,24 @@ pub(super) fn sitemap_entry(f: Map) -> FieldResolver {
         Map::Url => value::<SitemapEntry, _>(|e| Some(text(&e.url))),
         Map::LastModified => value::<SitemapEntry, _>(|e| Some(text(&e.last_modified))),
         Map::Alternates => items::<SitemapEntry, _, _>(|e| &e.alternates),
+    }
+}
+
+pub(super) fn signing_key(f: Key) -> FieldResolver {
+    match f {
+        Key::KeyId => value::<PublicKey, _>(|k| Some(id(k.key_id))),
+        Key::Algorithm => value::<PublicKey, _>(|k| Some(text(k.algorithm))),
+        Key::PublicKey => value::<PublicKey, _>(|k| Some(text(&k.public_key))),
+        Key::CreatedAt => value::<PublicKey, _>(|k| Some(text(&k.created_at))),
+        Key::RetiredAt => value::<PublicKey, _>(|k| optional_text(k.retired_at.as_ref())),
+    }
+}
+
+pub(super) fn version_signature(f: Sig) -> FieldResolver {
+    match f {
+        Sig::KeyId => value::<VersionSignature, _>(|s| Some(id(s.key_id))),
+        Sig::Value => value::<VersionSignature, _>(|s| Some(text(&s.value))),
+        Sig::Content => value::<VersionSignature, _>(|s| Some(text(&s.content))),
     }
 }
 

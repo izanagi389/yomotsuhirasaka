@@ -10,11 +10,16 @@
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair as _};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::keys::KeyRing;
+
+const RFC3339: &str = r#"'YYYY-MM-DD"T"HH24:MI:SS"Z"'"#;
 
 /// 署名の方式の名前（公開鍵の一覧で返す）。
 pub const ALGORITHM: &str = "Ed25519";
@@ -83,6 +88,43 @@ impl Signer {
             content,
         })
     }
+}
+
+/// 公開鍵の一覧の1件（配信APIと `/.well-known/yomi-signing-keys/<ワークスペースID>` で返す）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicKey {
+    pub key_id: Uuid,
+    pub algorithm: &'static str,
+    /// 生の32バイトの公開鍵（Base64）
+    pub public_key: String,
+    pub created_at: String,
+    /// 使い終えた日時。使っている鍵は None
+    pub retired_at: Option<String>,
+}
+
+/// ワークスペースの公開鍵の一覧（作った順）。使い終えた鍵も含める（入れ替えの前の署名を確かめられるように。INV-SIG-03）。
+/// 秘密鍵の列は読まない（INV-SIG-02）。
+pub async fn public_keys(pool: &PgPool, workspace_id: Uuid) -> Result<Vec<PublicKey>> {
+    let rows: Vec<(Uuid, Vec<u8>, String, Option<String>)> = sqlx::query_as(crate::sql!(
+        "SELECT id, public_key,
+                to_char(created_at AT TIME ZONE 'UTC', {RFC3339}),
+                to_char(retired_at AT TIME ZONE 'UTC', {RFC3339})
+         FROM yomi.signing_keys WHERE workspace_id = $1 ORDER BY created_at, id"
+    ))
+    .bind(workspace_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(key_id, public_key, created_at, retired_at)| PublicKey {
+            key_id,
+            algorithm: ALGORITHM,
+            public_key: STANDARD.encode(public_key),
+            created_at,
+            retired_at,
+        })
+        .collect())
 }
 
 /// ワークスペースの使っている鍵。なければ作る。

@@ -10,6 +10,8 @@
 use std::collections::HashMap;
 
 use anyhow::Result;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use serde_json::{Map, Value};
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -40,6 +42,18 @@ pub struct Entry {
     /// 記事の公開設定（読むたびのいまの値）: 外部AI向けの素材に含めるか、学習への利用を拒否するか（07-ai-delivery.md）。
     pub include_in_ai_materials: bool,
     pub opt_out_of_ai_training: bool,
+    /// 公開中の版のID（署名を読むため）。プレビュー（下書きから作ったもの）は None。
+    pub version_id: Option<Uuid>,
+}
+
+/// 公開版の署名（06-corrections-and-freshness.md「改ざんの検知」）。
+#[derive(Debug, Clone)]
+pub struct VersionSignature {
+    pub key_id: Uuid,
+    /// Ed25519 の署名（Base64）
+    pub value: String,
+    /// 署名した JSON の文字列そのもの
+    pub content: String,
 }
 
 type Row = (
@@ -54,6 +68,7 @@ type Row = (
     Option<String>,
     bool,
     bool,
+    Uuid,
 );
 
 /// 読む列（[`Row`] の順）。`first` は最初に公開した日時の式。
@@ -62,7 +77,7 @@ fn columns(first: &str) -> String {
         "e.id, e.content_type, e.locale, e.translation_group_id, e.url,
          to_char(v.published_at AT TIME ZONE 'UTC', {RFC3339}),
          to_char({first} AT TIME ZONE 'UTC', {RFC3339}),
-         v.fields::text, v.rendered::text, e.include_in_ai_materials, e.opt_out_of_ai_training"
+         v.fields::text, v.rendered::text, e.include_in_ai_materials, e.opt_out_of_ai_training, v.id"
     )
 }
 
@@ -102,6 +117,7 @@ fn entry(r: Row) -> Result<Option<Entry>> {
         rendered,
         include_in_ai_materials,
         opt_out_of_ai_training,
+        version_id,
     ) = r;
     let Some(fields) = fields else {
         return Ok(None);
@@ -131,6 +147,28 @@ fn entry(r: Row) -> Result<Option<Entry>> {
         rendered,
         include_in_ai_materials,
         opt_out_of_ai_training,
+        version_id: Some(version_id),
+    }))
+}
+
+/// 版の署名。本文を抹消した版と、まだ署名していない版は None（抹消した版の署名は返さない）。
+pub async fn signature(
+    conn: &mut PgConnection,
+    version_id: Uuid,
+) -> Result<Option<VersionSignature>> {
+    // 署名の3つの列は、公開のときにそろって入り、抹消のときにそろって消える
+    let row: Option<(Uuid, Vec<u8>, String)> = sqlx::query_as(
+        "SELECT signing_key_id, signature, signed_content FROM versions
+         WHERE id = $1 AND fields IS NOT NULL
+           AND signing_key_id IS NOT NULL AND signature IS NOT NULL AND signed_content IS NOT NULL",
+    )
+    .bind(version_id)
+    .fetch_optional(conn)
+    .await?;
+    Ok(row.map(|(key_id, value, content)| VersionSignature {
+        key_id,
+        value: STANDARD.encode(value),
+        content,
     }))
 }
 
@@ -196,6 +234,7 @@ pub async fn draft(
         rendered,
         include_in_ai_materials,
         opt_out_of_ai_training,
+        version_id: None,
     }))
 }
 

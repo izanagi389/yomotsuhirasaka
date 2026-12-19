@@ -37,6 +37,7 @@ pub(super) fn for_field(f: Q<'_>, manifest: &Arc<Manifest>) -> FieldResolver {
         Q::AiMarkdownByUrl => markdown_by_url(manifest.clone()),
         Q::AiTrainingOptOuts => training_opt_outs(),
         Q::Sitemap => sitemap_entries(manifest.clone()),
+        Q::SigningKeys => signing_keys(),
         Q::Search => search_entries(manifest.clone()),
         Q::Answer => super::answer::answer(manifest.clone()),
         Q::Single(ct) => single(ct),
@@ -150,6 +151,23 @@ fn training_opt_outs() -> FieldResolver {
             Ok(Some(GqlValue::List(
                 urls.into_iter().map(GqlValue::from).collect(),
             )))
+        })
+    })
+}
+
+/// 公開版の署名の公開鍵の一覧（INV-SIG-01, 03）。鍵は共通のスキーマにあり、ワークスペースのロールでは読めないので、
+/// 普段用の接続で読む。検証だけのとき（登録）は空。
+fn signing_keys() -> FieldResolver {
+    resolver(|ctx| {
+        FieldFuture::new(async move {
+            let req = request(&ctx)?;
+            let Some(app) = &req.app else {
+                return Ok(Some(empty_list()));
+            };
+            let keys = crate::signing::public_keys(&app.pool, req.workspace_id)
+                .await
+                .map_err(internal)?;
+            Ok(Some(list_of(keys)))
         })
     })
 }

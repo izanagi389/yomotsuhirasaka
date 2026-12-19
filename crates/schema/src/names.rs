@@ -39,6 +39,12 @@ pub const AI_MARKDOWN_BY_URL_FIELD: &str = "aiMarkdownByUrl";
 /// サイトマップを作るための、公開中の記事の一覧（M5、05-urls-and-redirects.md「サイトマップ」）。
 pub const SITEMAP_FIELD: &str = "sitemap";
 pub const SITEMAP_ENTRY_TYPE: &str = "YomiSitemapEntry";
+/// 公開版の署名の公開鍵の一覧（M5、06-corrections-and-freshness.md「改ざんの検知」）。
+pub const SIGNING_KEYS_FIELD: &str = "signingKeys";
+pub const SIGNING_KEY_TYPE: &str = "YomiSigningKey";
+/// 記事の型のCMSのフィールド（公開版の署名。M5）と、その型。
+pub const VERSION_SIGNATURE_FIELD: &str = "versionSignature";
+pub const VERSION_SIGNATURE_TYPE: &str = "YomiVersionSignature";
 /// サイト内検索（M3、08-search-and-related.md）。
 pub const SEARCH_FIELD: &str = "search";
 pub const SEARCH_RESULT_TYPE: &str = "YomiSearchResult";
@@ -82,7 +88,15 @@ pub const AI_CATALOG_ITEM_TYPE: &str = "YomiAiCatalogItem";
 pub const AI_MARKDOWN_FIELD: &str = "aiMarkdown";
 
 /// 記事の型のCMSのフィールドのうち、テンプレートのフィールド名（英小文字・数字・_）とぶつかりうるもの。
-pub const RESERVED_FIELDS: [&str; 5] = ["id", "locale", "url", "alternates", CORRECTIONS_FIELD];
+/// `versionSignature` は大文字を含むのでぶつからないが、予約名として決めたもの（06-corrections-and-freshness.md「改ざんの検知」）。
+pub const RESERVED_FIELDS: [&str; 6] = [
+    "id",
+    "locale",
+    "url",
+    "alternates",
+    CORRECTIONS_FIELD,
+    VERSION_SIGNATURE_FIELD,
+];
 
 /// GraphQLの組み込みの型と、CMSが使う型の名前。
 const RESERVED_TYPES: [&str; 10] = [
@@ -160,6 +174,7 @@ pub fn problems(m: &Manifest) -> Vec<String> {
         AI_TRAINING_OPT_OUTS_FIELD.to_owned(),
         AI_MARKDOWN_BY_URL_FIELD.to_owned(),
         SITEMAP_FIELD.to_owned(),
+        SIGNING_KEYS_FIELD.to_owned(),
         SEARCH_FIELD.to_owned(),
         ANSWER_FIELD.to_owned(),
     ]);
