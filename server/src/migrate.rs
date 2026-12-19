@@ -295,6 +295,11 @@ pub const MIGRATIONS: &[(i32, &str, &str)] = &[
         "signing_keys",
         include_str!("../migrations/0060_signing_keys.sql"),
     ),
+    (
+        61,
+        "retired_signing_keys",
+        include_str!("../migrations/0061_retired_signing_keys.sql"),
+    ),
 ];
 
 /// 共通のスキーマの名前。

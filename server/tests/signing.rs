@@ -260,3 +260,80 @@ async fn versions_are_signed_when_published() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn rotating_signing_keys_waits_for_publishing_and_keeps_old_signatures_verifiable() {
+    with_scratch(|app, migration| async move {
+        let server = start(config(&app, &migration)).await;
+        let (root, token) = root_with_deploy_token(&server).await;
+        assert_eq!(deploy(&server, &token, "blog", &blog_manifest(), "").await.status, 200);
+        let ws = workspace_with_template(&server, &root, "A", "blog").await;
+        let without_key = workspace_with_template(&server, &root, "B", "blog").await;
+        let entries = format!("/api/admin/workspaces/{ws}/entries");
+        let publish_new = |slug: &'static str| {
+            let (server, root, entries) = (&server, &root, &entries);
+            async move {
+                let body = json!({"contentType": "post", "fields": {"title": slug, "slug": slug}});
+                let res = send(server, "POST", entries, root, Some(&body.to_string())).await;
+                assert_eq!(res.status, 201, "{}", res.body);
+                let id = parse(&res)["id"].as_str().unwrap().to_owned();
+                let res = send(server, "POST", &format!("{entries}/{id}/publish"), root, Some("{\"revision\":1}")).await;
+                assert_eq!(res.status, 200, "{}", res.body);
+                parse(&res)["versionId"].as_str().unwrap().to_owned()
+            }
+        };
+        let before = publish_new("before").await;
+        let (old_key, old_public, _) = signing_keys(&server, ws).await[0].clone();
+        let keys = &server.state.keys;
+
+        // 公開のトランザクションが鍵を使っている間は、入れ替えは終わらない
+        let db = yomi_server::workspace_db::lookup(&server.pool, ws).await.unwrap().unwrap();
+        let mut tx = yomi_server::workspace_db::begin(&server.pool, &db).await.unwrap();
+        let signer = yomi_server::signing::locked(&mut tx, &db, keys, ws).await.unwrap();
+        assert_eq!(signer.key_id(), old_key);
+        let rotation = tokio::spawn({
+            let state = server.state.clone();
+            async move {
+                yomi_server::signing::rotate(&state.pool, &state.keys, Some(ws))
+                    .await
+                    .unwrap()
+            }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        assert!(!rotation.is_finished(), "rotation must wait for the publishing transaction");
+        tx.commit().await.unwrap();
+        let rotated = rotation.await.unwrap();
+        assert_eq!(rotated.len(), 1);
+        assert_eq!((rotated[0].workspace_id, rotated[0].retired_key_id), (ws, old_key));
+        let new_key = rotated[0].new_key_id;
+
+        // 古い鍵は使い終えた日時を付けて残り（公開鍵は公開し続ける）、秘密鍵は消える
+        let stored = signing_keys(&server, ws).await;
+        assert_eq!(stored.iter().map(|k| (k.0, k.2)).collect::<Vec<_>>(), vec![(old_key, true), (new_key, false)]);
+        let old_private: Option<Vec<u8>> = sqlx::query_scalar("SELECT private_key_enc FROM yomi.signing_keys WHERE id = $1")
+            .bind(old_key)
+            .fetch_one(&server.pool)
+            .await
+            .unwrap();
+        assert_eq!(old_private, None);
+        // 入れ替えの前の署名は古い公開鍵で確かめられ、入れ替えの後の公開は新しい鍵で署名する
+        let (signed_by, signature, content) = stored_signature(&server, ws, &before).await;
+        assert_eq!(signed_by, Some(old_key));
+        UnparsedPublicKey::new(&ED25519, old_public).verify(content.unwrap().as_bytes(), &signature.unwrap()).unwrap();
+        let after = publish_new("after").await;
+        assert_eq!(stored_signature(&server, ws, &after).await.0, Some(new_key));
+        // 監査ログに残る。鍵のないワークスペースは対象にしない
+        let audited: i64 = sqlx::query_scalar("SELECT count(*) FROM yomi.audit_log WHERE workspace_id = $1 AND action = 'signing_key.rotated'")
+            .bind(ws)
+            .fetch_one(&server.pool)
+            .await
+            .unwrap();
+        assert_eq!(audited, 1);
+        assert!(yomi_server::signing::rotate(&server.pool, keys, Some(without_key)).await.unwrap().is_empty());
+        assert!(signing_keys(&server, without_key).await.is_empty());
+        // 暗号化し直すときも、消した秘密鍵で失敗しない
+        let outcome = yomi_server::rekey::reencrypt_all(&server.pool, keys).await.unwrap();
+        assert_eq!(outcome.failed, 0);
+    })
+    .await;
+}

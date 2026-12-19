@@ -64,7 +64,7 @@ pub async fn versions_in_use(pool: &PgPool) -> Result<BTreeMap<u32, u64>> {
              UNION ALL
              SELECT substring(value_enc FROM 1 FOR 4) FROM yomi.hook_secrets
              UNION ALL
-             SELECT substring(private_key_enc FROM 1 FOR 4) FROM yomi.signing_keys
+             SELECT substring(private_key_enc FROM 1 FOR 4) FROM yomi.signing_keys WHERE private_key_enc IS NOT NULL
          ) s GROUP BY v",
     )
     .fetch_all(pool)
@@ -232,7 +232,7 @@ async fn reencrypt_organization_oidc(
     Ok(())
 }
 
-/// 公開版の署名の秘密鍵（使い終えた鍵も、古い版の署名の確認には要らないが、行を残すので同じく暗号化し直す）。
+/// 公開版の署名の秘密鍵（使い終えた鍵の秘密鍵は、入れ替えのときに消している）。
 async fn reencrypt_signing_keys(
     pool: &PgPool,
     keys: &KeyRing,
@@ -242,7 +242,7 @@ async fn reencrypt_signing_keys(
     let mut tx = pool.begin().await?;
     let rows: Vec<(Uuid, Uuid, Vec<u8>)> = sqlx::query_as(
         "SELECT id, workspace_id, private_key_enc FROM yomi.signing_keys
-         WHERE substring(private_key_enc FROM 1 FOR 4) <> $1
+         WHERE private_key_enc IS NOT NULL AND substring(private_key_enc FROM 1 FOR 4) <> $1
          FOR UPDATE",
     )
     .bind(active)
