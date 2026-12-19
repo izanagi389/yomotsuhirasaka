@@ -4,6 +4,7 @@
 //   重い権限「編集の引き継ぎ」を持つ人だけか。権限は「所属者」のタブで付与する。
 // - プレビュー（03「プレビュー（Q72）」）: プレビューを許すサイトのオリジン（1行に1つ、最大10件）と、サイトのプレビュー用ルートのパス。
 //   形の検査と正規化はサーバーが行う（ここでは空行を除くだけ）。
+// - MCP での下書き（07-ai-delivery.md「MCP」）: 範囲 mcp-draft の個人トークンで下書きを読み書きできるか。既定は無効。
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -36,6 +37,7 @@ async function save(changes: Record<string, unknown>): Promise<boolean> {
   }
 }
 const setPolicy = (policy: "anyone" | "permission") => save({ takeOverPolicy: policy });
+const setMcpDrafts = (on: boolean) => save({ mcpDrafts: on });
 
 // プレビュー
 const originsText = ref("");
@@ -72,6 +74,15 @@ async function savePreview() {
       <label class="flex items-center gap-2">
         <input type="radio" name="take-over" :checked="workspace.takeOverPolicy === 'permission'" @change="setPolicy('permission')" />
         {{ t("workspaceSettings.permission") }}
+      </label>
+    </fieldset>
+
+    <fieldset v-if="workspace" class="grid gap-2" :disabled="saving" data-testid="mcp-drafts">
+      <legend class="mb-1 font-medium">{{ t("workspaceSettings.mcpDrafts") }}</legend>
+      <p class="text-muted-foreground">{{ t("workspaceSettings.mcpDraftsHelp") }}</p>
+      <label class="flex items-center gap-2">
+        <input type="checkbox" :checked="workspace.mcpDrafts === true" @change="setMcpDrafts(($event.target as HTMLInputElement).checked)" />
+        {{ t("workspaceSettings.mcpDraftsEnabled") }}
       </label>
     </fieldset>
 

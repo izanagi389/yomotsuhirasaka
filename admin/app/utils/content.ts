@@ -97,6 +97,8 @@ export interface WorkspaceInfo {
   previewOrigins?: string[];
   /** サイトのプレビュー用ルートのパス（1件の取得のときだけ）。 */
   previewPath?: string;
+  /** 「MCPでの下書き」が有効か（1件の取得のときだけ）。 */
+  mcpDrafts?: boolean;
   /** ワークスペースの紋（選んでいなければ null。そのときは ID から決める）。 */
   crest?: import("~/utils/kamon").Crest | null;
 }
@@ -166,6 +168,8 @@ export interface Draft {
   publishedVersionId: string | null;
   /** 公開を終える日時の予約（なければ null）。 */
   unpublishAt: string | null;
+  /** MCP（AI の道具）が最後に作成・保存した下書きか。人が保存すると false に戻る。 */
+  writtenByMcp: boolean;
   createdAt: string;
   updatedAt: string;
   fields: Record<string, FieldValue>;
