@@ -49,6 +49,9 @@ const values = reactive<Record<string, FieldValue>>({ ...(draft.value?.fields ??
 // 読み直したときにエディタを作り直すための番号
 const generation = ref(0);
 
+// AI の道具（MCP）が最後に書いた下書きか。人が保存すると消える（サーバーが false に戻す）
+const writtenByMcp = ref(draft.value?.writtenByMcp ?? false);
+watch(draft, (d) => (writtenByMcp.value = d?.writtenByMcp ?? false));
 // 保存前のフックが失敗したとき（直さずに保存した）の種類。次の保存で消える
 const hookFailure = ref<string | null>(null);
 // 編集のロック（ソフトロック。Q73）。保存にはロックのIDを付ける
@@ -57,6 +60,7 @@ const autosave = useAutosave(async (revision, fields) => {
   const lockId = lock.lockId.value;
   const saved = await api.put<SavedDraft>(`${base}/draft`, { revision, fields, ...(lockId ? { lockId } : {}) });
   hookFailure.value = saved.hookFailure ?? null;
+  writtenByMcp.value = saved.writtenByMcp;
   return saved;
 }, draft.value?.revision ?? 0);
 const editable = computed(
@@ -250,6 +254,10 @@ onBeforeRouteLeave(async () => {
         </span>
         <Badge variant="outline" class="font-normal">{{ typeLabel(draft.contentType, locale, manifest) }}</Badge>
         <Badge variant="outline" class="font-normal">{{ localeName(draft.locale, locale) }}</Badge>
+        <Badge v-if="writtenByMcp" variant="outline" class="border-warning/60 font-normal text-warning-text" :title="t('entries.writtenByMcpHelp')" data-testid="written-by-mcp">
+          {{ t("entries.writtenByMcp") }}
+          <span class="sr-only">{{ t("entries.writtenByMcpHelp") }}</span>
+        </Badge>
         <span v-if="hookFailure" class="text-xs text-destructive" data-testid="hook-failure">{{ t("entries.hookFailure") }}</span>
 
         <div class="ml-auto flex flex-wrap items-center gap-2">

@@ -346,6 +346,8 @@
     },
     "conflict": "Someone else saved this draft first. Autosave is stopped so their changes are not overwritten. Reloading discards your unsaved changes, so copy anything you need first.",
     "reload": "Reload",
+    "writtenByMcp": "Draft written by an AI tool",
+    "writtenByMcpHelp": "An AI tool created or last saved this draft over MCP. Check it before you publish. The mark goes away when you save.",
     "hookFailure": "The template's beforeSave hook failed, so the draft was saved without its changes. Let the template developer know.",
     "unpublish": "Unpublish",
     "delete": "Delete",
@@ -891,8 +893,9 @@
       "linked": "Linked: {at}"
     },
     "tokens": {
-      "help": "Tokens for the CLI (import, deploy and so on). A token can only do what both its scopes and your current role allow. The deploy scope cannot be combined with other scopes and lasts up to 30 days.",
-      "days": "Valid for (days, up to 365)",
+      "help": "Tokens for the CLI (import, deploy and so on) and for AI tools that write drafts over MCP. A token can only do what both its scopes and your current role allow. The deploy and MCP scopes cannot be combined with other scopes; deploy tokens last up to 30 days and MCP tokens up to 90 days.",
+      "mcpDraftHelp": "This token is for an AI tool. Choose only the workspaces it needs and keep its lifetime short. MCP drafts work only where they are turned on in the workspace settings. People still publish from the admin screen.",
+      "days": "Valid for (days, up to {max})",
       "workspaces": "Workspaces it can use",
       "create": "Issue",
       "created": "Personal token \"{name}\"",
@@ -1105,7 +1108,10 @@
     "previewOriginsHelp": "One per line, like https://example.com (up to 10; http only for localhost).",
     "previewPath": "Preview path on the site",
     "previewPathHelp": "The official Nuxt module uses /_yomi/preview by default. Match the site's yomi.preview.route.",
-    "saved": "Saved."
+    "saved": "Saved.",
+    "mcpDrafts": "MCP drafts",
+    "mcpDraftsHelp": "When on, AI tools holding a personal token with the \"Write drafts over MCP\" scope can read drafts in this workspace and create and save them. They cannot publish. Changes to this switch are recorded in the audit log.",
+    "mcpDraftsEnabled": "Turn on MCP drafts"
   },
   "sourceUpdate": {
     "updated": "The source entry has been updated.",

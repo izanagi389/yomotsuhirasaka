@@ -2,6 +2,7 @@
 // CLI 用の個人トークン（Q91, Q119）。有効な権限は、トークンの範囲と、その時点の本人のロールの重なりだけ。
 // 使えるワークスペースを選んで発行する。秘密の値は発行の応答でだけ受け取り、一度だけ表示する。発行には再認証が要る。
 // デプロイのトークンは組織を1つ選んで発行し、その組織にだけデプロイできる（13-security.md「デプロイ」）。
+// MCP で下書きを書くトークンは AI エージェントに渡すので、ほかの権限と混ぜられず、有効期間は最長90日（13-security.md「MCP」）。
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -32,25 +33,30 @@ const { data: organizations, error: organizationsError } = await useManagedOrgan
 const organizationName = (id: string) => organizations.value?.find((o) => o.id === id)?.name ?? id;
 const organizationId = ref(organizations.value?.[0]?.id ?? "");
 
+// 範囲ごとの有効な日数の上限と、選んだときに縮める日数（サーバーも確かめる。auth/personal_tokens.rs の Lifetime）
+const MCP_DRAFT = "mcp-draft";
+const EXCLUSIVE: Record<string, { max: number; initial: number }> = { deploy: { max: 30, initial: 30 }, [MCP_DRAFT]: { max: 90, initial: 30 } };
 // デプロイの権限は、サーバー管理者と、多要素認証を設定した組織の管理者だけ（サーバーも確かめる）
 const canDeploy = computed(() => !!me.value?.isServerAdmin || (!!me.value?.mfaEnabled && (organizations.value ?? []).length > 0));
-const scopeOptions = computed(() => (canDeploy.value ? ["read", "write", "deploy"] : ["read", "write"]));
+const scopeOptions = computed(() => (canDeploy.value ? ["read", "write", "deploy", MCP_DRAFT] : ["read", "write", MCP_DRAFT]));
 const name = ref("");
 const scopes = ref<string[]>(["read"]);
 const chosen = ref<string[]>([]);
 const deploying = computed(() => scopes.value.includes("deploy"));
+const maxDays = computed(() => scopes.value.reduce((m, s) => Math.min(m, EXCLUSIVE[s]?.max ?? m), 365));
 const days = ref(90);
 const busy = ref(false);
 const actionError = ref<unknown>(null);
 const created = ref<{ token: string; name: string } | null>(null);
 const toggled = (list: string[], v: string, on: boolean) => (on ? [...new Set([...list, v])] : list.filter((x) => x !== v));
 const toggleScope = (v: string, on: boolean) => {
-  // デプロイの権限はほかの権限と混ぜられず、有効期間は最長30日（サーバーも確かめる）
-  if (on && v === "deploy") {
-    scopes.value = ["deploy"];
-    days.value = Math.min(days.value, 30);
+  // デプロイと MCP の権限は、ほかの権限と混ぜられない（サーバーも確かめる）
+  const exclusive = EXCLUSIVE[v];
+  if (on && exclusive) {
+    scopes.value = [v];
+    days.value = Math.min(days.value, exclusive.initial);
   } else {
-    scopes.value = toggled(on ? scopes.value.filter((s) => s !== "deploy") : scopes.value, v, on);
+    scopes.value = toggled(on ? scopes.value.filter((s) => !EXCLUSIVE[s]) : scopes.value, v, on);
   }
 };
 const toggleWorkspace = (v: string, on: boolean) => (chosen.value = toggled(chosen.value, v, on));
@@ -106,8 +112,8 @@ async function revoke() {
           <Input id="token-name" v-model="name" autocomplete="off" />
         </div>
         <div class="grid gap-2">
-          <Label for="token-days">{{ t("account.tokens.days") }}</Label>
-          <Input id="token-days" v-model.number="days" type="number" min="1" max="365" />
+          <Label for="token-days">{{ t("account.tokens.days", { max: maxDays }) }}</Label>
+          <Input id="token-days" v-model.number="days" type="number" min="1" :max="maxDays" />
         </div>
       </div>
       <fieldset class="flex flex-wrap gap-4">
@@ -117,6 +123,7 @@ async function revoke() {
           {{ t(`account.tokens.scope.${s}`) }}
         </label>
       </fieldset>
+      <p v-if="scopes.includes(MCP_DRAFT)" class="text-xs text-muted-foreground" data-testid="mcp-draft-help">{{ t("account.tokens.mcpDraftHelp") }}</p>
       <div v-if="deploying && (organizations ?? []).length === 1" class="grid gap-2">
         <span class="font-medium">{{ t("account.tokens.organization") }}</span>
         <p>{{ organizations?.[0]?.name }}</p>
@@ -137,7 +144,7 @@ async function revoke() {
           {{ w.name }}
         </label>
       </fieldset>
-      <Button type="submit" class="w-fit" :disabled="busy || scopes.length === 0 || days < 1 || days > 365">{{ t("account.tokens.create") }}</Button>
+      <Button type="submit" class="w-fit" :disabled="busy || scopes.length === 0 || days < 1 || days > maxDays">{{ t("account.tokens.create") }}</Button>
     </form>
     <FormError :error="error ?? organizationsError ?? actionError" />
     <SecretOnce v-if="created" :value="created.token" :label="t('account.tokens.created', { name: created.name })" @dismiss="created = null" />
