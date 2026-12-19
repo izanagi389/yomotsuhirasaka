@@ -19,7 +19,7 @@ import { connectAdmin } from "./admin-client.js";
 import { listMail } from "./smtp-sink.js";
 import { ident, withClient } from "./db.js";
 import { env } from "./env.js";
-import { randomUUID } from "node:crypto";
+import { createPrivateKey, createPublicKey, randomUUID, type KeyObject } from "node:crypto";
 import { spawn } from "node:child_process";
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -463,6 +463,8 @@ export interface UrlChange {
  * - byId の include の corrections・deletedAnchors・freshness は、記事の訂正履歴・削除済みアンカー・鮮度（M2）
  * - bySlug: スラッグで記事を1件。変数 `slug`、`locale` を取る。fields・include は byId と同じ
  * - byId の include の aiMarkdown は、記事のAI向けのMarkdown版（M2。素材にならない記事では空）
+ * - byId の include の signature は、公開版の署名（M5。読むのは driver.signature.read）
+ * - signingKeys: ワークスペースの署名の公開鍵の一覧（M5。読むのは driver.signature.keys）
  * - aiCatalog: AI向けの記事の目録（M2）。変数 `locale`、`limit` を取る
  * - aiMarkdownByUrl: 公開URLで記事のMarkdown版（M2。連携部品の `.md` 用）。変数 `url` を取る
  * - text: GraphQLの文をそのまま使う
@@ -472,12 +474,12 @@ export type QuerySpec =
   | {
       kind: "byId";
       fields?: string[];
-      include?: ("body" | "bodyHtml" | "bodyMarkdown" | "alternates" | "related" | "corrections" | "deletedAnchors" | "freshness" | "aiMarkdown" | "cover")[];
+      include?: ("body" | "bodyHtml" | "bodyMarkdown" | "alternates" | "related" | "corrections" | "deletedAnchors" | "freshness" | "aiMarkdown" | "cover" | "signature")[];
     }
   | {
       kind: "bySlug";
       fields?: string[];
-      include?: ("body" | "bodyHtml" | "bodyMarkdown" | "alternates" | "related" | "corrections" | "deletedAnchors" | "freshness" | "aiMarkdown" | "cover")[];
+      include?: ("body" | "bodyHtml" | "bodyMarkdown" | "alternates" | "related" | "corrections" | "deletedAnchors" | "freshness" | "aiMarkdown" | "cover" | "signature")[];
     }
   | { kind: "deep"; depth: number }
   | { kind: "wide"; aliases: number }
@@ -486,6 +488,7 @@ export type QuerySpec =
   | { kind: "correctionFeed" }
   | { kind: "aiCatalog" }
   | { kind: "aiMarkdownByUrl" }
+  | { kind: "signingKeys" }
   /** サイト内検索（M3、08-search-and-related.md）。変数は text・locale・first。 */
   | { kind: "search" }
   /** サイト内検索で、検索の方法（mode）も指定するもの（M3）。変数は text・locale・first・mode。 */
@@ -1086,6 +1089,8 @@ export interface YomiClient {
   filteredListRaw(workspaceIdInUrl: string, apiKey: string, query: RegisteredQuery, input?: { locale?: string; conditions?: ListConditions }): Promise<HttpResponse>;
   /** filteredListRaw の応答から、記事の id を並びのとおりに読む。一覧を返さなかった応答（エラー）なら null。 */
   listedIds(res: HttpResponse): string[] | null;
+  /** CMSの `/.well-known/` の下の、ワークスペースの署名の公開鍵の一覧（M5、06-corrections-and-freshness.md「改ざんの検知」）。 */
+  signingKeysRaw(workspaceIdInUrl: string): Promise<HttpResponse>;
   /** 登録していないクエリを、文のまま送る。 */
   deliveryAdHocRaw(workspaceIdInUrl: string, apiKey: string, spec: QuerySpec, variables?: Record<string, unknown>): Promise<HttpResponse>;
   /** 1回のリクエストで複数のクエリを送る（バッチ）。 */
@@ -1348,6 +1353,169 @@ export interface DbLayout {
 // 公開する入口
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// 公開版の署名（M5、06-corrections-and-freshness.md「改ざんの検知」）
+// ---------------------------------------------------------------------------
+
+/** 配信APIが返す公開版の署名（`versionSignature`）。 */
+export interface SignedVersion {
+  keyId: string;
+  /** 署名の値（Base64） */
+  value: string;
+  /** 署名した JSON の文字列そのもの */
+  content: string;
+}
+
+/** 署名の公開鍵（`/.well-known/` と配信APIで公開する）。 */
+export interface SigningKey {
+  keyId: string;
+  algorithm: string;
+  /** 公開鍵（生の32バイトの Base64） */
+  publicKey: string;
+  createdAt: string;
+  /** 使い終えた日時（使っている鍵なら null） */
+  retiredAt: string | null;
+}
+
+/** 署名した JSON の中身。フィールドの値は保存した形のまま。 */
+export interface SignedContent {
+  workspaceId: string;
+  entryId: string;
+  locale: string;
+  version: number;
+  url: string | null;
+  publishedAt: string;
+  signedAt: string;
+  keyId: string;
+  fields: Record<string, unknown>;
+}
+
+/** 署名を確かめるための材料（`crypto.verify(null, data, publicKey, signature)` に渡す）。 */
+export interface VerificationInput {
+  data: Buffer;
+  signature: Buffer;
+  publicKey: KeyObject;
+}
+
+// Ed25519 の鍵の DER の決まった先頭（RFC 8410）。後ろに生の32バイトが続く
+const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
+const ED25519_PKCS8_PREFIX = Buffer.from("302e020100300506032b657004220420", "hex");
+
+/** オブジェクトのキーを辞書順に並べ、空白を入れずに書く（署名する JSON の書き方）。 */
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value !== null && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    return `{${Object.keys(record)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${canonicalJson(record[k])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+function asSigningKey(raw: unknown): SigningKey {
+  const k = raw as Record<string, unknown> | null;
+  if (
+    k === null ||
+    typeof k !== "object" ||
+    typeof k.keyId !== "string" ||
+    typeof k.algorithm !== "string" ||
+    typeof k.publicKey !== "string" ||
+    typeof k.createdAt !== "string" ||
+    !(k.retiredAt === null || typeof k.retiredAt === "string")
+  ) {
+    throw new Error(`署名の公開鍵の形が想定と違う: ${JSON.stringify(raw)}`);
+  }
+  return { keyId: k.keyId, algorithm: k.algorithm, publicKey: k.publicKey, createdAt: k.createdAt, retiredAt: k.retiredAt as string | null };
+}
+
+/** 生の32バイトの秘密鍵（種）から、公開鍵の生の32バイトを求める。 */
+function publicKeyOfSeed(seed: Buffer): Buffer {
+  const privateKey = createPrivateKey({ key: Buffer.concat([ED25519_PKCS8_PREFIX, seed]), format: "der", type: "pkcs8" });
+  return createPublicKey(privateKey).export({ format: "der", type: "spki" }).subarray(ED25519_SPKI_PREFIX.length);
+}
+
+/** 文字列を Base64・Base64URL・16進数として読んだときのバイト列の候補。 */
+function decodings(token: string): Buffer[] {
+  const out: Buffer[] = [];
+  if (/^[0-9a-fA-F]+$/.test(token) && token.length % 2 === 0) out.push(Buffer.from(token, "hex"));
+  if (/^[A-Za-z0-9+/]+={0,2}$/.test(token)) out.push(Buffer.from(token, "base64"));
+  if (/^[A-Za-z0-9_-]+$/.test(token)) out.push(Buffer.from(token, "base64url"));
+  return out;
+}
+
+/** バイト列の中に入っているかもしれない Ed25519 の秘密鍵（種）。生の32バイト、PKCS#8 の DER、種と公開鍵を並べた64バイト。 */
+function seedsIn(bytes: Buffer): Buffer[] {
+  if (bytes.length === 32) return [bytes];
+  if (bytes.length === ED25519_PKCS8_PREFIX.length + 32 && bytes.subarray(0, ED25519_PKCS8_PREFIX.length).equals(ED25519_PKCS8_PREFIX)) {
+    return [bytes.subarray(ED25519_PKCS8_PREFIX.length)];
+  }
+  if (bytes.length === 64) return [bytes.subarray(0, 32)];
+  return [];
+}
+
+const SIGNATURE = {
+  /** 公開版の1件のクエリ（include に signature）の応答から、署名を読む。署名がない（null）なら null。 */
+  read(res: HttpResponse): SignedVersion | null {
+    const body = JSON.parse(res.text) as { data?: Record<string, unknown> | null };
+    const entry = Object.values(body.data ?? {})[0] as Record<string, unknown> | null | undefined;
+    if (entry === undefined || entry === null) throw new Error(`公開版の応答に記事がない: ${res.text.slice(0, 500)}`);
+    const sig = entry["versionSignature"] as Record<string, unknown> | null | undefined;
+    if (sig === undefined) throw new Error(`公開版の応答に versionSignature がない: ${res.text.slice(0, 500)}`);
+    if (sig === null) return null;
+    if (typeof sig.keyId !== "string" || typeof sig.value !== "string" || typeof sig.content !== "string") {
+      throw new Error(`署名の形が想定と違う: ${JSON.stringify(sig)}`);
+    }
+    return { keyId: sig.keyId, value: sig.value, content: sig.content };
+  },
+
+  /** 公開鍵の一覧を読む（`signingKeysRaw` の応答と、`{ kind: "signingKeys" }` のクエリの応答のどちらも）。 */
+  keys(res: HttpResponse): SigningKey[] {
+    const body = JSON.parse(res.text) as { keys?: unknown; data?: { signingKeys?: unknown } | null };
+    const list = body.keys ?? body.data?.signingKeys;
+    if (!Array.isArray(list)) throw new Error(`公開鍵の一覧が読めない: ${res.text.slice(0, 500)}`);
+    return list.map(asSigningKey);
+  },
+
+  /** 署名した JSON の中身を読む。 */
+  content(sig: SignedVersion): SignedContent {
+    const c = JSON.parse(sig.content) as SignedContent;
+    if (typeof c !== "object" || c === null || typeof c.fields !== "object" || c.fields === null || typeof c.entryId !== "string") {
+      throw new Error(`署名した JSON の形が想定と違う: ${sig.content.slice(0, 500)}`);
+    }
+    return c;
+  },
+
+  /** 署名した JSON の中身を change で変え、署名の値はそのままにしたもの（改ざんを試すため）。 */
+  withContent(sig: SignedVersion, change: (content: SignedContent) => SignedContent): SignedVersion {
+    return { ...sig, content: canonicalJson(change(SIGNATURE.content(sig))) };
+  },
+
+  /** 署名を確かめる材料。署名の鍵のIDが keys にないときは null。 */
+  verificationInput(sig: SignedVersion, keys: SigningKey[]): VerificationInput | null {
+    const key = keys.find((k) => k.keyId === sig.keyId);
+    if (key === undefined) return null;
+    const publicKey = createPublicKey({ key: Buffer.concat([ED25519_SPKI_PREFIX, Buffer.from(key.publicKey, "base64")]), format: "der", type: "spki" });
+    return { data: Buffer.from(sig.content, "utf8"), signature: Buffer.from(sig.value, "base64"), publicKey };
+  },
+
+  /**
+   * 文字列の中から、keys のどれかの公開鍵に対応する秘密鍵（Base64・Base64URL・16進数で書いた、生の種・PKCS#8・64バイトの形）を探す。
+   * 見つかった文字列を返す。
+   */
+  privateKeysIn(text: string, keys: SigningKey[]): string[] {
+    const publics = keys.map((k) => Buffer.from(k.publicKey, "base64"));
+    const found: string[] = [];
+    for (const token of text.match(/[A-Za-z0-9+/_-]{40,}={0,2}/g) ?? []) {
+      for (const bytes of decodings(token)) {
+        if (seedsIn(bytes).some((seed) => publics.some((p) => p.equals(publicKeyOfSeed(seed))))) found.push(token);
+      }
+    }
+    return found;
+  },
+};
+
 export const driver = {
   /**
    * 回答APIの長さの上限（M4、13-security.md「チャットボットへの悪用」）。値はサーバーのコードの定数と同じ。
@@ -1463,6 +1631,11 @@ export const driver = {
   /** 緊急停止: すべてのセッションと個人トークンを失効させる（サーバー上のCLI）。 */
   emergencyRevokeAllSessions(config: ServerConfig): Promise<CliResult> {
     return runServerCli(config, ["revoke-all-sessions", "--yes"]);
+  },
+
+  /** 署名の鍵を入れ替える（サーバー上のCLI。workspaceId を省くと、すべてのワークスペース）。 */
+  rotateSigningKeys(config: ServerConfig, workspaceId?: string): Promise<CliResult> {
+    return runServerCli(config, ["rotate-signing-keys", "--yes", ...(workspaceId ? ["--workspace", workspaceId] : [])]);
   },
 
   /** 暗号化の鍵を入れ替える（サーバー上のCLIで新しい鍵を加えて再暗号化し、古い鍵を外した設定を返す）。 */
@@ -1594,6 +1767,13 @@ export const driver = {
       });
     },
   },
+
+  /**
+   * 公開版の署名の読み取り（M5、06-corrections-and-freshness.md「改ざんの検知」）。
+   * 書式: 署名は Ed25519。公開鍵は生の32バイト、署名の値は64バイトを、どちらも Base64（パディングあり）で表す。
+   * 署名の対象は、署名した JSON の文字列（content）の UTF-8 のバイト列そのもの。
+   */
+  signature: SIGNATURE,
 
   /** Webhookの読み取り。 */
   // 種類の名前・本文・署名の書式は server/src/webhooks.rs に合わせる

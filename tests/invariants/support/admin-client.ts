@@ -525,7 +525,9 @@ export function connectAdmin(baseUrl: string, todo: (what: string) => never): Yo
   // 変換した本文: 本文のフィールド <名前> に対して <名前>Html と <名前>Markdown（server/src/delivery/schema.rs）
   // 訂正履歴・削除済みアンカー・鮮度（M2。server/src/delivery/schema.rs）
   // AI向けのMarkdown版（M2。server/src/delivery/schema.rs）
-  const INCLUDES: Record<"body" | "bodyHtml" | "bodyMarkdown" | "alternates" | "related" | "corrections" | "deletedAnchors" | "freshness" | "aiMarkdown" | "cover", string> = {
+  const INCLUDES: Record<"body" | "bodyHtml" | "bodyMarkdown" | "alternates" | "related" | "corrections" | "deletedAnchors" | "freshness" | "aiMarkdown" | "cover" | "signature", string> = {
+    // 公開版の署名（M5。06-corrections-and-freshness.md「改ざんの検知」）
+    signature: "versionSignature { keyId value content }",
     // 画像のフィールド（M5。server/src/delivery/schema.rs）
     cover: "cover { url width height alt decorative }",
     aiMarkdown: "aiMarkdown",
@@ -594,6 +596,9 @@ export function connectAdmin(baseUrl: string, todo: (what: string) => never): Yo
         ];
         return `query($locale: String! = ${JSON.stringify(DEFAULT_LOCALE)}) { ${LIST}(${["locale: $locale", ...args].join(", ")}) { id } }`;
       }
+      // 署名の公開鍵の一覧（M5）
+      case "signingKeys":
+        return "{ signingKeys { keyId algorithm publicKey createdAt retiredAt } }";
       case "text":
         return spec.text;
     }
@@ -1450,6 +1455,9 @@ export function connectAdmin(baseUrl: string, todo: (what: string) => never): Yo
     },
     async revokePreviewToken(s: Session, workspaceId: string, entryId: string, tokenId: string): Promise<void> {
       ensure("プレビュー用トークンの失効", await revokePreviewTokenRaw(session(s), workspaceId, entryId, tokenId));
+    },
+    signingKeysRaw(workspaceIdInUrl: string): Promise<HttpResponse> {
+      return request("GET", `/.well-known/yomi-signing-keys/${workspaceIdInUrl}`);
     },
     deliveryAdHocRaw(workspaceIdInUrl: string, apiKey: string, spec: QuerySpec, variables: Record<string, unknown> = {}): Promise<HttpResponse> {
       return request("POST", `/ws/${workspaceIdInUrl}/graphql`, { auth: deliveryAuth(apiKey), body: { query: queryText(spec), variables } });
