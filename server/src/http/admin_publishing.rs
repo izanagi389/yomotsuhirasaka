@@ -277,6 +277,8 @@ pub async fn publish(
     }
     let applied = writable(&state, ws).await?;
     let db = db(&state, ws).await?;
+    // 署名の鍵は共通のスキーマにあるので、ワークスペースのロールのトランザクションの前に読む
+    let signer = crate::signing::active(&state.pool, &state.keys, ws).await?;
     let _hook_slot = state.hook_slot().await?;
     let mut tx = workspace_db::begin(&state.pool, &db).await?;
     // 説明は公開と同じトランザクションで保存する（定型文はその時点の文を写す）
@@ -310,6 +312,7 @@ pub async fn publish(
         req.correction,
         current.user_id,
         publishing::VersionLimits::from_config(&state.config.limits),
+        &signer,
     )
     .await;
     let published = match result {

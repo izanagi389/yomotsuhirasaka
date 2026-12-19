@@ -262,6 +262,10 @@ pub const BASE_MIGRATIONS: &[(i32, &str)] = &[
         34,
         include_str!("../migrations/workspace/0034_written_by_mcp.sql"),
     ),
+    (
+        35,
+        include_str!("../migrations/workspace/0035_version_signatures.sql"),
+    ),
 ];
 
 /// 1つのワークスペースの土台のテーブルを、最新の版にそろえる。移行・ロールの作成用の接続で呼ぶ。

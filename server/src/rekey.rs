@@ -13,6 +13,8 @@
 //! - `yomi.workspace_llm.api_key`（ワークスペースの LLM の接続設定の上書きの APIキー。M4）
 //! - `yomi.organization_llm.api_key`（組織の LLM の接続設定の上書きの APIキー。M5）
 //! - `yomi.organization_oidc.client_secret`（組織のOIDCの接続先のクライアントの秘密。M5）
+//! - `yomi.hook_secrets.value_enc`（フックが読む秘密）
+//! - `yomi.signing_keys.private_key_enc`（公開版の署名の秘密鍵。M5）
 //!
 //! 暗号化し直さないもの: `yomi.oidc_logins.pkce_verifier`（SSOのログインの途中の値。10分で失効する）。
 //! 古い版の鍵を外した時点で途中だったSSOのログインは、やり直しになる。
@@ -59,6 +61,10 @@ pub async fn versions_in_use(pool: &PgPool) -> Result<BTreeMap<u32, u64>> {
              SELECT substring(api_key FROM 1 FOR 4) FROM yomi.organization_llm WHERE api_key IS NOT NULL
              UNION ALL
              SELECT substring(client_secret FROM 1 FOR 4) FROM yomi.organization_oidc
+             UNION ALL
+             SELECT substring(value_enc FROM 1 FOR 4) FROM yomi.hook_secrets
+             UNION ALL
+             SELECT substring(private_key_enc FROM 1 FOR 4) FROM yomi.signing_keys
          ) s GROUP BY v",
     )
     .fetch_all(pool)
@@ -87,6 +93,7 @@ pub async fn reencrypt_all(pool: &PgPool, keys: &KeyRing) -> Result<Outcome> {
     }
     reencrypt_audit_sinks(pool, keys, &active, &mut outcome).await?;
     reencrypt_hook_secrets(pool, keys, &active, &mut outcome).await?;
+    reencrypt_signing_keys(pool, keys, &active, &mut outcome).await?;
     for owner in [Owner::Workspace, Owner::Organization] {
         reencrypt_llm_keys(pool, keys, &active, owner, &mut outcome).await?;
     }
@@ -222,6 +229,39 @@ async fn reencrypt_organization_oidc(
         }
         tx.commit().await?;
     }
+    Ok(())
+}
+
+/// 公開版の署名の秘密鍵（使い終えた鍵も、古い版の署名の確認には要らないが、行を残すので同じく暗号化し直す）。
+async fn reencrypt_signing_keys(
+    pool: &PgPool,
+    keys: &KeyRing,
+    active: &[u8],
+    outcome: &mut Outcome,
+) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    let rows: Vec<(Uuid, Uuid, Vec<u8>)> = sqlx::query_as(
+        "SELECT id, workspace_id, private_key_enc FROM yomi.signing_keys
+         WHERE substring(private_key_enc FROM 1 FOR 4) <> $1
+         FOR UPDATE",
+    )
+    .bind(active)
+    .fetch_all(&mut *tx)
+    .await?;
+    for (id, workspace_id, sealed) in rows {
+        let aad = crate::signing::aad(workspace_id, id);
+        let Ok(plain) = keys.decrypt(&sealed, &aad) else {
+            outcome.failed += 1;
+            continue;
+        };
+        sqlx::query("UPDATE yomi.signing_keys SET private_key_enc = $2 WHERE id = $1")
+            .bind(id)
+            .bind(keys.encrypt(&plain, &aad)?)
+            .execute(&mut *tx)
+            .await?;
+        outcome.reencrypted += 1;
+    }
+    tx.commit().await?;
     Ok(())
 }
 

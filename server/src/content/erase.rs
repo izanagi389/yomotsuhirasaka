@@ -158,7 +158,8 @@ pub(super) async fn scrub_versions(
     version_id: Option<Uuid>,
 ) -> Result<usize> {
     let versions: Vec<Uuid> = sqlx::query_scalar(
-        "UPDATE versions SET fields = NULL, rendered = NULL, erased_at = COALESCE(erased_at, now())
+        "UPDATE versions SET fields = NULL, rendered = NULL, signing_key_id = NULL, signature = NULL, signed_content = NULL,
+                            erased_at = COALESCE(erased_at, now())
          WHERE entry_id = $1 AND ($2::uuid IS NULL OR id = $2) RETURNING id",
     )
     .bind(entry_id)

@@ -290,6 +290,11 @@ pub const MIGRATIONS: &[(i32, &str, &str)] = &[
         "mcp_drafts",
         include_str!("../migrations/0059_mcp_drafts.sql"),
     ),
+    (
+        60,
+        "signing_keys",
+        include_str!("../migrations/0060_signing_keys.sql"),
+    ),
 ];
 
 /// 共通のスキーマの名前。
@@ -367,6 +372,9 @@ pub const TABLE_PRIVILEGES: &[(&str, &str)] = &[
     // 管理者が削除する（送信の記録も一緒に消える）
     ("webhooks", "SELECT, INSERT, UPDATE, DELETE"),
     ("hook_secrets", "SELECT, INSERT, UPDATE, DELETE"),
+    // 公開版の署名の鍵。初めて要るときに作り、入れ替えたら使い終えた日時を付ける。古い署名を確かめられるように消さない
+    // （ワークスペースを消したときは外部キーで一緒に消える）
+    ("signing_keys", "SELECT, INSERT, UPDATE"),
     ("audit_sinks", "SELECT, INSERT, UPDATE, DELETE"),
     ("audit_export_cursors", "SELECT, INSERT, UPDATE, DELETE"),
     ("alert_events", "SELECT, INSERT, UPDATE, DELETE"),

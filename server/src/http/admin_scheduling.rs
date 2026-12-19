@@ -397,6 +397,8 @@ pub async fn run(state: &AppState, payload: &[u8], attempts: i32) -> anyhow::Res
     ) else {
         return Ok(Outcome::Done);
     };
+    // 署名の鍵は共通のスキーマにあるので、ワークスペースのロールのトランザクションの前に読む
+    let signer = crate::signing::active(&state.pool, &state.keys, ws).await?;
     let mut tx = workspace_db::begin(&state.pool, &db).await?;
     let Some((entry_id, by, prepared, elapsed)) =
         scheduling::take_due(&mut tx, job.schedule_id).await?
@@ -417,6 +419,7 @@ pub async fn run(state: &AppState, payload: &[u8], attempts: i32) -> anyhow::Res
         &prepared,
         by,
         publishing::VersionLimits::from_config(&state.config.limits),
+        &signer,
     )
     .await?
     {

@@ -1,0 +1,199 @@
+//! 公開版の署名の結合テスト（本物のPostgreSQLとHTTPを使う）。
+//! 配信APIでの返し方と公開鍵の一覧は、約束のテスト（`tests/invariants/signing.test.ts`）で確かめる。
+//! ここでは、公開のときに署名して保存すること、抹消で署名も消えること、暗号化の鍵の入れ替えの後も署名の鍵を使えることを確かめる。
+//!
+//! 環境変数 `YOMI_TEST_PG_SUPERUSER_URL` があるときだけ実行する。
+
+mod common;
+
+use aws_lc_rs::signature::{ED25519, UnparsedPublicKey};
+use common::content::*;
+use common::server::*;
+use common::with_scratch;
+use serde_json::{Value, json};
+use uuid::Uuid;
+use yomi_server::keys::{self, KeyRing};
+
+fn parse(res: &Resp) -> Value {
+    serde_json::from_str(&res.body).unwrap_or_else(|_| panic!("{}", res.body))
+}
+
+/// 版の署名（鍵のID、署名、署名した内容）。
+async fn stored_signature(
+    server: &Server,
+    ws: Uuid,
+    version: &str,
+) -> (Option<Uuid>, Option<Vec<u8>>, Option<String>) {
+    let db = yomi_server::workspace_db::lookup(&server.pool, ws)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut tx = yomi_server::workspace_db::begin(&server.pool, &db)
+        .await
+        .unwrap();
+    sqlx::query_as("SELECT signing_key_id, signature, signed_content FROM versions WHERE id = $1")
+        .bind(version.parse::<Uuid>().unwrap())
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap()
+}
+
+/// ワークスペースの署名の鍵（ID、公開鍵、使い終えたか）。
+async fn signing_keys(server: &Server, ws: Uuid) -> Vec<(Uuid, Vec<u8>, bool)> {
+    sqlx::query_as(
+        "SELECT id, public_key, retired_at IS NOT NULL FROM yomi.signing_keys
+         WHERE workspace_id = $1 ORDER BY created_at",
+    )
+    .bind(ws)
+    .fetch_all(&server.pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn versions_are_signed_when_published() {
+    with_scratch(|app, migration| async move {
+        let dir = std::env::temp_dir().join(format!("yomi-signing-{}", Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let key_file = dir.join("encryption.key");
+        let key_text = keys::generate_key_file();
+        std::fs::write(&key_file, &key_text).unwrap();
+        let mut cfg = config(&app, &migration);
+        cfg.encryption_key_file = Some(key_file.clone());
+        let server = start(cfg).await;
+        let (root, token) = root_with_deploy_token(&server).await;
+        assert_eq!(
+            deploy(&server, &token, "blog", &blog_manifest(), "")
+                .await
+                .status,
+            200
+        );
+        let ws = workspace_with_template(&server, &root, "A", "blog").await;
+        let other_ws = workspace_with_template(&server, &root, "B", "blog").await;
+        create_user(&server.pool, "admin@example.test", false).await;
+        add_member(&server, ws, "admin@example.test", "admin").await;
+        let admin = login(&server, "admin@example.test", PASSWORD).await;
+        // 版の抹消は、多要素認証を設定した管理者が行う
+        enroll(&server, &admin).await;
+
+        // 鍵は、初めて公開するときに作る
+        assert!(signing_keys(&server, ws).await.is_empty());
+        let entries = format!("/api/admin/workspaces/{ws}/entries");
+        let body =
+            json!({"contentType": "post", "fields": {"title": "署名の題名", "slug": "signed"}});
+        let res = send(&server, "POST", &entries, &admin, Some(&body.to_string())).await;
+        assert_eq!(res.status, 201, "{}", res.body);
+        let id = parse(&res)["id"].as_str().unwrap().to_owned();
+        let entry = format!("{entries}/{id}");
+        let publish = |rev: i64| {
+            let (server, admin, entry) = (&server, &admin, &entry);
+            async move {
+                let res = send(
+                    server,
+                    "POST",
+                    &format!("{entry}/publish"),
+                    admin,
+                    Some(&json!({"revision": rev}).to_string()),
+                )
+                .await;
+                assert_eq!(res.status, 200, "{}", res.body);
+                parse(&res)["versionId"].as_str().unwrap().to_owned()
+            }
+        };
+        let v1 = publish(1).await;
+
+        let stored = signing_keys(&server, ws).await;
+        assert_eq!(stored.len(), 1);
+        let (key_id, public_key, retired) = stored[0].clone();
+        assert!(!retired);
+        assert!(
+            signing_keys(&server, other_ws).await.is_empty(),
+            "keys are per workspace"
+        );
+
+        // 署名は、保存した内容をそのワークスペースの公開鍵で確かめられる。内容を変えると通らない
+        let (signed_by, signature, content) = stored_signature(&server, ws, &v1).await;
+        let (signature, content) = (signature.unwrap(), content.unwrap());
+        assert_eq!(signed_by, Some(key_id));
+        let public = UnparsedPublicKey::new(&ED25519, public_key);
+        public.verify(content.as_bytes(), &signature).unwrap();
+        assert!(
+            public
+                .verify(
+                    content.replace("署名の題名", "別の題名").as_bytes(),
+                    &signature
+                )
+                .is_err()
+        );
+        let signed: Value = serde_json::from_str(&content).unwrap();
+        assert_eq!(signed["workspaceId"], ws.to_string());
+        assert_eq!(signed["entryId"], id);
+        assert_eq!(signed["keyId"], key_id.to_string());
+        assert_eq!(
+            (signed["version"].as_i64(), signed["locale"].as_str()),
+            (Some(1), Some("ja"))
+        );
+        assert_eq!(signed["fields"]["title"], "署名の題名");
+        assert_eq!(signed["publishedAt"], signed["signedAt"]);
+        // キーは辞書順で、空白を入れない
+        assert!(content.starts_with("{\"entryId\":"), "{content}");
+
+        // 次の版も同じ鍵で署名する
+        let res = send(
+            &server,
+            "PUT",
+            &format!("{entry}/draft"),
+            &admin,
+            Some(&json!({"revision": 1, "fields": {"title": "二版"}}).to_string()),
+        )
+        .await;
+        assert_eq!(res.status, 200, "{}", res.body);
+        let v2 = publish(2).await;
+        assert_eq!(stored_signature(&server, ws, &v2).await.0, Some(key_id));
+        assert_eq!(signing_keys(&server, ws).await.len(), 1);
+
+        // 版の本文を抹消したら、署名も消える（署名した内容に本文が入っているため）
+        let res = send(
+            &server,
+            "POST",
+            &format!("{entry}/versions/{v1}/erase"),
+            &admin,
+            Some("{\"deleteMediaIds\":[]}"),
+        )
+        .await;
+        assert_eq!(res.status, 200, "{}", res.body);
+        assert_eq!(stored_signature(&server, ws, &v1).await, (None, None, None));
+        assert!(stored_signature(&server, ws, &v2).await.1.is_some());
+
+        // 暗号化の鍵を入れ替えても、署名の鍵を使える（秘密鍵も暗号化し直す対象。INV-KEY-03）
+        let (with_v2, new_version) = keys::with_new_key(&key_text).unwrap();
+        let both = KeyRing::parse(&with_v2).unwrap();
+        let in_use = yomi_server::rekey::versions_in_use(&server.pool)
+            .await
+            .unwrap();
+        assert!(in_use.contains_key(&1));
+        let outcome = yomi_server::rekey::reencrypt_all(&server.pool, &both)
+            .await
+            .unwrap();
+        assert_eq!(outcome.failed, 0);
+        let in_use = yomi_server::rekey::versions_in_use(&server.pool)
+            .await
+            .unwrap();
+        assert!(
+            !in_use.contains_key(&1),
+            "nothing is left on the old key: {in_use:?}"
+        );
+        let only_new = KeyRing::parse(&keys::without_version(&with_v2, 1).unwrap()).unwrap();
+        assert_eq!(only_new.active_version(), new_version);
+        let signer = yomi_server::signing::active(&server.pool, &only_new, ws)
+            .await
+            .unwrap();
+        assert_eq!(
+            signer.key_id(),
+            key_id,
+            "the same signing key, not a new one"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    })
+    .await;
+}
