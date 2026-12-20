@@ -650,6 +650,9 @@
         "revoked": "APIキーを失効",
         "rotated": "APIキーを一斉に入れ替え"
       },
+      "signing_key": {
+        "rotated": "公開版の署名の鍵を入れ替え"
+      },
       "auth": {
         "login": "ログイン",
         "identity_linked": "外部のアカウントのひも付け",

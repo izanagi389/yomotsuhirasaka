@@ -11,10 +11,12 @@ CLI の入れ方は [最初のサイトを作るまでの流れ](getting-started
 | `yomi schema sdl <フォルダ> [--out <ファイル>]` | 配信APIのスキーマ（GraphQL の SDL）を書き出す | 不要 |
 | `yomi node scaffold <名前> --template <フォルダ> [--inline]` | カスタムノードの雛形を作る | 不要 |
 | `yomi import <フォルダ> --url <CMSのURL> --workspace <ID> --redirects <出力>` | 既存のブログを取り込む | 読むと書くの範囲 |
+| `yomi verify --url <CMSのURL> --workspace <ID> --query <クエリのID>` | 公開版の署名を確かめる（[公開版の署名](signing.md#yomi-verify)） | 配信APIの読み取り用のキー（`YOMI_READ_KEY`） |
+| `yomi verify --file <応答> --keys <公開鍵の一覧> --workspace <ID>` | 保存した応答の署名を確かめる | 不要 |
 
 トークンは環境変数 `YOMI_TOKEN` で渡します（引数に書くと、プロセスの一覧に出るためです）。トークンは管理画面の「アカウント」→「個人トークン」で発行します。
 
-終了コード: 0 成功、1 デプロイしなかった・取り込まなかった、2 使い方の誤り、3 予期しないエラー。
+終了コード: 0 成功、1 デプロイしなかった・取り込まなかった・署名を確かめられなかった、2 使い方の誤り、3 予期しないエラー。
 
 ### 配信APIの SDL の書き出し
 

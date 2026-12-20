@@ -59,7 +59,7 @@ Nuxt を使うなら、[Nuxtモジュール](nuxt-module.md) がこの章の内�
 | `lastVerifiedAt`、`reviewDueAt`、`reviewExpired` | 鮮度 |
 | `aiMarkdown`、`readingTime`、`aiTrainingOptOut` | AI 向けの素材 |
 | `relatedEntries(first: Int)` | 関連記事（`searchable` なフィールドがあるときに計算されます） |
-| `versionSignature` | 公開版の署名（[`YomiVersionSignature`](#yomiversionsignature)）。プレビュー、本文を抹消した版、まだ署名していない版では `null` |
+| `versionSignature` | 公開版の署名（[`YomiVersionSignature`](#yomiversionsignature)）。プレビュー、本文を抹消した版、まだ署名していない版では `null`。確かめ方は [公開版の署名](signing.md) |
 
 本文（`richtext`）は Tiptap の JSON で返ります。自分で描くときは、**すべての文字列をエスケープし、リンクの URL を確かめてください。**
 
@@ -177,7 +177,7 @@ AI 向けの目録の1件です（ルートの `aiCatalog`、更新の新しい�
 
 ### `YomiVersionSignature`
 
-公開したときに作った署名です（記事の `versionSignature`）。CMS が公開したときの内容と同じかを示すだけで、内容が正しいことは示しません。
+公開したときに作った署名です（記事の `versionSignature`）。CMS が公開したときの内容と同じかを示すだけで、内容が正しいことは示しません。署名の対象と確かめ方は [公開版の署名](signing.md) にあります。
 
 | フィールド | 型 | 内容 |
 |---|---|---|
@@ -307,7 +307,7 @@ query ($category: String) {
 | `aiMarkdownByUrl(url)` | 公開 URL から記事の Markdown 版 |
 | `aiTrainingOptOuts` | 学習への利用を拒否した記事の URL |
 | `sitemap(limit, after)` | [サイトマップ](#サイトマップ)を作るための、公開中の記事の一覧（すべてのロケール） |
-| `signingKeys` | 公開版の署名を確かめる公開鍵の一覧（[`YomiSigningKey`](#yomisigningkey)。使い終えた鍵も含む、古い順） |
+| `signingKeys` | 公開版の署名を確かめる公開鍵の一覧（[`YomiSigningKey`](#yomisigningkey)。使い終えた鍵も含む、古い順。[公開版の署名](signing.md)） |
 | `search(text, locale, mode, first)` | サイト内検索。`mode` は `HYBRID`（既定）、`VECTOR`、`KEYWORD`、`first` は50まで、`text` は500文字まで。検索語を URL に載せない（プロキシやアクセスログに残さない）ため、POST でだけ実行できる（GET は `search_requires_post`） |
 | `answer`、`answerStream` | [回答API](answer-api.md) |
 
