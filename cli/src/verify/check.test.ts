@@ -97,6 +97,9 @@ test("every entry in lists and references is checked, unsigned ones are reported
       ["data.posts[0].related[0]", "unsigned"],
     ],
   );
+  // versionSignature の欄ごと消した記事も、署名のない記事として数える
+  const { versionSignature: _removed, ...stripped } = entry(signed(pair));
+  assert.deepEqual(verifyResponse({ data: { post: stripped } }, [pair.key], WS).map((r) => r.outcome), ["unsigned"]);
 });
 
 test("empty values match, GraphQL errors and malformed keys are rejected", () => {

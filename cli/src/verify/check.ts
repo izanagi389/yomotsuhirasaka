@@ -80,7 +80,10 @@ function walk(value: unknown, path: string, visit: (entry: Record<string, unknow
   }
   if (value === null || typeof value !== "object") return;
   const record = value as Record<string, unknown>;
-  if ("versionSignature" in record) visit(record, path);
+  // 記事の目印（id・locale・publishedAt）があるのに versionSignature の欄そのものがない記事も、署名のない記事として数える
+  // （保存した応答から欄ごと消されても、--require-signed で失敗にするため）
+  if (Object.hasOwn(record, "versionSignature")) visit(record, path);
+  else if (["id", "locale", "publishedAt"].every((k) => Object.hasOwn(record, k))) visit({ ...record, versionSignature: null }, path);
   for (const [k, v] of Object.entries(record)) {
     if (k !== "versionSignature") walk(v, `${path}.${k}`, visit);
   }
