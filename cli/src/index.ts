@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // CMSのCLI。テンプレートのデプロイ（`yomi deploy`・`yomi schema build`）、配信APIの SDL の書き出し（`yomi schema sdl`）、カスタムノードの雛形（`yomi node scaffold`）、
-// 既存のブログからの取り込み（`yomi import`）。
+// 既存のブログからの取り込み（`yomi import`）、公開版の署名の確かめ（`yomi verify`）。
 // メッセージは英語（CLAUDE.md「言語」）。トークンは環境変数 YOMI_TOKEN で渡す（引数に書くとプロセスの一覧に出るため）。
 
 import { writeFileSync } from "node:fs";
@@ -12,6 +12,7 @@ import { deploy } from "./schema/deploy.js";
 import { scaffoldNode } from "./schema/scaffold.js";
 import { exportSdl } from "./schema/sdl.js";
 import { type Manifest, TemplateError, loadTemplate } from "./schema/template.js";
+import { runVerify, type Source } from "./verify/run.js";
 
 const USAGE = `Usage:
   yomi deploy <template folder> --url <CMS URL> [--dry-run] [--allow-destructive] [--allow-broken-queries]
@@ -20,6 +21,8 @@ const USAGE = `Usage:
   yomi node scaffold <node name> --template <template folder> [--inline]
   yomi import <folder> --url <CMS URL> --workspace <workspace ID> --redirects <output.json>
              [--config <import config .json>] [--static-dir <folder>]
+  yomi verify --url <CMS URL> --workspace <workspace ID> --query <registered query ID> [--variables <JSON>] [--require-signed]
+  yomi verify --file <saved response .json> --keys <saved signing keys .json> --workspace <workspace ID> [--require-signed]
 
 The template folder is templates/<template name>/ and holds template.json.
 Functions (urlFunction, hooks, custom node conversions) are TypeScript files in the template
@@ -27,7 +30,12 @@ folder, referred to as { "file": "./functions/x.ts" }; only relative imports ins
 are allowed.
 
 Environment:
-  YOMI_TOKEN  personal token: "deploy" scope for deploy (server administrator), "read" and "write" scopes for import`;
+  YOMI_TOKEN     personal token: "deploy" scope for deploy (server administrator), "read" and "write" scopes for import
+  YOMI_READ_KEY  delivery API key with the "read" scope, for verify (not needed with --file)
+
+verify checks every versionSignature in the response of a registered query (or a saved response)
+against the workspace's public signing keys, and compares the signed values with the delivered ones.
+Entries without a signature are warnings; with --require-signed they fail.`;
 
 const log: Logger = {
   info: (m) => process.stdout.write(`${m}\n`),
@@ -85,6 +93,58 @@ async function deployCommand(rest: string[]): Promise<number> {
   );
 }
 
+/** `yomi verify`: 公開版の署名を確かめる（06-corrections-and-freshness.md「改ざんの検知」）。 */
+async function verifyCommand(rest: string[]): Promise<number> {
+  const { values, positionals } = parseArgs({
+    args: rest,
+    allowPositionals: true,
+    options: {
+      url: { type: "string" },
+      workspace: { type: "string" },
+      query: { type: "string" },
+      variables: { type: "string" },
+      file: { type: "string" },
+      keys: { type: "string" },
+      "require-signed": { type: "boolean", default: false },
+    },
+  });
+  const online = values.url !== undefined && values.query !== undefined && values.file === undefined && values.keys === undefined;
+  const offline = values.file !== undefined && values.keys !== undefined && values.url === undefined && values.query === undefined && values.variables === undefined;
+  if (positionals.length !== 0 || !values.workspace || online === offline) {
+    process.stderr.write(`${USAGE}\n`);
+    return 2;
+  }
+  let source: Source;
+  if (online) {
+    const readKey = process.env["YOMI_READ_KEY"];
+    if (!readKey) {
+      log.error("set YOMI_READ_KEY to a delivery API key with the read scope");
+      return 2;
+    }
+    let variables: unknown = {};
+    try {
+      variables = values.variables === undefined ? {} : (JSON.parse(values.variables) as unknown);
+    } catch {
+      variables = null;
+    }
+    if (variables === null || typeof variables !== "object" || Array.isArray(variables)) {
+      log.error("--variables: must be a JSON object");
+      return 2;
+    }
+    source = { kind: "online", base: checkBaseUrl(values.url!), readKey, queryId: values.query!, variables };
+  } else {
+    source = { kind: "file", responseFile: values.file!, keysFile: values.keys! };
+  }
+  try {
+    return await runVerify(source, values.workspace, values["require-signed"], log);
+  } catch (e) {
+    if (e instanceof ApiError) throw e;
+    // 応答や鍵の一覧が読めない・形が違う、など
+    log.error((e as Error).message);
+    return 1;
+  }
+}
+
 /** `yomi node scaffold`: カスタムノードの変換関数の雛形を作り、template.json に足す宣言を表示する。 */
 function nodeScaffold(rest: string[]): number {
   const { values, positionals } = parseArgs({
@@ -112,6 +172,7 @@ async function main(argv: string[]): Promise<number> {
     // sdl: 配信APIの SDL を書き出す。サーバーには問い合わせない（02-schema-and-delivery-api.md「SDL の書き出し」）
     if (command === "schema" && rest[0] === "sdl") return await schemaOutput(rest.slice(1), exportSdl);
     if (command === "node" && rest[0] === "scaffold") return nodeScaffold(rest.slice(1));
+    if (command === "verify") return await verifyCommand(rest);
   } catch (e) {
     if (e instanceof TemplateError) {
       log.error(e.message);
