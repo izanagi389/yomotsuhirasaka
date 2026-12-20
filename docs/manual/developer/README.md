@@ -15,5 +15,6 @@ CMS はデータを返すだけで、公開サイトの見た目や部品は持�
 7. [Webhookの受け方と署名の書式](webhooks.md)
 8. [回答API（チャットボット）](answer-api.md)
 9. [MCP（AI エージェントから使う）](mcp.md)
+10. [公開版の署名（改ざんの検知）](signing.md)（署名の対象、公開鍵、`yomi verify`）
 
 権限やエラーの意味は [共通の資料](../reference/README.md) を見てください。

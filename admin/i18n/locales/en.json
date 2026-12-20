@@ -650,6 +650,9 @@
         "revoked": "API key revoked",
         "rotated": "API keys rotated"
       },
+      "signing_key": {
+        "rotated": "Signing keys rotated"
+      },
       "auth": {
         "login": "Signed in",
         "identity_linked": "External account linked",
