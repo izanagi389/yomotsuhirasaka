@@ -7,6 +7,8 @@
 //! - **検査したアドレスに固定して接続する。** 検査の後に名前解決をやり直さない（DNSリバインディング対策）。
 //!   TLSの証明書は、本来のホスト名で確認する。
 //! - 送信先は原則HTTPSに限る。サーバー管理者が例外として許した内部の宛先だけ、内部向けのアドレスとHTTPを許す。
+//!   例外は宛先を決めた人（サーバー管理者・ワークスペースの管理者・本文のリンクを書いた執筆者）ごとに別々で、
+//!   ほかの区分の例外は効かない。本文のリンク（リンクと引用元の見張り）は、例外の宛先でもHTTPを送らない。
 //! - リダイレクトはたどらない（応答の状態コードを返すだけ）。
 //! - プロキシの環境変数は使わない。出口のプロキシは設定で明示したときだけ使い、
 //!   既定では中継の依頼（CONNECT）の宛先に、検査したIPアドレスを指定する（Q128）。
@@ -207,8 +209,19 @@ pub struct Destination {
 #[derive(Clone)]
 pub struct Egress {
     inner: Arc<Inner>,
-    /// ワークスペースの管理者が決めた宛先へ送るか（どの内部の宛先を例外にするかが変わる）。
-    workspace_set: bool,
+    /// 誰が決めた宛先へ送るか（どの内部の宛先を例外にするかが変わる）。
+    scope: Scope,
+}
+
+/// 宛先を決めた人。内部の宛先の例外は、この区分ごとに別々で、ほかの区分の例外は効かない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    /// サーバー管理者が設定した宛先（LLM、OIDC、インスタンスの監査ログの書き出し先、メディアの保存先）。
+    Operator,
+    /// ワークスペースの管理者が決めた宛先（Webhook、フックの送信、ワークスペースの監査ログの書き出し先）。
+    Workspace,
+    /// 執筆者が本文に書いたリンク（リンクと引用元の見張り）。HTTPS だけを送り、例外の宛先でも HTTP は送らない。
+    LinkCheck,
 }
 
 struct Inner {
@@ -216,6 +229,8 @@ struct Inner {
     exceptions: Exceptions,
     /// ワークスペースの管理者が決める宛先（Webhook、フックの送信、ワークスペースの監査ログの書き出し先）の例外。
     workspace_exceptions: Exceptions,
+    /// リンクと引用元の見張りだけの例外（`link_check.internal_destinations`）。
+    link_check_exceptions: Exceptions,
     tls: tokio_rustls::TlsConnector,
     connect_timeout: Duration,
     request_timeout: Duration,
@@ -421,8 +436,14 @@ trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
 
 impl Egress {
-    /// 設定から作る。CAのファイルを読めない、プロキシのURLが不正、などは起動時の検査で止める。
+    /// 設定から作る（リンクと引用元の見張りだけの例外は空）。
     pub fn from_config(config: &EgressConfig) -> Result<Self> {
+        Self::new(config, &[])
+    }
+
+    /// 設定から作る。`link_check_destinations` は見張りだけの内部の宛先の例外（`link_check.internal_destinations`）。
+    /// CAのファイルを読めない、プロキシのURLが不正、などは起動時の検査で止める。
+    pub fn new(config: &EgressConfig, link_check_destinations: &[String]) -> Result<Self> {
         let proxy = match &config.proxy {
             None => None,
             Some(p) => {
@@ -440,12 +461,13 @@ impl Egress {
                 workspace_exceptions: Exceptions::new(
                     &config.workspace_internal_destination_exceptions,
                 ),
+                link_check_exceptions: Exceptions::new(link_check_destinations),
                 tls: tls_connector(&config.extra_ca_files)?,
                 connect_timeout: Duration::from_secs(config.connect_timeout_seconds.max(1).into()),
                 request_timeout: Duration::from_secs(config.request_timeout_seconds.max(1).into()),
                 proxy,
             }),
-            workspace_set: false,
+            scope: Scope::Operator,
         })
     }
 
@@ -455,8 +477,29 @@ impl Egress {
     pub fn for_workspace_destinations(&self) -> Self {
         Self {
             inner: self.inner.clone(),
-            workspace_set: true,
+            scope: Scope::Workspace,
         }
+    }
+
+    /// 執筆者が本文に書いたリンクを確かめるときに使う（リンクと引用元の見張り）。サーバー管理者の例外も
+    /// ワークスペースの例外も効かず、見張りだけの例外だけが効く。HTTPS でない URL は、例外の宛先でも送らない。
+    ///
+    /// 出口のプロキシがホスト名で中継する設定では None（見張りを動かさない）。名前解決をプロキシがやり直すので、
+    /// 内部の宛先に接続しないことをCMSのコードで保証できない（06-corrections-and-freshness.md「リンクと引用元の見張り」）。
+    #[must_use]
+    pub fn for_link_checks(&self) -> Option<Self> {
+        if self
+            .inner
+            .proxy
+            .as_ref()
+            .is_some_and(|p| p.connect_by == ProxyConnectBy::Hostname)
+        {
+            return None;
+        }
+        Some(Self {
+            inner: self.inner.clone(),
+            scope: Scope::LinkCheck,
+        })
     }
 
     /// 送信先を名前解決して検査する（登録時の確認にも使う）。送信のたびにやり直す。
@@ -491,19 +534,19 @@ impl Egress {
         if addrs.is_empty() {
             return Err(EgressError::DnsFailed);
         }
-        let exceptions = if self.workspace_set {
-            &self.inner.workspace_exceptions
-        } else {
-            &self.inner.exceptions
+        let exceptions = match self.scope {
+            Scope::Operator => &self.inner.exceptions,
+            Scope::Workspace => &self.inner.workspace_exceptions,
+            Scope::LinkCheck => &self.inner.link_check_exceptions,
         };
         let excepted = exceptions.covers(&host, &addrs, port);
-        if !excepted {
-            if !https {
-                return Err(EgressError::SchemeNotAllowed);
-            }
-            if addrs.iter().any(|a| address::is_internal(a.ip())) {
-                return Err(EgressError::InternalDestination);
-            }
+        // 見張りは HTTPS だけを確かめる（06-corrections-and-freshness.md「リンクと引用元の見張り」）
+        let http_allowed = excepted && self.scope != Scope::LinkCheck;
+        if !https && !http_allowed {
+            return Err(EgressError::SchemeNotAllowed);
+        }
+        if !excepted && addrs.iter().any(|a| address::is_internal(a.ip())) {
+            return Err(EgressError::InternalDestination);
         }
         Ok(Destination {
             https,
@@ -840,6 +883,86 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn link_checks_use_only_their_own_exceptions_and_https() {
+        let e = Egress::new(
+            &EgressConfig {
+                internal_destination_exceptions: vec!["127.0.0.2".to_owned()],
+                workspace_internal_destination_exceptions: vec!["127.0.0.3".to_owned()],
+                ..Default::default()
+            },
+            &["127.0.0.4".to_owned(), "LocalHost:8443".to_owned()],
+        )
+        .unwrap();
+        let l = e.for_link_checks().unwrap();
+        // サーバー管理者の例外も、ワークスペースの例外も効かない
+        for url in [
+            "https://127.0.0.2/",
+            "https://127.0.0.3/",
+            "https://127.0.0.1/",
+        ] {
+            assert_eq!(
+                l.check(url).await.unwrap_err(),
+                EgressError::InternalDestination,
+                "{url}"
+            );
+        }
+        // 見張りだけの例外は効くが、HTTPS だけ
+        assert!(l.check("https://127.0.0.4/").await.is_ok());
+        assert!(l.check("https://localhost:8443/").await.is_ok());
+        assert_eq!(
+            l.check("https://localhost:22/").await.unwrap_err(),
+            EgressError::InternalDestination
+        );
+        for url in [
+            "http://127.0.0.4/",
+            "http://localhost:8443/",
+            "http://8.8.8.8/",
+        ] {
+            assert_eq!(
+                l.check(url).await.unwrap_err(),
+                EgressError::SchemeNotAllowed,
+                "{url}"
+            );
+        }
+        // 見張りだけの例外は、ほかの区分には効かない
+        for x in [&e, &e.for_workspace_destinations()] {
+            assert_eq!(
+                x.check("https://127.0.0.4/").await.unwrap_err(),
+                EgressError::InternalDestination
+            );
+        }
+        assert!(l.check("https://8.8.8.8/").await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn link_checks_ignore_named_exceptions_of_other_scopes() {
+        let e = Egress::new(
+            &EgressConfig {
+                internal_destination_exceptions: vec!["localhost".to_owned()],
+                workspace_internal_destination_exceptions: vec!["LocalHost".to_owned()],
+                ..Default::default()
+            },
+            &["127.0.0.4".to_owned()],
+        )
+        .unwrap();
+        let l = e.for_link_checks().unwrap();
+        for url in [
+            "https://localhost/",
+            "https://localhost./",
+            "https://[::1]/",
+            "https://[::ffff:127.0.0.1]/",
+        ] {
+            assert_eq!(
+                l.check(url).await.unwrap_err(),
+                EgressError::InternalDestination,
+                "{url}"
+            );
+        }
+        // 例外は IPv4 射影の IPv6 でも同じアドレスとして扱う
+        assert!(l.check("https://[::ffff:127.0.0.4]/").await.is_ok());
+    }
+
     #[test]
     fn exception_hosts() {
         assert_eq!(exception_host("ollama.internal:11434"), "ollama.internal");
@@ -863,6 +986,27 @@ mod tests {
             e.check("https://127.0.0.3/").await.unwrap_err(),
             EgressError::InternalDestination
         );
+    }
+
+    #[test]
+    fn no_link_checks_when_the_proxy_resolves_names() {
+        let with_proxy = |connect_by| {
+            Egress::from_config(&EgressConfig {
+                proxy: Some(crate::config::EgressProxyConfig {
+                    url: "http://proxy.example:3128".to_owned(),
+                    connect_by,
+                }),
+                ..Default::default()
+            })
+            .unwrap()
+        };
+        assert!(
+            with_proxy(ProxyConnectBy::Hostname)
+                .for_link_checks()
+                .is_none()
+        );
+        assert!(with_proxy(ProxyConnectBy::Ip).for_link_checks().is_some());
+        assert!(egress(&[]).for_link_checks().is_some());
     }
 
     #[test]

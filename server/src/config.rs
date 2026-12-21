@@ -63,6 +63,9 @@ pub struct Config {
     /// 外部へのHTTPの送信（13-security.md「外部への送信」）。
     #[serde(default)]
     pub egress: EgressConfig,
+    /// リンクと引用元の見張り（06-corrections-and-freshness.md「リンクと引用元の見張り」）。
+    #[serde(default)]
+    pub link_check: LinkCheckConfig,
     /// LLMの接続先のインスタンスの既定値（10-llm-and-budget.md）。なければ埋め込みを作らない。
     /// 管理画面や管理APIからは変えられない（ワークスペースごとの上書きはM4）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -268,6 +271,16 @@ impl Default for EgressConfig {
     }
 }
 
+/// リンクと引用元の見張り（06-corrections-and-freshness.md「リンクと引用元の見張り」）。
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct LinkCheckConfig {
+    /// 見張りで接続を許す内部の宛先（書き方は `egress.internal_destination_exceptions` と同じ）。社内の文書サイトなど。
+    /// 執筆者が書いたリンクで内部の宛先に接続しないよう、`egress` の2つの例外は見張りには効かない。
+    /// ここに入れても、HTTPS でないリンクは確かめない。名前で書くと解決先のアドレスは確かめないので、できれば IP アドレスで書く。
+    pub internal_destinations: Vec<String>,
+}
+
 /// 出口のプロキシ（Q128）。
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -287,6 +300,7 @@ pub enum ProxyConnectBy {
     #[default]
     Ip,
     /// ホスト名で依頼する（ホスト名でしか中継を許さないプロキシ向け）。検査の後に名前解決の結果が変わる攻撃を防げるかは、プロキシ次第になる。
+    /// リンクと引用元の見張りは、内部の宛先に接続しないことを保証できないので動かさない。
     Hostname,
 }
 

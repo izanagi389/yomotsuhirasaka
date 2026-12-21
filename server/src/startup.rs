@@ -254,7 +254,9 @@ pub fn check_config(config: &Config) -> Report {
             "`admin.dist_dir` is not usable: {e:#}"
         )));
     }
-    if let Err(e) = crate::egress::Egress::from_config(&config.egress) {
+    if let Err(e) =
+        crate::egress::Egress::new(&config.egress, &config.link_check.internal_destinations)
+    {
         report.problems.push(Problem::fatal(format!("{e:#}")));
     }
     if config
@@ -267,6 +269,11 @@ pub fn check_config(config: &Config) -> Report {
         tracing::warn!(
             "`egress.proxy.connect_by = \"hostname\"`: the proxy resolves destinations itself; \
              protection against DNS rebinding now depends on the proxy"
+        );
+        // 見張りは執筆者が書いた任意のホストへ送るので、内部の宛先に接続しないことを保証できない設定では動かさない
+        tracing::warn!(
+            "`egress.proxy.connect_by = \"hostname\"`: link checks are disabled \
+             (set `connect_by = \"ip\"` to enable them)"
         );
     }
     report.problems.extend(check_audit_export(

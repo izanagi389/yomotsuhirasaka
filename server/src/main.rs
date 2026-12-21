@@ -440,6 +440,7 @@ fn init(config_path: &Path, key_path: &Path, options: InitOptions) -> Result<()>
             internal_destination_exceptions,
             ..config::EgressConfig::default()
         },
+        link_check: config::LinkCheckConfig::default(),
         llm,
         admin: config::AdminConfig {
             dist_dir: admin_dist_dir,
@@ -1034,9 +1035,10 @@ async fn serve(config: Config) -> Result<()> {
     );
 
     // 外部への送信の仕組みは1つだけ作り、メディアの保存先（S3互換）とほかの送信で共有する
-    let egress = yomi_server::egress::Egress::from_config(&config.egress)
-        .inspect_err(|e| tracing::error!("outbound HTTP is not available: {e:#}"))
-        .ok();
+    let egress =
+        yomi_server::egress::Egress::new(&config.egress, &config.link_check.internal_destinations)
+            .inspect_err(|e| tracing::error!("outbound HTTP is not available: {e:#}"))
+            .ok();
     let media_storage =
         yomi_server::media::storage::Storage::from_config(&config.media, egress.as_ref())?;
     media_storage.prepare()?;
