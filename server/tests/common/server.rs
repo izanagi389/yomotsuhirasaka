@@ -45,6 +45,7 @@ pub fn config(app: &DatabaseConfig, migration: &DatabaseConfig) -> Config {
         delivery: config::DeliveryConfig::default(),
         answer: config::AnswerConfig::default(),
         egress: config::EgressConfig::default(),
+        link_check: config::LinkCheckConfig::default(),
         llm: None,
         admin: config::AdminConfig::default(),
         scripts: config::ScriptsConfig::default(),
@@ -86,7 +87,9 @@ pub async fn start(config: Config) -> Server {
         Some(path) => keys::KeyRing::load(path).unwrap(),
         None => keys::KeyRing::parse(&keys::generate_key_file()).unwrap(),
     };
-    let egress = yomi_server::egress::Egress::from_config(&config.egress).ok();
+    let egress =
+        yomi_server::egress::Egress::new(&config.egress, &config.link_check.internal_destinations)
+            .ok();
     let media_storage =
         yomi_server::media::storage::Storage::from_config(&config.media, egress.as_ref()).unwrap();
     let state = http::AppState::new(
