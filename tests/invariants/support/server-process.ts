@@ -180,6 +180,13 @@ export function renderConfig(config: ServerConfig, listen: string, mediaRoot?: s
   if (harnessCa) egress.push(`extra_ca_files = [${tomlString(harnessCa)}]`);
   if (egress.length > 0 || config.egressProxy) lines.push("", "[egress]", ...egress);
   if (config.egressProxy) lines.push("", "[egress.proxy]", `url = ${tomlString(config.egressProxy.url)}`);
+  // リンクと引用元の見張り（M5）。見張りだけの内部の宛先の例外と、同じホストへの間隔、「今すぐ確かめる」の回数
+  if (config.linkCheck) {
+    const lc = config.linkCheck;
+    lines.push("", "[link_check]", `internal_destinations = [${lc.internalDestinations.map(tomlString).join(", ")}]`);
+    if (lc.hostIntervalSeconds !== undefined) lines.push(`host_interval_seconds = ${lc.hostIntervalSeconds}`);
+    if (lc.checkNowPerHour !== undefined) lines.push(`check_now_per_hour = ${lc.checkNowPerHour}`);
+  }
   // LLMの接続先（server/src/config.rs の LlmConfig）
   if (config.llm) {
     lines.push(

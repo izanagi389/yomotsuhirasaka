@@ -1459,6 +1459,12 @@ export function connectAdmin(baseUrl: string, todo: (what: string) => never): Yo
     signingKeysRaw(workspaceIdInUrl: string): Promise<HttpResponse> {
       return request("GET", `/.well-known/yomi-signing-keys/${workspaceIdInUrl}`);
     },
+    checkLinksNowRaw(s: Session, workspaceId: string): Promise<HttpResponse> {
+      return request("POST", `/api/admin/workspaces/${workspaceId}/link-checks/run`, { auth: session(s), body: {} });
+    },
+    linkChecksRaw(s: Session, workspaceId: string, entryId: string): Promise<HttpResponse> {
+      return request("GET", `${entriesPath(workspaceId)}/${entryId}/link-checks`, { auth: session(s) });
+    },
     deliveryAdHocRaw(workspaceIdInUrl: string, apiKey: string, spec: QuerySpec, variables: Record<string, unknown> = {}): Promise<HttpResponse> {
       return request("POST", `/ws/${workspaceIdInUrl}/graphql`, { auth: deliveryAuth(apiKey), body: { query: queryText(spec), variables } });
     },

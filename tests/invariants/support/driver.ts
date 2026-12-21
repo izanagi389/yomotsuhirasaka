@@ -1091,6 +1091,10 @@ export interface YomiClient {
   listedIds(res: HttpResponse): string[] | null;
   /** CMSの `/.well-known/` の下の、ワークスペースの署名の公開鍵の一覧（M5、06-corrections-and-freshness.md「改ざんの検知」）。 */
   signingKeysRaw(workspaceIdInUrl: string): Promise<HttpResponse>;
+  /** リンクと引用元の見張りを、予定を待たずに今すぐ始める（M5、06-corrections-and-freshness.md「リンクと引用元の見張り」）。 */
+  checkLinksNowRaw(session: Session, workspaceId: string): Promise<HttpResponse>;
+  /** 記事のリンクと引用元の見張りの結果（M5）。読み方は driver.linkCheck.read。 */
+  linkChecksRaw(session: Session, workspaceId: string, entryId: string): Promise<HttpResponse>;
   /** 登録していないクエリを、文のまま送る。 */
   deliveryAdHocRaw(workspaceIdInUrl: string, apiKey: string, spec: QuerySpec, variables?: Record<string, unknown>): Promise<HttpResponse>;
   /** 1回のリクエストで複数のクエリを送る（バッチ）。 */
@@ -1224,6 +1228,12 @@ export interface ServerConfig {
   sharedCache?: boolean;
   /** 出口のプロキシ（Q128）。 */
   egressProxy?: { url: string };
+  /**
+   * リンクと引用元の見張り（M5、06-corrections-and-freshness.md「リンクと引用元の見張り」）。undefined ならサーバーの既定。
+   * internalDestinations は見張りだけの内部の宛先の例外（ホスト名かIPアドレス。internalDestinationExceptions は見張りには効かない）、
+   * hostIntervalSeconds は同じホストへの間隔（秒）、checkNowPerHour は「今すぐ確かめる」のワークスペースごとの回数（1時間あたり）。
+   */
+  linkCheck?: { internalDestinations: string[]; hostIntervalSeconds?: number; checkNowPerHour?: number };
   /**
    * LLMの接続先（インスタンスの既定値。M3は埋め込みだけ）。なければ埋め込みを作らない。
    * テストの舞台のCMSは、擬似LLM（support/mock-llm.ts）に決まったキーでつなぐ。
@@ -1389,6 +1399,65 @@ export interface SignedContent {
   keyId: string;
   fields: Record<string, unknown>;
 }
+
+/**
+ * リンクと引用元の見張りの、リンクごとの状態（M5）。
+ * pending はまだ確かめていない、temporaryFailure は 429・5xx・タイムアウトなどの一時的な失敗、blocked は送信の仕組みが宛先を断った、
+ * disallowedByRobots は robots.txt で禁じられていた、notHttps は HTTPS でないので確かめていない、excluded は編集者が見張りから外した。
+ */
+export type LinkCheckStatus =
+  | "pending"
+  | "ok"
+  | "broken"
+  | "redirected"
+  | "changed"
+  | "temporaryFailure"
+  | "blocked"
+  | "disallowedByRobots"
+  | "notHttps"
+  | "excluded";
+
+/** 記事の本文のリンク1件の見張りの結果。 */
+export interface LinkCheckItem {
+  url: string;
+  status: LinkCheckStatus;
+  /** 最後に確かめた日時（まだなら null）。 */
+  checkedAt: string | null;
+}
+
+const LINK_CHECK_STATUSES: readonly LinkCheckStatus[] = [
+  "pending",
+  "ok",
+  "broken",
+  "redirected",
+  "changed",
+  "temporaryFailure",
+  "blocked",
+  "disallowedByRobots",
+  "notHttps",
+  "excluded",
+];
+
+const LINK_CHECK = {
+  /** linkChecksRaw の応答を読む。 */
+  read(res: HttpResponse): LinkCheckItem[] {
+    const body = JSON.parse(res.text) as { links?: unknown };
+    if (!Array.isArray(body.links)) throw new Error(`見張りの結果の一覧が読めない: ${res.text.slice(0, 500)}`);
+    return body.links.map((raw) => {
+      const l = raw as Record<string, unknown> | null;
+      if (
+        l === null ||
+        typeof l !== "object" ||
+        typeof l.url !== "string" ||
+        !LINK_CHECK_STATUSES.includes(l.status as LinkCheckStatus) ||
+        !(l.checkedAt === null || typeof l.checkedAt === "string")
+      ) {
+        throw new Error(`見張りの結果の形が想定と違う: ${JSON.stringify(raw)}`);
+      }
+      return { url: l.url, status: l.status as LinkCheckStatus, checkedAt: l.checkedAt as string | null };
+    });
+  },
+};
 
 /** 署名を確かめるための材料（`crypto.verify(null, data, publicKey, signature)` に渡す）。 */
 export interface VerificationInput {
@@ -1767,6 +1836,12 @@ export const driver = {
       });
     },
   },
+
+  /**
+   * リンクと引用元の見張りの結果の読み取り（M5、06-corrections-and-freshness.md「リンクと引用元の見張り」）。
+   * 書式: `{ links: [{ url, status, checkedAt }] }`。
+   */
+  linkCheck: LINK_CHECK,
 
   /**
    * 公開版の署名の読み取り（M5、06-corrections-and-freshness.md「改ざんの検知」）。
