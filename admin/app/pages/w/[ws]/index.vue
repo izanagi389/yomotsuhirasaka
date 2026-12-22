@@ -62,7 +62,7 @@ const TAB: Record<TodoItem["kind"], string | null> = {
   reviewRejected: "review",
   sourceCorrected: "translations",
   reviewExpired: "freshness",
-  linkProblem: null,
+  linkProblem: "links",
   sourceUpdated: "translations",
   scheduleCancelled: null,
 };
