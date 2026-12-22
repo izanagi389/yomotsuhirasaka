@@ -292,6 +292,11 @@ pub fn check_config(config: &Config) -> Report {
             &config.egress.internal_destination_exceptions,
         ));
     }
+    if config.link_check.host_interval_seconds < 1 {
+        report.problems.push(Problem::fatal(
+            "`link_check.host_interval_seconds` must be at least 1",
+        ));
+    }
     report.problems.extend(check_jobs(
         &config.jobs,
         config.egress.request_timeout_seconds,

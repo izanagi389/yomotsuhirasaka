@@ -21,6 +21,7 @@ pub mod http;
 pub mod invitations;
 pub mod jobs;
 pub mod keys;
+pub mod link_check;
 pub mod llm;
 pub mod llm_settings;
 pub mod llm_tiers;
