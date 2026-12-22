@@ -154,6 +154,42 @@ export interface RestoreSettings {
   retentionDays: number;
 }
 
+/** GET /workspaces/{ws}/link-checks（リンクと引用元の見張りの様子）。 */
+export interface LinkCheckOverview {
+  /** このサーバーで見張りが動くか（出口のプロキシの設定によっては動かない）。 */
+  available: boolean;
+  /** 確かめる間隔（日）。null なら予定の確かめを止めている。 */
+  intervalDays: number | null;
+  /** 確かめている途中か、まもなく始める。 */
+  running: boolean;
+  nextRunAt: string | null;
+}
+
+/** PUT /workspaces/{ws}/link-checks/settings（ワークスペースの管理者。1〜30日、null で止める）。 */
+export type LinkCheckSettings = Pick<LinkCheckOverview, "intervalDays">;
+
+/** 記事のリンク1件の見張りの結果（GET .../entries/{id}/link-checks）。 */
+export interface LinkCheckResult {
+  url: string;
+  status:
+    | "pending"
+    | "ok"
+    | "changed"
+    | "broken"
+    | "redirected"
+    | "temporaryFailure"
+    | "refused"
+    | "disallowedByRobots"
+    | "blocked"
+    | "notHttps"
+    | "excluded";
+  checkedAt: string | null;
+  /** 今の状態の始まり（「確認した」にそのまま送る）。 */
+  since: string | null;
+  /** まだ「確認した」にしていない問題がある（記事を編集できる人だけ）。 */
+  needsAttention: boolean;
+}
+
 /** 保存した下書き。保存前のフックが失敗したとき（直さずに保存した）は、その種類が付く。 */
 export interface SavedDraft extends Draft {
   hookFailure?: string;

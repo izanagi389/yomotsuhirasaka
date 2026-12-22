@@ -19,6 +19,8 @@ import PreviewPanel from "~/components/entry/PreviewPanel.vue";
 import PublishDialog from "~/components/entry/PublishDialog.vue";
 import EditLockBanner from "~/components/entry/EditLockBanner.vue";
 import EntryTodoNotice from "~/components/entry/EntryTodoNotice.vue";
+import LinkCheckNotice from "~/components/entry/LinkCheckNotice.vue";
+import LinkChecksPanel from "~/components/entry/LinkChecksPanel.vue";
 import RelatedPanel from "~/components/entry/RelatedPanel.vue";
 import ReviewPanel from "~/components/entry/ReviewPanel.vue";
 import ScheduleNotice from "~/components/entry/ScheduleNotice.vue";
@@ -139,12 +141,15 @@ const view = ref<"content" | "preview">("content");
 const side = ref(otherFields.value.length > 0 ? "fields" : "review");
 // 右の欄を広げているか（版の差分など、幅のいる内容を見るとき）
 const sideWide = ref(false);
+// 「鮮度」のタブの中の、リンクの見張りの欄まで動かすか（links で開いたとき。動かし終えたら戻す）
+const revealLinks = ref(false);
 function openTab(name: string) {
   if (name === "content" || name === "preview") {
     view.value = name;
     return;
   }
-  const s = name === "urls" ? "versions" : name;
+  if (name === "links") revealLinks.value = true;
+  const s = name === "urls" ? "versions" : name === "links" ? "freshness" : name;
   if (SIDE_TABS.includes(s)) side.value = s;
 }
 openTab(String(route.query["tab"] ?? "content"));
@@ -174,7 +179,7 @@ async function onPublished(result: Published) {
   published.value++;
   await refreshDraft();
   // その場の公開と訂正は、予約を取り消す
-  await refreshNuxtData([`schedule:${id}`, `review:${id}`]);
+  await refreshNuxtData([`schedule:${id}`, `review:${id}`, `entry-link-checks:${id}`]);
 }
 async function onScheduled() {
   // 予約すると、開いているレビュー依頼は「予約済み」で閉じる。公開を終える日時も一緒に決められる
@@ -202,7 +207,7 @@ async function unpublish() {
     await api.post(`${base}/unpublish`);
     lastPublished.value = null;
     published.value++;
-    await refreshDraft();
+    await Promise.all([refreshDraft(), refreshNuxtData(`entry-link-checks:${id}`)]);
   });
 }
 async function remove() {
@@ -343,6 +348,7 @@ onBeforeRouteLeave(async () => {
             <UnpublishNotice v-if="draft.unpublishAt" :workspace-id="ws" :entry-id="id" :unpublish-at="draft.unpublishAt" :can-publish="canPublish(workspace)" @change="unpublishOpen = true" @cancelled="refreshDraft()" />
             <SourceUpdateNotice :workspace-id="ws" :entry-id="id" @show-diff="sourceDiffOpen = true" />
             <EntryTodoNotice v-if="hasPermission(workspace, 'corrections')" :key="published" :workspace-id="ws" :entry-id="id" @open-tab="openTab" />
+            <LinkCheckNotice v-if="canEdit(workspace)" :key="`links:${published}`" :workspace-id="ws" :entry-id="id" @open-tab="openTab" />
             <p v-if="lastPublished" class="rounded-md border p-3 text-sm" role="status">
               {{ lastPublished.isCorrection ? t("publish.doneCorrection", { url: lastPublished.url }) : t("publish.done", { url: lastPublished.url }) }}
             </p>
@@ -401,7 +407,7 @@ onBeforeRouteLeave(async () => {
           :aria-label="t('entries.sidePanel')"
         >
           <Tabs v-model="side">
-            <div class="sticky top-0 z-10 flex items-start gap-1 border-b bg-card px-3 pt-3 pb-2">
+            <div data-side-tabs class="sticky top-0 z-10 flex items-start gap-1 border-b bg-card px-3 pt-3 pb-2">
               <!-- タブが多いので、欄の幅に収まらないときは折り返して、すべてのタブを見えるようにする（横に送る形だと、端のタブが隠れて気づけない） -->
               <TabsList class="flex-1">
                 <TabsTrigger v-if="otherFields.length > 0" value="fields" data-testid="tab-fields">{{ t("entryTabs.fields") }}</TabsTrigger>
@@ -486,8 +492,9 @@ onBeforeRouteLeave(async () => {
                   @show-diff="sourceDiffOpen = true"
                 />
               </TabsContent>
-              <TabsContent value="freshness">
+              <TabsContent value="freshness" class="grid gap-8">
                 <FreshnessPanel :key="published" :workspace-id="ws" :entry-id="id" :editable="canPublish(workspace)" :can-verify="hasPermission(workspace, 'corrections')" />
+                <LinkChecksPanel :key="`links:${published}`" :workspace-id="ws" :entry-id="id" :can-confirm="canEdit(workspace)" :can-exclude="canPublish(workspace)" :reveal="revealLinks" @revealed="revealLinks = false" />
               </TabsContent>
               <TabsContent value="related">
                 <RelatedPanel :workspace-id="ws" :entry-id="id" :content-type="contentType" :locale="draft.locale" :entries="entries ?? []" :editable="canPublish(workspace)" />
