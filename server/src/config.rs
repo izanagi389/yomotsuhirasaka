@@ -281,6 +281,8 @@ pub struct LinkCheckConfig {
     pub internal_destinations: Vec<String>,
     /// 同じホストへの間隔（秒）。インスタンス全体で守る。1未満にはできない。
     pub host_interval_seconds: u32,
+    /// 「今すぐ確かめる」の、ワークスペースごとの1時間あたりの回数。
+    pub check_now_per_hour: u32,
 }
 
 impl Default for LinkCheckConfig {
@@ -288,6 +290,7 @@ impl Default for LinkCheckConfig {
         Self {
             internal_destinations: Vec::new(),
             host_interval_seconds: 5,
+            check_now_per_hour: 1,
         }
     }
 }

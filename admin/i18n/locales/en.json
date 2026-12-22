@@ -820,6 +820,12 @@
         "saved": "Hook secret saved",
         "deleted": "Hook secret removed"
       },
+      "link_check": {
+        "requested": "Link check requested",
+        "settings_changed": "Link check interval changed",
+        "excluded": "Link excluded from checks",
+        "included": "Link included in checks"
+      },
       "restore": {
         "settings_changed": "Restore period changed"
       },
@@ -1154,6 +1160,7 @@
       "reviewRejected": "Sent back",
       "sourceCorrected": "Source corrected",
       "reviewExpired": "Review overdue",
+      "linkProblem": "Link problem",
       "sourceUpdated": "Source updated",
       "scheduleCancelled": "Schedule cancelled by a correction",
       "budgetExhausted": "Budget exhausted",
@@ -1167,6 +1174,7 @@
     },
     "scheduledAt": "Scheduled: {at}",
     "correctedAt": "Corrected: {at}",
+    "problemLinks": "Links with a problem: {n} (since {at})",
     "dueAt": "Due: {at}",
     "budgetExhausted": "The embedding budget is used up. Search data for new entries is not created until the limit is raised or the next period (UTC) starts.",
     "embeddingModelMissing": "The embedding model this workspace uses is no longer in the server config. Vector search is off until the switch is started.",

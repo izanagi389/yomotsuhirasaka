@@ -17,7 +17,7 @@ const MAX_PER_RUN: i64 = 2_000;
 pub type Published = (Uuid, Uuid, String, String);
 
 /// 見せてよい公開中の版があることの条件（`e` は entries、`v` は公開中の版）。
-fn visible() -> String {
+pub(super) fn visible() -> String {
     format!(
         "e.deleted_at IS NULL AND v.erased_at IS NULL AND {}",
         not_ended("e")
@@ -37,7 +37,7 @@ pub async fn published(
          FROM entries e JOIN versions v ON v.id = e.published_version_id
          WHERE {visible} AND v.fields IS NOT NULL AND ($1::uuid IS NULL OR e.id > $1)
          ORDER BY e.id LIMIT $2
-         FOR KEY SHARE OF e FOR SHARE OF v"
+         FOR NO KEY UPDATE OF e FOR SHARE OF v"
     ))
     .bind(after)
     .bind(limit)
@@ -45,7 +45,24 @@ pub async fn published(
     .await?)
 }
 
-/// 記事の公開中の版のリンクを書き直す（[`published`] と同じトランザクションの中で呼ぶ）。
+/// 記事の、見せてよい公開中の版（版、コンテンツタイプ、フィールド）。ロックしない。
+pub(super) async fn published_of(
+    conn: &mut PgConnection,
+    entry_id: Uuid,
+) -> Result<Option<(Uuid, String, String)>> {
+    let visible = visible();
+    Ok(sqlx::query_as(crate::sql!(
+        "SELECT v.id, e.content_type, v.fields::text
+         FROM entries e JOIN versions v ON v.id = e.published_version_id
+         WHERE {visible} AND v.fields IS NOT NULL AND e.id = $1"
+    ))
+    .bind(entry_id)
+    .fetch_optional(conn)
+    .await?)
+}
+
+/// 記事の公開中の版のリンクを書き直す（続けてあるリンクの「確認した」と「外した」は残す）。
+/// 呼ぶ側が、先に記事の行をロックしておく（同じ記事の書き込みどうしが入れ違わないように）。
 pub async fn replace_links(
     conn: &mut PgConnection,
     entries: &[(Uuid, Uuid, Vec<Link>)],
@@ -79,13 +96,20 @@ pub async fn replace_links(
     )
     .execute(&mut *conn)
     .await?;
-    sqlx::query("DELETE FROM entry_links WHERE entry_id = ANY ($1)")
-        .bind(&ids)
-        .execute(&mut *conn)
-        .await?;
+    sqlx::query(
+        "DELETE FROM entry_links l WHERE entry_id = ANY ($1) AND NOT EXISTS (
+             SELECT 1 FROM UNNEST($2::uuid[], $3::bytea[]) AS t (e, h)
+             WHERE t.e = l.entry_id AND t.h = l.url_hash)",
+    )
+    .bind(&ids)
+    .bind(&link_entries)
+    .bind(&hashes)
+    .execute(&mut *conn)
+    .await?;
     sqlx::query(
         "INSERT INTO entry_links (entry_id, version_id, url_hash)
-         SELECT * FROM UNNEST($1::uuid[], $2::uuid[], $3::bytea[])",
+         SELECT * FROM UNNEST($1::uuid[], $2::uuid[], $3::bytea[])
+         ON CONFLICT (entry_id, url_hash) DO UPDATE SET version_id = EXCLUDED.version_id",
     )
     .bind(&link_entries)
     .bind(&link_versions)
@@ -95,27 +119,25 @@ pub async fn replace_links(
     Ok(())
 }
 
-/// 公開中でなくなった記事のリンクと、どの記事にもなくなった URL を消し、この回に確かめる URL に印を付ける。
+/// どの記事にもなくなった URL を消し、この回に確かめる URL に印を付ける。
+/// 非公開にした記事のリンクは、公開し直したときに「外した」を引き継げるように残す（抹消したときに消す）。
 pub async fn begin_run(conn: &mut PgConnection) -> Result<()> {
     let visible = visible();
-    sqlx::query(crate::sql!(
-        "DELETE FROM entry_links l WHERE NOT EXISTS (
-             SELECT 1 FROM entries e JOIN versions v ON v.id = e.published_version_id
-             WHERE e.id = l.entry_id AND {visible})"
-    ))
-    .execute(&mut *conn)
-    .await?;
     // 抹消と行のロックの順をそろえて、デッドロックを避ける
     sqlx::query("SELECT 1 FROM link_checks ORDER BY url_hash FOR UPDATE")
         .execute(&mut *conn)
         .await?;
     forget_unlinked(conn).await?;
-    sqlx::query(
+    sqlx::query(crate::sql!(
         "UPDATE link_checks c SET due = true FROM (
-             SELECT url_hash FROM link_checks WHERE host IS NOT NULL
+             SELECT url_hash FROM link_checks k
+             WHERE host IS NOT NULL AND EXISTS (
+                 SELECT 1 FROM entry_links l JOIN entries e ON e.id = l.entry_id
+                 JOIN versions v ON v.id = e.published_version_id
+                 WHERE l.url_hash = k.url_hash AND NOT l.excluded AND {visible})
              ORDER BY checked_at NULLS FIRST, url_hash LIMIT $1) d
-         WHERE c.url_hash = d.url_hash AND NOT c.due",
-    )
+         WHERE c.url_hash = d.url_hash AND NOT c.due"
+    ))
     .bind(MAX_PER_RUN)
     .execute(conn)
     .await?;
@@ -173,14 +195,14 @@ pub async fn due(conn: &mut PgConnection, limit: i64) -> Result<Vec<(Vec<u8>, St
     .await?)
 }
 
-/// 送る直前の照合: この URL が今も、見せてよい公開中の版にあるか。なければ、この回では確かめない。
+/// 送る直前の照合: この URL が今も、見せてよい公開中の版にあり、見張りの対象から外されていないか。なければ、この回では確かめない。
 pub async fn still_linked(conn: &mut PgConnection, url_hash: &[u8]) -> Result<bool> {
     let visible = visible();
     let linked: bool = sqlx::query_scalar(crate::sql!(
         "SELECT EXISTS (
              SELECT 1 FROM entry_links l JOIN entries e ON e.id = l.entry_id
              JOIN versions v ON v.id = e.published_version_id
-             WHERE l.url_hash = $1 AND l.version_id = v.id AND {visible})"
+             WHERE l.url_hash = $1 AND l.version_id = v.id AND NOT l.excluded AND {visible})"
     ))
     .bind(url_hash)
     .fetch_one(&mut *conn)
@@ -200,8 +222,8 @@ pub async fn skip(conn: &mut PgConnection, url_hash: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// [`memories`] の行（URL のハッシュ、続いた回数、失敗の種類、テキストのハッシュ、変化の印）。
-type MemoryRow = (Vec<u8>, i32, Option<String>, Option<Vec<u8>>, bool);
+/// [`memories`] の行（URL のハッシュ、続いた回数、失敗の種類、テキストのハッシュ）。
+type MemoryRow = (Vec<u8>, i32, Option<String>, Option<Vec<u8>>);
 
 /// 前の回までの覚え。`whole_host` なら、同じホストの、この回にまだ確かめていない URL の分も返す。
 /// 確かめている間に消えていれば含まない。
@@ -211,7 +233,7 @@ pub async fn memories(
     whole_host: bool,
 ) -> Result<Vec<(Vec<u8>, Memory)>> {
     let rows: Vec<MemoryRow> = sqlx::query_as(
-        "SELECT url_hash, failures, failure_kind, content_hash, content_changed FROM link_checks
+        "SELECT url_hash, failures, failure_kind, content_hash FROM link_checks
          WHERE url_hash = $1
             OR ($2 AND due AND host = (SELECT host FROM link_checks WHERE url_hash = $1))
          ORDER BY url_hash FOR UPDATE",
@@ -222,7 +244,7 @@ pub async fn memories(
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(url_hash, failures, kind, hash, content_changed)| {
+        .map(|(url_hash, failures, kind, hash)| {
             let failing = kind
                 .as_deref()
                 .and_then(Failure::parse)
@@ -233,7 +255,7 @@ pub async fn memories(
                 Memory {
                     failing,
                     content_hash,
-                    content_changed,
+                    content_changed: false,
                 },
             )
         })
@@ -245,7 +267,9 @@ pub async fn record(conn: &mut PgConnection, results: &[(Vec<u8>, Status, Memory
     sqlx::query(
         "UPDATE link_checks c SET status = r.status, checked_at = clock_timestamp(), due = false,
              failures = r.failures, failure_kind = r.failure_kind,
-             content_hash = r.content_hash, content_changed = r.content_changed
+             content_hash = r.content_hash,
+             status_since = CASE WHEN c.status <> r.status THEN clock_timestamp() ELSE c.status_since END,
+             content_changed_at = CASE WHEN r.content_changed THEN clock_timestamp() ELSE c.content_changed_at END
          FROM UNNEST($1::bytea[], $2::text[], $3::integer[], $4::text[], $5::bytea[], $6::boolean[])
               AS r (url_hash, status, failures, failure_kind, content_hash, content_changed)
          WHERE c.url_hash = r.url_hash",

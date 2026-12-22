@@ -827,6 +827,33 @@ export function connectAdmin(baseUrl: string, todo: (what: string) => never): Yo
     op("cancelUnpublishSchedule", true, "workspace", (auth, t, extras) =>
       request("DELETE", `${entriesPath(t.workspaceId)}/${t.entryId}/unpublish-schedule`, { auth, extras }),
     ),
+    // リンクと引用元の見張り（M5）。対象は記事にないリンク（舞台の記事を変えないため）
+    op("getLinkCheckOverview", false, "workspace", (auth, t, extras) =>
+      request("GET", `/api/admin/workspaces/${t.workspaceId}/link-checks`, { auth, extras }),
+    ),
+    op("getEntryLinkChecks", false, "workspace", (auth, t, extras) =>
+      request("GET", `${entriesPath(t.workspaceId)}/${t.entryId}/link-checks`, { auth, extras }),
+    ),
+    op("changeLinkCheckSettings", true, "workspace", (auth, t, extras) =>
+      request("PUT", `/api/admin/workspaces/${t.workspaceId}/link-checks/settings`, { auth, extras, body: { intervalDays: 7 } }),
+    ),
+    op("checkLinksNow", true, "workspace", (auth, t, extras) =>
+      request("POST", `/api/admin/workspaces/${t.workspaceId}/link-checks/run`, { auth, extras, body: {} }),
+    ),
+    op("confirmLinkCheck", true, "workspace", (auth, t, extras) =>
+      request("POST", `${entriesPath(t.workspaceId)}/${t.entryId}/link-checks/confirm`, {
+        auth,
+        extras,
+        body: { url: "https://inv-op.example/", status: "broken", since: "2026-01-01T00:00:00.000000Z" },
+      }),
+    ),
+    op("excludeLink", true, "workspace", (auth, t, extras) =>
+      request("PUT", `${entriesPath(t.workspaceId)}/${t.entryId}/link-checks/exclusion`, {
+        auth,
+        extras,
+        body: { url: "https://inv-op.example/", excluded: true },
+      }),
+    ),
     op("unpublishEntry", true, "workspace", (auth, t, extras) => unpublishRaw(auth, t.workspaceId, t.entryId, extras)),
     // 対象は存在しない版（舞台の記事を変えないため）
     op("editCorrectionNote", true, "workspace", (auth, t, extras) => editCorrectionNoteRaw(auth, t.workspaceId, t.entryId, randomUUID(), "inv-op", extras)),

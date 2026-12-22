@@ -1,5 +1,5 @@
 //! リンクと引用元の見張りの本体の結合テスト（本物のPostgreSQLと、HTTPS で待ち受ける相手を使う）。
-//! 約束（INV-LNK-01〜04）は、管理APIができてから `tests/invariants/link-watch.test.ts` でも確かめる。
+//! 約束（INV-LNK-01〜04）は、`tests/invariants/link-watch.test.ts` で確かめる。
 //!
 //! 環境変数 `YOMI_TEST_PG_SUPERUSER_URL` があるときだけ実行する（証明書を作るのに `openssl` を使う）。
 
@@ -116,6 +116,7 @@ async fn peer(certs: &Path) -> (u16, Seen) {
 struct Stage {
     server: Server,
     ws: Uuid,
+    root: Login,
     editor: Login,
     port: u16,
     seen: Seen,
@@ -148,6 +149,7 @@ async fn stage(
     Stage {
         server,
         ws,
+        root,
         editor,
         port,
         seen,
@@ -211,14 +213,24 @@ impl Stage {
     }
 
     async fn run_again(&self) {
-        self.sql("UPDATE yomi.link_check_runs SET next_run_at = now()")
-            .await;
+        self.sql(
+            "UPDATE yomi.link_check_runs SET next_run_at = now() WHERE interval_days IS NOT NULL",
+        )
+        .await;
         self.run().await;
     }
 
     async fn sql(&self, statement: &'static str) {
         sqlx::query(statement)
             .execute(&self.server.pool)
+            .await
+            .unwrap();
+    }
+
+    /// アプリの権限では変えられない、スキーマの状態を変える。
+    async fn schema_state(&self, statement: &'static str) {
+        sqlx::query(statement)
+            .execute(&self.server.state.migration)
             .await
             .unwrap();
     }
@@ -238,6 +250,64 @@ impl Stage {
             .await
             .unwrap();
         rows.into_iter().collect()
+    }
+
+    async fn call(&self, method: &str, path: &str, login: &Login, body: &Value) -> (u16, Value) {
+        let path = format!("/api/admin/workspaces/{}{path}", self.ws);
+        let body = body.to_string();
+        let body = (method != "GET").then_some(body.as_str());
+        let res = send(&self.server, method, &path, login, body).await;
+        (
+            res.status,
+            serde_json::from_str(&res.body).unwrap_or(Value::Null),
+        )
+    }
+
+    /// 記事のリンクの、管理APIが返す状態。
+    async fn results(&self, entry: &str) -> BTreeMap<String, String> {
+        let path = format!("/entries/{entry}/link-checks");
+        let (status, body) = self.call("GET", &path, &self.editor, &Value::Null).await;
+        assert_eq!(status, 200, "{body}");
+        body["links"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| {
+                let text = |k: &str| l[k].as_str().unwrap().to_owned();
+                (text("url"), text("status"))
+            })
+            .collect()
+    }
+
+    /// 記事のリンクの結果（URL ごと）。
+    async fn seen_results(&self, entry: &str, login: &Login) -> BTreeMap<String, Value> {
+        let path = format!("/entries/{entry}/link-checks");
+        let (_, body) = self.call("GET", &path, login, &Value::Null).await;
+        let links = body["links"].as_array().unwrap().iter();
+        links
+            .map(|l| (l["url"].as_str().unwrap().to_owned(), l.clone()))
+            .collect()
+    }
+
+    /// 「やること」のリンクの問題（記事と、そのリンクの状態）。
+    async fn problems(&self) -> BTreeMap<String, Vec<(String, String)>> {
+        let (status, body) = self.call("GET", "/todo", &self.editor, &Value::Null).await;
+        assert_eq!(status, 200, "{body}");
+        let items = body["items"].as_array().unwrap().iter();
+        items
+            .filter(|i| i["kind"] == "linkProblem")
+            .map(|i| {
+                let links = i["links"].as_array().unwrap().iter();
+                let links = links.map(|l| {
+                    let text = |k: &str| l[k].as_str().unwrap().to_owned();
+                    (text("url"), text("status"))
+                });
+                (
+                    i["entry"]["id"].as_str().unwrap().to_owned(),
+                    links.collect(),
+                )
+            })
+            .collect()
     }
 
     fn requested(&self, path: &str) -> usize {
@@ -262,7 +332,7 @@ async fn links_of_published_entries_are_checked() {
             ("http://plain.example/".to_owned(), "notHttps"),
         ];
         let urls: Vec<String> = expected.iter().map(|(u, _)| u.clone()).collect();
-        s.publish("a", &urls).await;
+        let (entry, _) = s.publish("a", &urls).await;
         s.run().await;
         let mut want: BTreeMap<String, String> = expected
             .into_iter()
@@ -289,8 +359,9 @@ async fn links_of_published_entries_are_checked() {
 
         // 次の回で、引用元の変化を見つける
         s.run_again().await;
-        want.insert(s.url("/page"), "changed".to_owned());
         assert_eq!(s.statuses().await, want);
+        want.insert(s.url("/page"), "changed".to_owned());
+        assert_eq!(s.results(&entry).await, want);
         assert_eq!((s.requested("/page"), s.requested("/robots.txt")), (2, 1));
     })
     .await;
@@ -358,6 +429,11 @@ async fn an_unavailable_robots_txt_is_asked_once_per_run() {
             seen.iter().map(|(p, _)| p.clone()).collect()
         };
         assert_eq!(paths, ["/robots.txt"]);
+        // 一時的な失敗は、3回続いたら知らせる
+        s.run_again().await;
+        assert!(s.problems().await.is_empty());
+        s.run_again().await;
+        assert_eq!(s.problems().await.into_values().next().unwrap().len(), 20);
         // 失敗しても、記事の状態と確認期限は変えない（INV-LNK-03）
         let mut tx = s.begin().await;
         let after: String = sqlx::query_scalar(entries)
@@ -365,6 +441,206 @@ async fn an_unavailable_robots_txt_is_asked_once_per_run() {
             .await
             .unwrap();
         assert_eq!(after, before);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn problems_are_noticed_until_confirmed_or_excluded() {
+    with_scratch(|app, migration| async move {
+        let s = stage(&app, &migration).await;
+        create_user(&s.server.pool, "author@example.test", false).await;
+        add_member(&s.server, s.ws, "author@example.test", "author").await;
+        let author = login(&s.server, "author@example.test", PASSWORD).await;
+        create_user(&s.server.pool, "viewer@example.test", false).await;
+        add_member(&s.server, s.ws, "viewer@example.test", "viewer").await;
+        let viewer = login(&s.server, "viewer@example.test", PASSWORD).await;
+
+        let (gone, moved, page) = (s.url("/gone"), s.url("/moved"), s.url("/page"));
+        let (a, _) = s
+            .publish("a", &[gone.clone(), moved.clone(), page.clone()])
+            .await;
+        let (b, _) = s.publish("b", std::slice::from_ref(&gone)).await;
+        let pair = |u: &String, status: &str| (u.clone(), status.to_owned());
+        // まだ確かめていない
+        assert_eq!(s.results(&b).await, [pair(&gone, "pending")].into());
+        s.run().await;
+        s.run_again().await;
+        let first = [
+            (
+                a.clone(),
+                vec![
+                    pair(&gone, "broken"),
+                    pair(&moved, "redirected"),
+                    pair(&page, "changed"),
+                ],
+            ),
+            (b.clone(), vec![pair(&gone, "broken")]),
+        ];
+        assert_eq!(s.problems().await, first.into());
+
+        // 閲覧者には知らせず、確認もできない。見ていたものと違えば断る。確認は、その記事のリンクだけに効く
+        let (_, todo) = s.call("GET", "/todo", &viewer, &Value::Null).await;
+        assert_eq!(todo["items"], json!([]));
+        let confirm = format!("/entries/{a}/link-checks/confirm");
+        let seen = s.seen_results(&a, &author).await;
+        assert!(seen.values().all(|l| l["needsAttention"] == true), "{seen:?}");
+        assert!(s.seen_results(&a, &viewer).await.values().all(|l| l["needsAttention"] == false));
+        let body = |url: &String, status: &str| json!({"url": url, "status": status, "since": seen[url]["since"]});
+        assert_eq!(s.call("POST", &confirm, &viewer, &body(&gone, "broken")).await.0, 403);
+        assert_eq!(s.call("POST", &confirm, &author, &body(&gone, "changed")).await.0, 409);
+        assert_eq!(s.call("POST", &confirm, &author, &body(&gone, "broken")).await.0, 204);
+        assert_eq!(s.call("POST", &confirm, &author, &body(&page, "changed")).await.0, 204);
+        // 同じ状態が続く間は出し直さず、引用元がまた変わったら知らせる
+        s.run_again().await;
+        let second = [
+            (
+                a.clone(),
+                vec![pair(&moved, "redirected"), pair(&page, "changed")],
+            ),
+            (b.clone(), vec![pair(&gone, "broken")]),
+        ];
+        assert_eq!(s.problems().await, second.into());
+        // 前に見た変化の確認で、新しい変化は消えない
+        assert_eq!(s.call("POST", &confirm, &author, &body(&page, "changed")).await.0, 409);
+
+        // 対象から外せるのは編集者以上。外したリンクは知らせず、ほかの記事になければ接続もしない
+        let exclusion = format!("/entries/{a}/link-checks/exclusion");
+        let exclude = |url: &str| json!({"url": url, "excluded": true});
+        assert_eq!(
+            s.call("PUT", &exclusion, &author, &exclude(&page)).await.0,
+            403
+        );
+        assert_eq!(
+            s.call("PUT", &exclusion, &s.editor, &exclude(&s.url("/other")))
+                .await
+                .0,
+            404
+        );
+        for url in [&page, &moved] {
+            assert_eq!(
+                s.call("PUT", &exclusion, &s.editor, &exclude(url)).await.0,
+                204
+            );
+        }
+        let before = s.requested("/page");
+        s.run_again().await;
+        assert_eq!(s.requested("/page"), before);
+        assert_eq!(s.results(&a).await[&page], "excluded");
+        assert_eq!(
+            s.problems().await,
+            [(b.clone(), vec![pair(&gone, "broken")])].into()
+        );
+
+        // 非公開にして公開し直しても、外したままにする。戻せば、また確かめる
+        s.post(&format!("/{a}/unpublish"), &json!({})).await;
+        s.run_again().await;
+        s.post(&format!("/{a}/publish"), &json!({"revision": 1})).await;
+        s.run_again().await;
+        assert_eq!((s.requested("/page"), &s.results(&a).await[&page][..]), (before, "excluded"));
+        let include = json!({"url": page, "excluded": false});
+        assert_eq!(s.call("PUT", &exclusion, &s.editor, &include).await.0, 204);
+        s.run_again().await;
+        assert_eq!(s.requested("/page"), before + 1);
+        assert_eq!(s.call("PUT", &exclusion, &s.editor, &exclude(&page)).await.0, 204);
+
+        // 直した版を公開したら、集め直しを待たずに知らせが消える
+        let fields = json!({"title": "t", "slug": "b", "body": {"type": "doc", "content": []}});
+        let path = format!("/entries/{b}/draft");
+        let (status, saved) = s
+            .call(
+                "PUT",
+                &path,
+                &s.editor,
+                &json!({"revision": 1, "fields": fields}),
+            )
+            .await;
+        assert_eq!(status, 200, "{saved}");
+        s.post(
+            &format!("/{b}/publish"),
+            &json!({"revision": saved["revision"]}),
+        )
+        .await;
+        assert!(s.problems().await.is_empty());
+        assert!(s.results(&b).await.is_empty());
+
+        // 監査ログに URL は書かない
+        let details: Vec<String> = sqlx::query_scalar(
+            "SELECT to_jsonb(a)::text FROM yomi.audit_log a WHERE action LIKE 'link_check.%'",
+        )
+        .fetch_all(&s.server.pool)
+        .await
+        .unwrap();
+        assert_eq!(details.len(), 4);
+        assert!(details.iter().all(|d| !d.contains("https:")), "{details:?}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn checks_can_be_requested_and_stopped() {
+    with_scratch(|app, migration| async move {
+        let s = stage(&app, &migration).await;
+        s.publish("a", &[s.url("/same")]).await;
+        // 予定の確かめを止める（変えるのはワークスペースの管理者だけ）
+        let path = "/link-checks/settings";
+        let off = json!({"intervalDays": null});
+        assert_eq!(s.call("PUT", path, &s.editor, &off).await.0, 403);
+        for bad in [json!({"intervalDays": 0}), json!({"intervalDays": 31})] {
+            assert_eq!(s.call("PUT", path, &s.root, &bad).await.0, 422, "{bad}");
+        }
+        assert_eq!(s.call("PUT", path, &s.root, &off).await.0, 200);
+        assert!(!s.tick(FAST).await);
+        assert_eq!(s.requested("/same"), 0);
+
+        // 止めていても、今すぐ確かめられる。1時間に1回まで
+        let overview = || async {
+            s.call("GET", "/link-checks", &s.editor, &Value::Null)
+                .await
+                .1
+        };
+        assert_eq!(
+            overview().await,
+            json!({"available": true, "intervalDays": null, "running": false, "nextRunAt": null})
+        );
+        assert_eq!(
+            s.call("POST", "/link-checks/run", &s.editor, &json!({}))
+                .await
+                .0,
+            202
+        );
+        assert_eq!(overview().await["running"], true);
+        assert_eq!(
+            s.call("POST", "/link-checks/run", &s.editor, &json!({}))
+                .await
+                .0,
+            429
+        );
+        s.run().await;
+        assert_eq!(s.requested("/same"), 1);
+        assert_eq!(overview().await["running"], false);
+        assert!(!s.tick(FAST).await);
+
+        // リンクを集められない間（移行待ちなど）も求めは残り、使えるようになったら動く
+        s.sql("UPDATE yomi.link_check_runs SET requested_at = now()")
+            .await;
+        s.schema_state("UPDATE yomi.workspaces SET schema_state = 'none'")
+            .await;
+        assert!(!s.tick(FAST).await);
+        s.schema_state("UPDATE yomi.workspaces SET schema_state = 'ok'")
+            .await;
+        assert!(!s.tick(FAST).await, "it waits before the next attempt");
+        s.sql("UPDATE yomi.link_check_runs SET retry_at = now()")
+            .await;
+        s.run().await;
+        assert_eq!(s.requested("/same"), 2);
+
+        // 予定を戻す
+        let (status, _) = s
+            .call("PUT", path, &s.root, &json!({"intervalDays": 30}))
+            .await;
+        assert_eq!(status, 200);
+        assert_eq!(overview().await["intervalDays"], 30);
     })
     .await;
 }

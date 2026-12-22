@@ -297,6 +297,11 @@ pub fn check_config(config: &Config) -> Report {
             "`link_check.host_interval_seconds` must be at least 1",
         ));
     }
+    if config.link_check.check_now_per_hour < 1 {
+        report.problems.push(Problem::fatal(
+            "`link_check.check_now_per_hour` must be at least 1",
+        ));
+    }
     report.problems.extend(check_jobs(
         &config.jobs,
         config.egress.request_timeout_seconds,

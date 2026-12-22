@@ -820,6 +820,12 @@
         "saved": "フックの秘密の登録",
         "deleted": "フックの秘密の削除"
       },
+      "link_check": {
+        "requested": "リンクの見張りを今すぐ開始",
+        "settings_changed": "リンクの見張りの間隔を変更",
+        "excluded": "リンクを見張りの対象から外す",
+        "included": "リンクを見張りの対象に戻す"
+      },
       "restore": {
         "settings_changed": "記事を復元できる日数を変更"
       },
@@ -1154,6 +1160,7 @@
       "reviewRejected": "差し戻し",
       "sourceCorrected": "原文が訂正された",
       "reviewExpired": "確認期限切れ",
+      "linkProblem": "リンクに問題がある",
       "sourceUpdated": "原文が更新された",
       "scheduleCancelled": "訂正で取り消された予約",
       "budgetExhausted": "予算切れ",
@@ -1167,6 +1174,7 @@
     },
     "scheduledAt": "予約: {at}",
     "correctedAt": "訂正: {at}",
+    "problemLinks": "問題のあるリンク: {n} 件（{at} から）",
     "dueAt": "期限: {at}",
     "budgetExhausted": "埋め込みの作成の予算が尽きました。上限を上げるか、次の期間（UTC）になるまで、新しい記事の検索用のデータは作られません。",
     "embeddingModelMissing": "このワークスペースが使っている埋め込みのモデルが、サーバーの設定にありません。切り替えを開始するまで、ベクトル検索は使えません。",

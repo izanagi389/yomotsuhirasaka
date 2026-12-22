@@ -7,8 +7,10 @@ pub mod hosts;
 pub mod judge;
 pub mod links;
 mod page;
+pub mod results;
 pub mod robots;
 pub mod runner;
+pub mod schedule;
 pub mod store;
 
 use std::time::Duration;

@@ -15,6 +15,7 @@ pub mod admin_entries;
 pub mod admin_hook_secrets;
 pub mod admin_import;
 pub mod admin_invitations;
+pub mod admin_link_checks;
 pub mod admin_locks;
 pub mod admin_media;
 pub mod admin_mfa;
@@ -793,6 +794,30 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/workspaces/{ws}/schedules", get(admin_scheduling::lists))
         .route("/workspaces/{ws}/todo", get(admin_todo::todo))
+        .route(
+            "/workspaces/{ws}/link-checks",
+            get(admin_link_checks::overview),
+        )
+        .route(
+            "/workspaces/{ws}/link-checks/settings",
+            put(admin_link_checks::put_settings),
+        )
+        .route(
+            "/workspaces/{ws}/link-checks/run",
+            post(admin_link_checks::run),
+        )
+        .route(
+            "/workspaces/{ws}/entries/{id}/link-checks",
+            get(admin_link_checks::entry),
+        )
+        .route(
+            "/workspaces/{ws}/entries/{id}/link-checks/confirm",
+            post(admin_link_checks::confirm),
+        )
+        .route(
+            "/workspaces/{ws}/entries/{id}/link-checks/exclusion",
+            put(admin_link_checks::exclusion),
+        )
         .route(
             "/workspaces/{ws}/entries/{id}/preview-tokens",
             post(admin_previews::issue),

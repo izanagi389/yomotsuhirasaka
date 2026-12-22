@@ -73,16 +73,18 @@ async function publishWithLinks(yomi: YomiClient, ws: WorkspaceFixture, urls: st
   return entry.id;
 }
 
-/** 見張りを今すぐ始め、記事のリンクがすべて確かめ終わるまで待つ（startedAfter より後に確かめた結果）。 */
+/** 見張りを今すぐ始め、記事のリンクがすべて確かめ終わるまで待つ（頼む前の結果と取り違えないように、確かめた時刻が変わるまで待つ）。 */
 async function checkNow(yomi: YomiClient, ws: WorkspaceFixture, entryId: string, urls: string[]): Promise<LinkCheckItem[]> {
-  const startedAfter = Date.now() - 1_000;
+  const previous = await yomi.linkChecksRaw(ws.editorSession, ws.id, entryId);
+  expectSuccess(previous, "見張りを始める前の結果");
+  const before = new Map(driver.linkCheck.read(previous).map((i) => [i.url, i.checkedAt]));
   expectSuccess(await yomi.checkLinksNowRaw(ws.editorSession, ws.id), "見張りを今すぐ始める");
   const deadline = Date.now() + CHECK_TIMEOUT_MS;
   for (;;) {
     const res = await yomi.linkChecksRaw(ws.editorSession, ws.id, entryId);
     expectSuccess(res, "記事の見張りの結果");
     const items = driver.linkCheck.read(res);
-    const done = urls.every((u) => items.some((i) => i.url === u && i.checkedAt !== null && Date.parse(i.checkedAt) >= startedAfter));
+    const done = urls.every((u) => items.some((i) => i.url === u && i.checkedAt !== null && i.checkedAt !== before.get(i.url)));
     if (done) return items;
     if (Date.now() > deadline) throw new Error(`見張りの結果がそろわない: ${JSON.stringify(items)}`);
     await sleep(1);

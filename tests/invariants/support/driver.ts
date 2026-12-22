@@ -403,6 +403,7 @@ export interface TodoItem {
     | "reviewRejected"
     | "sourceCorrected"
     | "reviewExpired"
+    | "linkProblem"
     | "sourceUpdated"
     | "scheduleCancelled";
   /** 記事の項目の記事（通知の項目は null）。 */

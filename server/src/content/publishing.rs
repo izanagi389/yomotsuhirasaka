@@ -21,6 +21,7 @@ use uuid::Uuid;
 use super::entries::{self, Draft};
 use super::unpublish_schedule::not_ended;
 use super::{acyclic, fields, groups, sections};
+use crate::link_check::links::{self, Link};
 use crate::schema::manifest::{ContentType, FieldType, Manifest};
 use crate::script::{Engine, Failure, Host};
 use crate::signing::{self, Signer};
@@ -609,6 +610,7 @@ pub async fn publish(
             locale: &draft.locale,
             number,
             prepared: &prepared,
+            links: links::in_published(manifest, ct, &prepared.fields),
             correction,
             affected,
             published_by,
@@ -683,6 +685,7 @@ pub async fn publish_prepared(
             locale: &locale,
             number,
             prepared,
+            links: links::in_published(manifest, ct, &prepared.fields),
             correction: false,
             affected: None,
             published_by,
@@ -701,6 +704,8 @@ struct NewVersion<'a> {
     locale: &'a str,
     number: i32,
     prepared: &'a Prepared,
+    /// 見張るリンク（本文にある外部へのリンク）。
+    links: Vec<Link>,
     correction: bool,
     affected: Option<(Vec<String>, bool)>,
     published_by: Uuid,
@@ -719,6 +724,7 @@ async fn insert_version(
         locale,
         number,
         prepared,
+        links,
         correction,
         affected,
         published_by,
@@ -784,6 +790,8 @@ async fn insert_version(
     .execute(&mut *conn)
     .await?;
     super::urls::record_dependencies(conn, entry_id, &prepared.dependencies).await?;
+    // 見張りの知らせを、今の公開中の版のリンクに合わせる（直したリンクの知らせは、ここで消える）
+    crate::link_check::store::replace_links(conn, &[(entry_id, version_id, links)]).await?;
     let previous_url = previous_url.filter(|p| *p != url);
     if let Some(from) = &previous_url {
         sqlx::query(
