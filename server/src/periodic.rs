@@ -22,6 +22,8 @@ pub enum Task {
     RelatedBatchScheduler,
     /// この機能より前に公開した版への署名（`signing_backfill`）。
     SigningBackfill,
+    /// リンクと引用元の見張り（`link_check::runner`）。
+    LinkCheck,
 }
 
 impl Task {
@@ -32,6 +34,7 @@ impl Task {
             Self::Alerts => "yomi:periodic:alerts",
             Self::RelatedBatchScheduler => "yomi:periodic:related_batch_scheduler",
             Self::SigningBackfill => "yomi:periodic:signing_backfill",
+            Self::LinkCheck => "yomi:periodic:link_check",
         }
     }
 }

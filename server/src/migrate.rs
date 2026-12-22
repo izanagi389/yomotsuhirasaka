@@ -305,6 +305,11 @@ pub const MIGRATIONS: &[(i32, &str, &str)] = &[
         "link_check_hosts",
         include_str!("../migrations/0062_link_check_hosts.sql"),
     ),
+    (
+        63,
+        "link_check_runs",
+        include_str!("../migrations/0063_link_check_runs.sql"),
+    ),
 ];
 
 /// 共通のスキーマの名前。
@@ -387,6 +392,8 @@ pub const TABLE_PRIVILEGES: &[(&str, &str)] = &[
     ("signing_keys", "SELECT, INSERT, UPDATE"),
     // 見張りの、同じホストへの間隔と robots.txt の覚え。しばらく使われていない行を消す
     ("link_check_hosts", "SELECT, INSERT, UPDATE, DELETE"),
+    // 見張りのワークスペースごとの予定（ワークスペースを消したときは外部キーで一緒に消える）
+    ("link_check_runs", "SELECT, INSERT, UPDATE"),
     ("audit_sinks", "SELECT, INSERT, UPDATE, DELETE"),
     ("audit_export_cursors", "SELECT, INSERT, UPDATE, DELETE"),
     ("alert_events", "SELECT, INSERT, UPDATE, DELETE"),
