@@ -197,6 +197,10 @@ async fn sweep(state: &AppState) {
     if let Err(e) = crate::rate_limit::sweep(&state.pool).await {
         tracing::error!("rate limit sweeper: {e:#}");
     }
+    // しばらく使われていない、見張りのホストの状態
+    if let Err(e) = crate::link_check::hosts::sweep(&state.pool).await {
+        tracing::error!("link check hosts sweeper: {e:#}");
+    }
     // 寿命の過ぎた回答キャッシュ
     if let Err(e) = crate::answer::cache::sweep(&state.pool).await {
         tracing::error!("answer cache sweeper: {e:#}");

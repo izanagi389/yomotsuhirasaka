@@ -1403,7 +1403,7 @@ export interface SignedContent {
 /**
  * リンクと引用元の見張りの、リンクごとの状態（M5）。
  * pending はまだ確かめていない、temporaryFailure は 429・5xx・タイムアウトなどの一時的な失敗、blocked は送信の仕組みが宛先を断った、
- * disallowedByRobots は robots.txt で禁じられていた、notHttps は HTTPS でないので確かめていない、excluded は編集者が見張りから外した。
+ * disallowedByRobots は robots.txt により確かめていない、refused は 401・403 などで相手に断られた、notHttps は HTTPS でないので確かめていない、excluded は編集者が見張りから外した。
  */
 export type LinkCheckStatus =
   | "pending"
@@ -1414,6 +1414,7 @@ export type LinkCheckStatus =
   | "temporaryFailure"
   | "blocked"
   | "disallowedByRobots"
+  | "refused"
   | "notHttps"
   | "excluded";
 
@@ -1434,6 +1435,7 @@ const LINK_CHECK_STATUSES: readonly LinkCheckStatus[] = [
   "temporaryFailure",
   "blocked",
   "disallowedByRobots",
+  "refused",
   "notHttps",
   "excluded",
 ];

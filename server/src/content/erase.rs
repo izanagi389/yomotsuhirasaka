@@ -150,7 +150,7 @@ pub struct Erased {
 }
 
 /// 記事の版の本文を消す（`version_id` が None なら記事のすべての版）。版のIDとメタデータは残す。
-/// 版を引用した回答キャッシュと、版と比べた矛盾の検知の結果も消す（どちらも本文の内容を含みうる。Q134）。
+/// 版を引用した回答キャッシュ、版と比べた矛盾の検知の結果、見張りのリンクも消す（どれも本文の内容を含みうる。Q134）。
 /// 消した版の数を返す。期間を過ぎた削除した記事の中身の削除（`content/restore.rs`）も使う。
 pub(super) async fn scrub_versions(
     conn: &mut PgConnection,
@@ -171,6 +171,7 @@ pub(super) async fn scrub_versions(
         crate::answer::cache::forget_version(conn, *id).await?;
         crate::assist::conflicts::forget_version(conn, *id).await?;
     }
+    crate::link_check::store::forget_entry(conn, entry_id, version_id).await?;
     Ok(versions.len())
 }
 
