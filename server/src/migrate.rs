@@ -300,6 +300,11 @@ pub const MIGRATIONS: &[(i32, &str, &str)] = &[
         "retired_signing_keys",
         include_str!("../migrations/0061_retired_signing_keys.sql"),
     ),
+    (
+        62,
+        "link_check_hosts",
+        include_str!("../migrations/0062_link_check_hosts.sql"),
+    ),
 ];
 
 /// 共通のスキーマの名前。
@@ -380,6 +385,8 @@ pub const TABLE_PRIVILEGES: &[(&str, &str)] = &[
     // 公開版の署名の鍵。初めて要るときに作り、入れ替えたら使い終えた日時を付ける。古い署名を確かめられるように消さない
     // （ワークスペースを消したときは外部キーで一緒に消える）
     ("signing_keys", "SELECT, INSERT, UPDATE"),
+    // 見張りの、同じホストへの間隔と robots.txt の覚え。しばらく使われていない行を消す
+    ("link_check_hosts", "SELECT, INSERT, UPDATE, DELETE"),
     ("audit_sinks", "SELECT, INSERT, UPDATE, DELETE"),
     ("audit_export_cursors", "SELECT, INSERT, UPDATE, DELETE"),
     ("alert_events", "SELECT, INSERT, UPDATE, DELETE"),

@@ -272,13 +272,24 @@ impl Default for EgressConfig {
 }
 
 /// リンクと引用元の見張り（06-corrections-and-freshness.md「リンクと引用元の見張り」）。
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct LinkCheckConfig {
     /// 見張りで接続を許す内部の宛先（書き方は `egress.internal_destination_exceptions` と同じ）。社内の文書サイトなど。
     /// 執筆者が書いたリンクで内部の宛先に接続しないよう、`egress` の2つの例外は見張りには効かない。
     /// ここに入れても、HTTPS でないリンクは確かめない。名前で書くと解決先のアドレスは確かめないので、できれば IP アドレスで書く。
     pub internal_destinations: Vec<String>,
+    /// 同じホストへの間隔（秒）。インスタンス全体で守る。1未満にはできない。
+    pub host_interval_seconds: u32,
+}
+
+impl Default for LinkCheckConfig {
+    fn default() -> Self {
+        Self {
+            internal_destinations: Vec::new(),
+            host_interval_seconds: 5,
+        }
+    }
 }
 
 /// 出口のプロキシ（Q128）。
