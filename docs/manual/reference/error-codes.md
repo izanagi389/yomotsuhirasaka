@@ -159,6 +159,10 @@
 | `version_is_published` | 409 | 公開中の版は抹消できません |
 | `translation_exists` | 409 | そのロケールの翻訳はすでにあります |
 | `no_source` | 409 | 元の記事がありません |
+| `invalid_link_check_settings` | 422 | リンクの見張りの間隔が正しくありません。1〜30日にするか、止めます |
+| `link_check_rate_limited` | 429 | 「今すぐ確かめる」の回数の上限です。時間をおいてやり直します |
+| `link_check_outdated` | 409 | 「確認した」を押す前に、リンクの状態が変わりました。今の状態を見てからやり直します |
+| `link_checks_unavailable` | 409 | 出口のプロキシの設定（`connect_by = "hostname"`）のため、リンクの見張りは動きません |
 
 ### メディア
 
