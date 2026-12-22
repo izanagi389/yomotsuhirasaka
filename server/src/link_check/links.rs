@@ -2,13 +2,13 @@
 
 use std::collections::BTreeMap;
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 use sha2::{Digest as _, Sha256};
 use url::Url;
 
 use super::hosts::Origin;
 use crate::content::groups;
-use crate::schema::manifest::{FieldType, Manifest};
+use crate::schema::manifest::{ContentType, FieldType, Manifest};
 
 /// 見張るリンク1件。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,8 +21,13 @@ pub struct Link {
 
 impl Link {
     pub fn hash(&self) -> [u8; 32] {
-        Sha256::digest(self.url.as_bytes()).into()
+        hash(&self.url)
     }
+}
+
+/// URL のハッシュ（`link_checks` の主キー）。
+pub fn hash(url: &str) -> [u8; 32] {
+    Sha256::digest(url.as_bytes()).into()
 }
 
 /// URL のテンプレートのホストに `{slug}` があるときに、代わりに入れて解釈するラベル。
@@ -68,12 +73,25 @@ impl OwnHosts {
 pub fn in_fields(
     manifest: &Manifest,
     content_type: &str,
-    fields: &Value,
+    fields: &Map<String, Value>,
     own: &OwnHosts,
 ) -> Vec<Link> {
-    let (Some(ct), Some(fields)) = (manifest.content_type(content_type), fields.as_object()) else {
-        return Vec::new();
-    };
+    manifest
+        .content_type(content_type)
+        .map(|ct| in_type(ct, fields, own))
+        .unwrap_or_default()
+}
+
+/// これから公開するフィールドの、見張るリンク。
+pub fn in_published(
+    manifest: &Manifest,
+    ct: &ContentType,
+    fields: &Map<String, Value>,
+) -> Vec<Link> {
+    in_type(ct, fields, &OwnHosts::of(manifest))
+}
+
+fn in_type(ct: &ContentType, fields: &Map<String, Value>, own: &OwnHosts) -> Vec<Link> {
     let mut hrefs = Vec::new();
     for leaf in groups::leaves(&ct.fields, fields) {
         if leaf.field.kind == FieldType::Richtext {
@@ -164,7 +182,7 @@ mod tests {
                 "https://other.site.example:8443/y",
             ]),
         });
-        let links = in_fields(&m, "post", &fields, &OwnHosts::of(&m));
+        let links = in_fields(&m, "post", fields.as_object().unwrap(), &OwnHosts::of(&m));
         let got: Vec<(&str, Option<&str>)> = links
             .iter()
             .map(|l| (l.url.as_str(), l.host.as_deref()))

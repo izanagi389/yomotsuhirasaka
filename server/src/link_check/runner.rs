@@ -13,7 +13,7 @@ use tokio::task::JoinSet;
 use uuid::Uuid;
 
 use super::page::Checked;
-use super::{links, page, store};
+use super::{links, page, schedule, store};
 use crate::content;
 use crate::egress::Egress;
 use crate::http::AppState;
@@ -24,8 +24,6 @@ use crate::workspace_db::{self, WorkspaceDb};
 const IDLE: Duration = Duration::from_secs(10);
 /// 確かめている途中の、次に見るまでの時間。
 const BUSY: Duration = Duration::from_secs(1);
-/// 1つのワークスペースの確かめの間隔（日）。
-const INTERVAL_DAYS: i32 = 7;
 /// リンクを集めるときに、1つのトランザクションで読む記事の数。
 const COLLECT_BATCH: i64 = 100;
 /// 1回の処理で確かめる URL の数と、そのうち1つのワークスペースの数。
@@ -63,30 +61,13 @@ pub fn spawn(state: AppState) {
 /// 予定の来たワークスペースの確かめを始め、途中のものを少し進める。まだ残りがあれば true。
 /// 1つのワークスペースの失敗で、ほかのワークスペースを止めない。
 pub async fn run_once(pool: &PgPool, egress: &Egress, host_interval: Duration) -> Result<bool> {
-    sqlx::query(
-        "INSERT INTO yomi.link_check_runs (workspace_id) SELECT id FROM yomi.workspaces
-         ON CONFLICT (workspace_id) DO NOTHING",
-    )
-    .execute(pool)
-    .await?;
-    let starting: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT workspace_id FROM yomi.link_check_runs
-         WHERE started_at IS NULL AND next_run_at <= now() ORDER BY next_run_at LIMIT 10",
-    )
-    .fetch_all(pool)
-    .await?;
-    for ws in starting {
+    for ws in schedule::starting(pool).await? {
         if let Err(e) = start(pool, ws).await {
             tracing::error!(workspace = %ws, "collecting links to check: {e:#}");
-            postpone(pool, ws).await?;
+            schedule::postpone(pool, ws).await?;
         }
     }
-    // 毎回違う順に見て、どのワークスペースも進むようにする
-    let running: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT workspace_id FROM yomi.link_check_runs WHERE started_at IS NOT NULL ORDER BY random()",
-    )
-    .fetch_all(pool)
-    .await?;
+    let running = schedule::running(pool).await?;
     let mut batch = Vec::new();
     for ws in &running {
         if batch.len() >= PER_TICK {
@@ -96,7 +77,7 @@ pub async fn run_once(pool: &PgPool, egress: &Egress, host_interval: Duration) -
             Ok(picked) => batch.extend(picked),
             Err(e) => {
                 tracing::error!(workspace = %ws, "choosing links to check: {e:#}");
-                postpone(pool, *ws).await?;
+                schedule::postpone(pool, *ws).await?;
             }
         }
     }
@@ -111,8 +92,9 @@ async fn start(pool: &PgPool, ws: Uuid) -> Result<()> {
         content::applied_schema(pool, ws).await?,
     ) else {
         // 移行待ちなど。後でまた試す
-        return postpone(pool, ws).await;
+        return schedule::postpone(pool, ws).await;
     };
+    let requested_at = schedule::requested_at(pool, ws).await?;
     let own = links::OwnHosts::of(&applied.manifest);
     let mut after = None;
     loop {
@@ -134,23 +116,7 @@ async fn start(pool: &PgPool, ws: Uuid) -> Result<()> {
     let mut tx = workspace_db::begin(pool, &db).await?;
     store::begin_run(&mut tx).await?;
     tx.commit().await?;
-    sqlx::query("UPDATE yomi.link_check_runs SET started_at = now() WHERE workspace_id = $1")
-        .bind(ws)
-        .execute(pool)
-        .await?;
-    Ok(())
-}
-
-/// 失敗したワークスペースを、1時間後にやり直す。
-async fn postpone(pool: &PgPool, ws: Uuid) -> Result<()> {
-    sqlx::query(
-        "UPDATE yomi.link_check_runs SET started_at = NULL, next_run_at = now() + interval '1 hour'
-         WHERE workspace_id = $1",
-    )
-    .bind(ws)
-    .execute(pool)
-    .await?;
-    Ok(())
+    schedule::begin(pool, ws, requested_at.as_deref()).await
 }
 
 /// 確かめる URL 1件。
@@ -169,28 +135,11 @@ async fn pick(pool: &PgPool, ws: Uuid) -> Result<Vec<Target>> {
     let mut due = store::due(&mut tx, PER_WORKSPACE).await?;
     tx.commit().await?;
     // 次の予定の時刻まで終わらない回は打ち切る（残りは、次の回で先に選ばれる）
-    let overdue: bool = sqlx::query_scalar(
-        "SELECT started_at + make_interval(days => $2) <= now()
-         FROM yomi.link_check_runs WHERE workspace_id = $1 AND started_at IS NOT NULL",
-    )
-    .bind(ws)
-    .bind(INTERVAL_DAYS)
-    .fetch_optional(pool)
-    .await?
-    .unwrap_or(false);
-    if overdue {
+    if schedule::overdue(pool, ws).await? {
         due.clear();
     }
     if due.is_empty() {
-        sqlx::query(
-            "UPDATE yomi.link_check_runs
-             SET next_run_at = GREATEST(now(), started_at + make_interval(days => $2)), started_at = NULL
-             WHERE workspace_id = $1",
-        )
-        .bind(ws)
-        .bind(INTERVAL_DAYS)
-        .execute(pool)
-        .await?;
+        schedule::finish(pool, ws).await?;
     }
     Ok(due
         .into_iter()

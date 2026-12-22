@@ -8,7 +8,7 @@
 //!   - 予約のやり直し中・レビュー待ち: 公開できる人
 //!   - 予約の失敗・訂正による取り消し: 予約した本人。差し戻し: 依頼した本人
 //!   - 未記入の訂正・確認期限切れ: 「訂正と鮮度」の権限を持つ人
-//!   - 原文の更新: 記事を編集できる人（執筆者以上）
+//!   - 原文の更新・リンクの問題（見張りの知らせ。記事ごとに1件）: 記事を編集できる人（執筆者以上）
 //!   - 管理者への通知（計画の15番）: そのワークスペースの管理者とサーバー管理者。そのワークスペースの、知らせる記録
 //!     （`audit_log.notify`）の直近7日の分で、その人がまだ「確認した」にしていないもの。インスタンス単位の通知は出さない
 //!     （サーバー管理者の画面に出す。INV-AUD-08）
@@ -16,7 +16,7 @@
 //!   - 埋め込みのモデルが設定にない（M3）: サーバー管理者。ワークスペースが使っているモデルが設定から消え、ベクトル検索が
 //!     使えない（`search::switch`。切り替えを開始するまで）
 //! - 優先度（上ほど先）: 管理者への通知 → 予算切れ・埋め込みのモデルが設定にない → 予約の失敗・やり直し中 → 自分が指定されたレビュー待ち → その他のレビュー待ち → 未記入の訂正 →
-//!   差し戻し → 原文の訂正 → 確認期限切れ → 原文の更新 → 訂正による予約の取り消し。同じ優先度の中では古いものが先。
+//!   差し戻し → 原文の訂正 → 確認期限切れ・リンクの問題 → 原文の更新 → 訂正による予約の取り消し。同じ優先度の中では古いものが先。
 //! - 読むだけで、監査ログには残さない。
 
 use std::collections::HashMap;
@@ -36,6 +36,7 @@ use crate::access::{Access, Permission, Role};
 use crate::audit::Entry;
 use crate::content::entries::{self, Summary};
 use crate::content::{corrections, freshness, reviews, scheduling, translations};
+use crate::link_check::results::{self, NoticedLink};
 use crate::notifications;
 use crate::workspace_db;
 
@@ -53,6 +54,7 @@ pub enum Kind {
     ReviewRejected,
     SourceCorrected,
     ReviewExpired,
+    LinkProblem,
     SourceUpdated,
     ScheduleCancelled,
 }
@@ -67,7 +69,7 @@ impl Kind {
             Kind::UnwrittenCorrection => 3,
             Kind::ReviewRejected => 4,
             Kind::SourceCorrected => 5,
-            Kind::ReviewExpired => 6,
+            Kind::ReviewExpired | Kind::LinkProblem => 6,
             Kind::SourceUpdated => 7,
             Kind::ScheduleCancelled => 8,
         }
@@ -96,6 +98,9 @@ pub struct Item {
     /// 予算切れの予算の種類（`embedding`）。
     #[serde(skip_serializing_if = "Option::is_none")]
     budget: Option<&'static str>,
+    /// リンクの問題（URL と状態）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    links: Option<Vec<NoticedLink>>,
 }
 
 #[derive(Serialize)]
@@ -119,6 +124,7 @@ struct Raw {
     request: Option<RequestView>,
     schedule: Option<ScheduleView>,
     version_id: Option<Uuid>,
+    links: Option<Vec<NoticedLink>>,
 }
 
 impl Raw {
@@ -130,6 +136,7 @@ impl Raw {
             request: None,
             schedule: None,
             version_id: None,
+            links: None,
         }
     }
 }
@@ -190,10 +197,13 @@ pub async fn todo(
     } else {
         (Vec::new(), Vec::new())
     };
-    let updated = if edit {
-        translations::updated(&mut tx).await?
+    let (updated, link_notices) = if edit {
+        (
+            translations::updated(&mut tx).await?,
+            results::notices(&mut tx).await?,
+        )
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
     let summaries: HashMap<Uuid, Summary> = entries::list(&mut tx, &applied.manifest)
         .await?
@@ -246,6 +256,11 @@ pub async fn todo(
     for e in expired {
         raw.push(Raw::new(Kind::ReviewExpired, e.entry_id, e.review_due_at));
     }
+    for n in link_notices {
+        let mut r = Raw::new(Kind::LinkProblem, n.entry_id, n.at);
+        r.links = Some(n.links);
+        raw.push(r);
+    }
     for u in updated {
         let kind = if u.corrected {
             Kind::SourceCorrected
@@ -286,6 +301,7 @@ pub async fn todo(
             version_id: None,
             notification: Some(n),
             budget: None,
+            links: None,
         })
         .collect()
     } else {
@@ -322,6 +338,7 @@ pub async fn todo(
                     version_id: None,
                     notification: None,
                     budget: Some(budget.as_str()),
+                    links: None,
                 });
             }
         }
@@ -336,6 +353,7 @@ pub async fn todo(
             version_id: None,
             notification: None,
             budget: None,
+            links: None,
         });
     }
     items.extend(raw.into_iter().filter_map(|r| {
@@ -349,6 +367,7 @@ pub async fn todo(
             version_id: r.version_id,
             notification: None,
             budget: None,
+            links: r.links,
         })
     }));
     Ok(Json(Todo { items }))

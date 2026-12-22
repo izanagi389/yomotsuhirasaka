@@ -524,6 +524,7 @@ export interface TodoItem {
     | "reviewRejected"
     | "sourceCorrected"
     | "reviewExpired"
+    | "linkProblem"
     | "sourceUpdated"
     | "scheduleCancelled";
   /** 記事（通知の項目は null）。 */
@@ -537,6 +538,8 @@ export interface TodoItem {
   notification?: import("~/utils/admin").AuditEntry;
   /** 予算切れの予算の種類。 */
   budget?: "embedding" | "visitor_answers" | "editor_assist";
+  /** 問題のあるリンク（linkProblem）。 */
+  links?: { url: string; status: string }[];
 }
 
 /** GET/PUT /workspaces/{ws}/entries/{id}/related（固定と除外は翻訳グループ。current は今返している一覧）。 */

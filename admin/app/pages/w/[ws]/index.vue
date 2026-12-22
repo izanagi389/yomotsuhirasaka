@@ -62,6 +62,7 @@ const TAB: Record<TodoItem["kind"], string | null> = {
   reviewRejected: "review",
   sourceCorrected: "translations",
   reviewExpired: "freshness",
+  linkProblem: null,
   sourceUpdated: "translations",
   scheduleCancelled: null,
 };
@@ -96,6 +97,8 @@ function detail(i: TodoItem): string {
       return t("todo.correctedAt", { at });
     case "reviewExpired":
       return t("todo.dueAt", { at });
+    case "linkProblem":
+      return t("todo.problemLinks", { n: i.links?.length ?? 0, at });
     case "sourceCorrected":
     case "sourceUpdated":
       return t("todo.sourcePublishedAt", { at });

@@ -270,6 +270,10 @@ pub const BASE_MIGRATIONS: &[(i32, &str)] = &[
         36,
         include_str!("../migrations/workspace/0036_link_checks.sql"),
     ),
+    (
+        37,
+        include_str!("../migrations/workspace/0037_link_check_notices.sql"),
+    ),
 ];
 
 /// 1つのワークスペースの土台のテーブルを、最新の版にそろえる。移行・ロールの作成用の接続で呼ぶ。

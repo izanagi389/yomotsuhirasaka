@@ -93,6 +93,11 @@ pub mod action {
     pub const ENTRY_PURGED: &str = "entry.purged";
     /// 削除した記事を復元できる日数を変えた。
     pub const RESTORE_SETTINGS_CHANGED: &str = "restore.settings_changed";
+    /// リンクと引用元の見張り。対象から外す・戻す操作の対象は記事のID（URL は本文の一部なので書かない）。
+    pub const LINK_CHECK_REQUESTED: &str = "link_check.requested";
+    pub const LINK_CHECK_SETTINGS_CHANGED: &str = "link_check.settings_changed";
+    pub const LINK_CHECK_EXCLUDED: &str = "link_check.excluded";
+    pub const LINK_CHECK_INCLUDED: &str = "link_check.included";
     pub const ENTRY_SETTINGS_CHANGED: &str = "entry.settings_changed";
     /// 関連記事の固定・除外の変更（M3）。
     pub const ENTRY_RELATED_CHANGED: &str = "entry.related_changed";

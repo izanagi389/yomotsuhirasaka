@@ -5,15 +5,13 @@ use crate::egress::EgressError;
 /// 名前解決・接続・TLS の失敗が、これだけ続いたらリンク切れとする。
 const BROKEN_AFTER: i32 = 2;
 
-/// リンクの状態（DB と管理APIの値は [`Status::as_str`]）。
+/// リンクの状態（DB の値は [`Status::as_str`]）。引用元が変わったかは、「確認した」が記事ごとなので `results` が求める。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
     Ok,
     Broken,
     /// リダイレクトした（たどらない。参考の知らせ）。
     Redirected,
-    /// 引用元のテキストが変わり、編集者がまだ確認していない。
-    Changed,
     TemporaryFailure,
     /// 送信の仕組みが宛先を断った（内部向けのアドレスなど）。
     Blocked,
@@ -29,7 +27,6 @@ impl Status {
             Self::Ok => "ok",
             Self::Broken => "broken",
             Self::Redirected => "redirected",
-            Self::Changed => "changed",
             Self::TemporaryFailure => "temporaryFailure",
             Self::Blocked => "blocked",
             Self::DisallowedByRobots => "disallowedByRobots",
@@ -113,29 +110,23 @@ pub struct Memory {
     pub failing: Option<(Failure, i32)>,
     /// 引用元のテキストのハッシュ（比べる基準）。
     pub content_hash: Option<[u8; 32]>,
-    /// 変化を見つけて、編集者がまだ確認していない。
+    /// 今回の確かめで、引用元のテキストが変わっていた。
     pub content_changed: bool,
 }
 
 impl Memory {
     /// 見たものから状態を決め、覚えを進める。
     pub fn next(mut self, seen: &Seen) -> (Status, Self) {
+        self.content_changed = false;
         let Seen::Failed(failure) = *seen else {
             self.failing = None;
             let status = match seen {
                 Seen::Page(hash) => {
                     // 初回の値を基準にし、変わったら知らせて、新しい値を基準にする
-                    if let (Some(old), Some(new)) = (&self.content_hash, hash)
-                        && old != new
-                    {
-                        self.content_changed = true;
-                    }
+                    self.content_changed =
+                        matches!((&self.content_hash, hash), (Some(old), Some(new)) if old != new);
                     self.content_hash = hash.or(self.content_hash);
-                    if self.content_changed {
-                        Status::Changed
-                    } else {
-                        Status::Ok
-                    }
+                    Status::Ok
                 }
                 Seen::Gone => Status::Broken,
                 Seen::Redirected => Status::Redirected,
@@ -204,21 +195,32 @@ mod tests {
     }
 
     #[test]
-    fn a_change_is_kept_until_confirmed() {
+    fn a_change_is_found_once() {
         let page = |b: u8| Seen::Page(Some([b; 32]));
+        let changes = |seen: &[Seen]| -> Vec<bool> {
+            let mut memory = Memory::default();
+            seen.iter()
+                .map(|s| {
+                    memory = std::mem::take(&mut memory).next(s).1;
+                    memory.content_changed
+                })
+                .collect()
+        };
+        // 新しい値を次の基準にする。失敗を挟んでも、基準は変えない
         assert_eq!(
-            run(&[page(1), page(1), page(2), page(2), TEMPORARY, page(2)]),
-            [
-                Status::Ok,
-                Status::Ok,
-                Status::Changed,
-                Status::Changed,
-                Status::TemporaryFailure,
-                Status::Changed
-            ]
+            changes(&[
+                page(1),
+                page(1),
+                page(2),
+                page(2),
+                TEMPORARY,
+                page(2),
+                page(1)
+            ]),
+            [false, false, true, false, false, false, true]
         );
         // HTML でない応答では比べず、基準も変えない
-        assert_eq!(run(&[page(1), Seen::Page(None), page(1)]), [Status::Ok; 3]);
+        assert_eq!(changes(&[page(1), Seen::Page(None), page(1)]), [false; 3]);
     }
 
     #[test]

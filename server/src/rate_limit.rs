@@ -2,7 +2,7 @@
 //! Q94, Q100, Q105, Q116, Q120, Q153）。
 //!
 //! 数えた回数の正本はDBの `yomi.rate_limits` に置き、プロセスをまたいで合計で数える（INV-HA-01）。1回のリクエストで
-//! 1回、DBの数えを1つ進める。区切り（1分か1日）は、最初に数えたときから始まる。
+//! 1回、DBの数えを1つ進める。区切り（1分・1時間・1日）は、最初に数えたときから始まる。
 //!
 //! - 数えるもののキーには必ずワークスペースIDを含めるので、あるワークスペースが上限に達しても、他のワークスペースは
 //!   制限されない（INV-TEN-03）。DBには、数えるものを並べた値のハッシュだけを書く（訪問者の識別子やIPアドレスは書かない）。
@@ -23,6 +23,7 @@ use uuid::Uuid;
 use crate::config::AnswerConfig;
 
 const MINUTE: Duration = Duration::from_secs(60);
+const HOUR: Duration = Duration::from_hours(1);
 const DAY: Duration = Duration::from_hours(24);
 /// メモリの写しの数がこれを超えたら、期限の切れたものを捨てる（捨てた後に残った数の2倍になるまでは、次の掃除をしない）。
 const PRUNE_THRESHOLD: usize = 50_000;
@@ -61,12 +62,15 @@ pub enum Subject {
     InvalidKeyIp(IpAddr),
     /// 接続元ごとの、メディアの配信の回数（1分あたり）。
     MediaIp(IpAddr),
+    /// ワークスペースごとの、リンクの見張りを今すぐ始める操作の回数（1時間あたり）。
+    LinkCheckNow(Uuid),
 }
 
 impl Subject {
     fn window(&self) -> Duration {
         match self {
             Self::Visitor { day: true, .. } => DAY,
+            Self::LinkCheckNow(_) => HOUR,
             _ => MINUTE,
         }
     }
@@ -102,7 +106,8 @@ impl Subject {
             Self::Workspace(a)
             | Self::AdminUser(a)
             | Self::AdminWorkspace(a)
-            | Self::QueryRegistration(a) => h.update(a.as_bytes()),
+            | Self::QueryRegistration(a)
+            | Self::LinkCheckNow(a) => h.update(a.as_bytes()),
             Self::Visitor {
                 workspace,
                 visitor,
@@ -135,6 +140,7 @@ impl Subject {
             Self::InvalidKeyIp(_) => 11,
             Self::MediaIp(_) => 12,
             Self::AdminEntranceUser { .. } => 13,
+            Self::LinkCheckNow(_) => 14,
         }
     }
 }
