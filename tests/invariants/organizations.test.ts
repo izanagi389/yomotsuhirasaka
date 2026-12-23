@@ -64,6 +64,7 @@ const CONTENT_OPERATIONS = new Set([
   "issuePreviewToken",
   "getQuestionLog",
   "deleteQuestionCandidate",
+  "deleteQuestionCandidates",
   "getUrlHistory",
 ]);
 

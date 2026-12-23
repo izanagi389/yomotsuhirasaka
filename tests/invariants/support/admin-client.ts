@@ -928,6 +928,9 @@ export function connectAdmin(baseUrl: string, todo: (what: string) => never): Yo
     op("deleteQuestionCandidate", true, "workspace", (auth, t, extras) =>
       request("DELETE", `${ADMIN}/workspaces/${t.workspaceId}/question-log/candidates/${"0".repeat(64)}`, { auth, extras }),
     ),
+    op("deleteQuestionCandidates", true, "workspace", (auth, t, extras) =>
+      request("POST", `${ADMIN}/workspaces/${t.workspaceId}/question-log/candidates/delete`, { auth, extras, body: { ids: ["0".repeat(64)] } }),
+    ),
     // 対象は存在しない版（舞台の版を壊さないため）
     op("eraseVersion", true, "workspace", (auth, t, extras) => eraseVersionRaw(auth, t.workspaceId, t.entryId, randomUUID(), [], extras)),
     op("getEraseCandidates", false, "workspace", async (auth, t, extras) => {

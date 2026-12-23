@@ -278,6 +278,10 @@ pub const BASE_MIGRATIONS: &[(i32, &str)] = &[
         38,
         include_str!("../migrations/workspace/0038_question_embeddings.sql"),
     ),
+    (
+        39,
+        include_str!("../migrations/workspace/0039_question_grouping.sql"),
+    ),
 ];
 
 /// 1つのワークスペースの土台のテーブルを、最新の版にそろえる。移行・ロールの作成用の接続で呼ぶ。

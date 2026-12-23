@@ -58,7 +58,7 @@ async fn assist_api_entrance() {
         // 構成案: 重い権限 viewQuestionLog（再認証）。候補がなければ 404。候補を消したら、構成案も消える
         let db = workspace_db::lookup(&server.pool, ws).await.unwrap().unwrap();
         let mut tx = workspace_db::begin(&server.pool, &db).await.unwrap();
-        log::change_settings(&mut tx, &log::SettingsChange { enabled: Some(true), retention_days: None }).await.unwrap().unwrap();
+        log::change_settings(&mut tx, &log::SettingsChange { enabled: Some(true), retention_days: None, group_similarity: None }).await.unwrap().unwrap();
         tx.commit().await.unwrap();
         log::record(&server.pool, &db, Outcome::NoInformation, "ja", Some(log::Unanswered { masked: "答えられなかった質問", embedding: None })).await.unwrap();
         // 閲覧の重い権限 viewQuestionLog は、管理者にも既定では付かない。管理者が自分に付ける
