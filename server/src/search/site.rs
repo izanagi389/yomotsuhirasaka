@@ -27,13 +27,14 @@ pub async fn search(
         query_budget: crate::budget::Kind::VisitorEmbedding,
     };
     let mut tx = workspace_db::begin_owned(&app.pool, db).await?;
-    let mut vector = Ok(None);
+    let mut embedding = Ok(None);
     if req.mode != Mode::Keyword && req.first > 0 {
         let masked = query::masked_query(req.text);
-        (tx, vector) = query::query_embedding(&services, db, tx, req.workspace_id, &masked).await?;
+        (tx, embedding) =
+            query::query_embedding(&services, db, tx, req.workspace_id, &masked).await?;
     }
-    let result = match vector {
-        Ok(vector) => query::search(&services, &mut tx, req, vector).await,
+    let result = match embedding {
+        Ok(embedding) => query::search(&services, &mut tx, req, embedding.map(|e| e.vector)).await,
         Err(e) => Err(e),
     };
     Ok((tx, result))

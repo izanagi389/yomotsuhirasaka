@@ -1,5 +1,7 @@
 //! 質問ログの管理API（`/api/admin/workspaces/{ws}/question-log`。M4）の結合テスト。
 //! 回答から質問ログへの記録と保存期間（INV-LOG-01, 02）は、約束のテスト `tests/invariants/question-log.test.ts` が確かめる。
+//! 質問の埋め込みがDBに残らないこと（INV-LOG-03, 04）は、約束のテストがDBを直接見てよい例外に入らないので、ここで確かめる
+//! （2026-12-23、持ち主の判断）。
 //!
 //! 環境変数 `YOMI_TEST_PG_SUPERUSER_URL` があるときだけ実行する。
 
@@ -9,7 +11,8 @@ use common::content::*;
 use common::server::*;
 use common::with_scratch;
 use serde_json::{Value, json};
-use yomi_server::answer::log::{self, Outcome};
+use yomi_server::answer::log::{self, Outcome, Unanswered};
+use yomi_server::search::query::QueryEmbedding;
 use yomi_server::workspace_db;
 
 fn parse(res: &Resp) -> Value {
@@ -36,7 +39,7 @@ async fn question_log_api() {
         let db = workspace_db::lookup(&server.pool, ws).await.unwrap().unwrap();
         let record = |outcome: Outcome, text: Option<&'static str>| {
             let (pool, db) = (&server.pool, &db);
-            async move { log::record(pool, db, outcome, "ja", text).await.unwrap() }
+            async move { log::record(pool, db, outcome, "ja", text.map(|masked| Unanswered { masked, embedding: None })).await.unwrap() }
         };
         let put = |s: &Login, body: Value| {
             let (server, settings, s) = (&server, settings.clone(), s.clone());
@@ -135,12 +138,109 @@ async fn question_text_stops_being_stored_at_the_limit() {
             .await
             .unwrap();
         tx.commit().await.unwrap();
-        log::record(&server.pool, &db, log::Outcome::NoInformation, "ja", Some("もう1件")).await.unwrap();
+        let embedding = QueryEmbedding { vector: vec![1.0, 0.0], model: ("mock-embed-2".into(), 2) };
+        log::record(&server.pool, &db, log::Outcome::NoInformation, "ja", Some(Unanswered { masked: "もう1件", embedding: Some(&embedding) })).await.unwrap();
         let mut tx = workspace_db::begin(&server.pool, &db).await.unwrap();
         let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM question_log").fetch_one(&mut *tx).await.unwrap();
         let counted: i64 = sqlx::query_scalar("SELECT COALESCE(sum(count), 0)::bigint FROM question_counts").fetch_one(&mut *tx).await.unwrap();
         tx.commit().await.unwrap();
         assert_eq!((rows, counted), (log::MAX_ROWS, 1));
+    })
+    .await;
+}
+
+/// 質問ログの行（質問文、埋め込み、モデル、次元数）。
+type Row = (String, Option<Vec<f32>>, Option<String>, Option<i32>);
+
+/// 質問の埋め込みは、質問ログが有効なワークスペースの答えられなかった質問にだけ残り、質問文と一緒に消える（INV-LOG-03, 04）。
+#[tokio::test]
+async fn question_embeddings_live_and_die_with_the_question() {
+    with_scratch(|app, migration| async move {
+        let server = start(config(&app, &migration)).await;
+        let (root, token) = root_with_deploy_token(&server).await;
+        assert_eq!(deploy(&server, &token, "blog", &blog_manifest(), "").await.status, 200);
+        let ws = workspace_with_template(&server, &root, "A", "blog").await;
+        let db = workspace_db::lookup(&server.pool, ws).await.unwrap().unwrap();
+        let ask = |masked: &'static str, vector: Option<[f32; 2]>| {
+            let (pool, db) = (&server.pool, &db);
+            async move {
+                let embedding = vector.map(|v| QueryEmbedding { vector: v.to_vec(), model: ("mock-embed-2".into(), 2) });
+                let question = Unanswered { masked, embedding: embedding.as_ref() };
+                log::record(pool, db, Outcome::NoInformation, "ja", Some(question)).await.unwrap();
+            }
+        };
+        let enable = |enabled: bool| {
+            let (pool, db) = (&server.pool, &db);
+            async move {
+                let mut tx = workspace_db::begin(pool, db).await.unwrap();
+                let change = log::SettingsChange { enabled: Some(enabled), retention_days: Some(7) };
+                log::change_settings(&mut tx, &change).await.unwrap().unwrap();
+                tx.commit().await.unwrap();
+            }
+        };
+        // 残っている行（古い順）
+        let rows = || {
+            let (pool, db) = (&server.pool, &db);
+            async move {
+                let mut tx = workspace_db::begin(pool, db).await.unwrap();
+                let rows: Vec<Row> = sqlx::query_as(
+                    "SELECT question, embedding, embedding_model, embedding_dimensions FROM question_log ORDER BY asked_at, question",
+                )
+                .fetch_all(&mut *tx)
+                .await
+                .unwrap();
+                tx.commit().await.unwrap();
+                rows
+            }
+        };
+        let kept = |q: &str, v: [f32; 2]| -> Row { (q.into(), Some(v.to_vec()), Some("mock-embed-2".into()), Some(2)) };
+        let bare = |q: &str| -> Row { (q.into(), None, None, None) };
+
+        // 無効（既定）のあいだは、埋め込みも残らない（INV-LOG-03）
+        ask("無効のときの質問", Some([1.0, 0.0])).await;
+        assert_eq!(rows().await, vec![]);
+
+        // 有効にすると、質問文と一緒に残る。埋め込みを作れなかった質問は、文だけが残る
+        enable(true).await;
+        ask("質問 a", Some([0.6, 0.8])).await;
+        ask("質問 b", None).await;
+        assert_eq!(rows().await, vec![kept("質問 a", [0.6, 0.8]), bare("質問 b")]);
+
+        // 同じ質問では、いちばん新しい行だけが持つ。新しい行に埋め込みがなければ、前の行のものを残す
+        ask("質問 A", Some([0.8, 0.6])).await;
+        ask("質問 a", None).await;
+        let expected = vec![bare("質問 a"), bare("質問 b"), kept("質問 A", [0.8, 0.6]), bare("質問 a")];
+        assert_eq!(rows().await, expected);
+
+        // 候補を消すと、同じ質問の行が埋め込みごと消える
+        let mut tx = workspace_db::begin(&server.pool, &db).await.unwrap();
+        let key: String = sqlx::query_scalar("SELECT key FROM question_log WHERE embedding IS NOT NULL").fetch_one(&mut *tx).await.unwrap();
+        assert!(log::delete_candidate(&mut tx, &key).await.unwrap());
+        tx.commit().await.unwrap();
+        assert_eq!(rows().await, vec![bare("質問 b")]);
+
+        // 答えられなかった質問のほかの結果では、渡されても残さない
+        let embedding = QueryEmbedding { vector: vec![1.0, 0.0], model: ("mock-embed-2".into(), 2) };
+        for outcome in [Outcome::Answered, Outcome::Refused, Outcome::Error] {
+            let question = Unanswered { masked: "ほかの結果", embedding: Some(&embedding) };
+            log::record(&server.pool, &db, outcome, "ja", Some(question)).await.unwrap();
+        }
+        assert_eq!(rows().await, vec![bare("質問 b")]);
+        ask("質問 b", Some([0.6, 0.8])).await;
+
+        // 保存期間を過ぎた質問は、埋め込みごと消える。期間の内側の質問の埋め込みは残る（INV-LOG-04）
+        let mut tx = workspace_db::begin(&server.pool, &db).await.unwrap();
+        sqlx::query("UPDATE question_log SET asked_at = now() - interval '8 days'").execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+        ask("新しい質問", Some([0.0, 1.0])).await;
+        assert_eq!(log::sweep(&server.pool).await.unwrap(), 2);
+        assert_eq!(rows().await, vec![kept("新しい質問", [0.0, 1.0])]);
+
+        // 無効にしたら、すぐに埋め込みごと消える。その後の質問の埋め込みも残らない
+        enable(false).await;
+        assert_eq!(rows().await, vec![]);
+        ask("もう一度無効のときの質問", Some([1.0, 0.0])).await;
+        assert_eq!(rows().await, vec![]);
     })
     .await;
 }

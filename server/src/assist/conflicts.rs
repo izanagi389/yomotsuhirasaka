@@ -476,7 +476,7 @@ pub(crate) async fn nearby(
     let mut fragments: Vec<Fragment> = Vec::new();
     let mut seen: HashSet<(Uuid, String)> = HashSet::new();
     for section in sections {
-        let (held, vector) = search::query_embedding(&services, db, tx, ws, section).await?;
+        let (held, embedding) = search::query_embedding(&services, db, tx, ws, section).await?;
         tx = held;
         let found = search::fragments(
             &services,
@@ -486,7 +486,7 @@ pub(crate) async fn nearby(
             locale,
             per_section * 3,
             MIN_SIMILARITY,
-            vector?,
+            embedding?.as_ref().map(|e| e.vector.as_slice()),
         )
         .await?;
         let mut taken = 0;

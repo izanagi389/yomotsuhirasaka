@@ -1,9 +1,11 @@
 //! 質問ログと「書くべき記事の候補」（09-qa-chatbot.md「質問ログ」、Q14, Q20、INV-LOG-01, 02）。
 //!
 //! - ワークスペースごとのオプトイン（既定は無効）。無効なら質問文はどこにも保存しない（INV-LOG-01）。
-//! - 有効なときに保存するのは、答えられなかった（「情報なし」になった）質問の、マスクした文・ロケール・時刻だけ。
+//! - 有効なときに保存するのは、答えられなかった（「情報なし」になった）質問の、マスクした文・その埋め込み・ロケール・時刻だけ。
 //!   答えた質問（回答キャッシュから返したものを含む）・拒否した質問・エラーは、日ごとの件数だけを残す。
 //!   訪問者の識別子やIPアドレスは持たない。
+//! - 埋め込みは、似た質問をまとめるために、回答のときに作ったものを質問文と同じ行に残す。質問文を消すと、一緒に消える
+//!   （INV-LOG-03, 04）。
 //! - 保存期間を過ぎたものは、常駐の掃除（[`sweep`]）で消す。読むときも期間で絞る（INV-LOG-02）。
 //! - 無効にしたら、残っている質問文をすぐに消す（オプトアウトをすぐ反映する）。
 //! - 同じ質問（回答キャッシュと同じ正規化）をまとめて、件数の多い順に「書くべき記事の候補」にする。
@@ -17,6 +19,7 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use super::cache;
+use crate::search::query::QueryEmbedding;
 use crate::workspace_db::{self, WorkspaceDb};
 
 /// ワークスペースごとの、質問の文の件数の上限。
@@ -50,14 +53,21 @@ impl Outcome {
     }
 }
 
-/// 回答の結果を記録する（自分の短いトランザクションで）。`masked` は答えられなかった質問のマスクした文で、
+/// 答えられなかった質問（マスクした文と、回答のときに作れていればその文の埋め込み）。
+#[derive(Clone, Copy)]
+pub struct Unanswered<'a> {
+    pub masked: &'a str,
+    pub embedding: Option<&'a QueryEmbedding>,
+}
+
+/// 回答の結果を記録する（自分の短いトランザクションで）。`unanswered` は答えられなかった質問で、
 /// 質問ログが有効なときだけ保存する（ほかの結果では渡さない）。
 pub async fn record(
     pool: &PgPool,
     db: &WorkspaceDb,
     outcome: Outcome,
     locale: &str,
-    masked: Option<&str>,
+    unanswered: Option<Unanswered<'_>>,
 ) -> Result<()> {
     let mut tx = workspace_db::begin(pool, db).await?;
     sqlx::query(
@@ -68,7 +78,7 @@ pub async fn record(
     .execute(&mut *tx)
     .await?;
     if outcome == Outcome::NoInformation
-        && let Some(text) = masked
+        && let Some(question) = unanswered
     {
         // 設定の行を共有ロックで読む。無効にする操作（行の更新と記録の削除を1つのトランザクションで行う）と順番を決め、
         // 無効にした後に質問文が残らないようにする（無効にする操作が先なら、ここは確定を待って無効を読む。こちらが先なら、
@@ -84,18 +94,47 @@ pub async fn record(
                 .fetch_one(&mut *tx)
                 .await?;
         if enabled && !full {
-            sqlx::query(
-                "INSERT INTO question_log (id, key, question, locale) VALUES ($1, $2, $3, $4)",
-            )
-            .bind(Uuid::new_v4())
-            .bind(key(text))
-            .bind(text)
-            .bind(locale)
-            .execute(&mut *tx)
-            .await?;
+            insert(&mut tx, locale, question).await?;
         }
     }
     tx.commit().await?;
+    Ok(())
+}
+
+/// 答えられなかった質問を1件加える。
+///
+/// 埋め込みがあれば、同じ質問の前の行の埋め込みは外し、後から消える新しい行に持たせる（同じ文の埋め込みを何度も
+/// 持たないため）。なければ、前の行の埋め込みをそのまま残す（その行が保存期間を過ぎたら、一緒に消える）。
+async fn insert(conn: &mut PgConnection, locale: &str, question: Unanswered<'_>) -> Result<()> {
+    let key = key(question.masked);
+    let dimensions = question
+        .embedding
+        .map(|e| i32::try_from(e.model.1))
+        .transpose()?;
+    if question.embedding.is_some() {
+        sqlx::query(
+            "UPDATE question_log
+             SET embedding = NULL, embedding_model = NULL, embedding_dimensions = NULL
+             WHERE key = $1 AND embedding IS NOT NULL",
+        )
+        .bind(&key)
+        .execute(&mut *conn)
+        .await?;
+    }
+    sqlx::query(
+        "INSERT INTO question_log
+           (id, key, question, locale, embedding, embedding_model, embedding_dimensions)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(&key)
+    .bind(question.masked)
+    .bind(locale)
+    .bind(question.embedding.map(|e| e.vector.as_slice()))
+    .bind(question.embedding.map(|e| e.model.0.as_str()))
+    .bind(dimensions)
+    .execute(&mut *conn)
+    .await?;
     Ok(())
 }
 
