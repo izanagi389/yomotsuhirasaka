@@ -29,6 +29,7 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use super::access::{self, Audience};
+use super::switch::ModelId;
 use crate::budget::{self, Embedded};
 use crate::config::{Config, LlmConfig};
 use crate::db::Ident;
@@ -327,7 +328,7 @@ pub async fn fragments(
     k: usize,
     min_similarity: f64,
     // `query_embedding` で先に作った質問文の埋め込み
-    vector: Option<Vec<f32>>,
+    vector: Option<&[f32]>,
 ) -> Result<Vec<Fragment>> {
     if k == 0 || masked.trim().is_empty() {
         return Ok(Vec::new());
@@ -369,7 +370,7 @@ pub async fn fragments(
     let mut vector_rows = Vec::new();
     let mut keyword_rows = Vec::new();
     for target in &targets {
-        if let (Some((llm_config, _, vs)), Some(vector)) = (&vector_setup, &vector) {
+        if let (Some((llm_config, _, vs)), Some(vector)) = (&vector_setup, vector) {
             vector_rows.extend(
                 vector_candidates(tx, target, vs, llm_config, vector, limit)
                     .await?
@@ -492,6 +493,12 @@ pub fn masked_query(text: &str) -> String {
     crate::mask::mask(&text)
 }
 
+/// 検索語（質問文）の埋め込みと、それを作ったモデル（ログに出さないよう、`Debug` は付けない）。
+pub struct QueryEmbedding {
+    pub vector: Vec<f32>,
+    pub model: ModelId,
+}
+
 /// 検索語の埋め込みを、DBの接続を持たずに作る。受け取ったトランザクションを閉じ、終わったら新しく開いて返す。
 ///
 /// 埋め込みの呼び出しは、予算の確保で別の接続を取り、外部の応答も待つ。接続を持ったまま待つと、同時の検索だけで
@@ -502,7 +509,10 @@ pub async fn query_embedding(
     mut tx: Transaction<'static, Postgres>,
     workspace_id: Uuid,
     masked: &str,
-) -> Result<(Transaction<'static, Postgres>, Result<Option<Vec<f32>>>)> {
+) -> Result<(
+    Transaction<'static, Postgres>,
+    Result<Option<QueryEmbedding>>,
+)> {
     if masked.trim().is_empty() {
         return Ok((tx, Ok(None)));
     }
@@ -515,9 +525,16 @@ pub async fn query_embedding(
         return Ok((tx, Ok(None)));
     };
     tx.rollback().await?;
-    let vector = query_vector(services, workspace_id, &llm_config, egress, masked).await;
+    let embedding = query_vector(services, workspace_id, &llm_config, egress, masked)
+        .await
+        .map(|vector| {
+            vector.map(|vector| QueryEmbedding {
+                vector,
+                model: (llm_config.embedding_model, llm_config.embedding_dimensions),
+            })
+        });
     let tx = crate::workspace_db::begin_owned(services.pool, db).await?;
-    Ok((tx, vector))
+    Ok((tx, embedding))
 }
 
 /// 検索語の埋め込み（キャッシュになければ、予算の範囲で作る）。予算が尽きていれば None。

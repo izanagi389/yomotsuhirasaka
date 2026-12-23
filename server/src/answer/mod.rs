@@ -215,9 +215,19 @@ struct Grounds {
     /// 記事ごとの（公開URL、公開中の版、最終確認日、確認期限切れか）。
     entries: HashMap<Uuid, (Option<String>, Uuid, Option<String>, bool)>,
     no_information: String,
+    /// 質問文の埋め込み（作れなかったときは None）。
+    embedding: Option<search::QueryEmbedding>,
 }
 
 impl Grounds {
+    /// 質問ログに残す、答えられなかった質問。
+    fn unanswered<'a>(&'a self, masked: &'a str) -> log::Unanswered<'a> {
+        log::Unanswered {
+            masked,
+            embedding: self.embedding.as_ref(),
+        }
+    }
+
     fn source(&self, n: usize) -> Option<Source> {
         let f = self.fragments.get(n.checked_sub(1)?)?;
         let (url, version_id, last, expired) = self.entries.get(&f.entry_id)?.clone();
@@ -383,7 +393,13 @@ async fn run(app: &AppState, req: &Request, out: &Out) -> Result<(), Refusal> {
                 sources: Vec::new(),
             }))
             .await;
-        note(app, req, log::Outcome::NoInformation, Some(&masked)).await;
+        note(
+            app,
+            req,
+            log::Outcome::NoInformation,
+            Some(grounds.unanswered(&masked)),
+        )
+        .await;
         if let Some(t) = trace {
             let _ = out.send(Ok(Event::Trace(Box::new(t)))).await;
         }
@@ -533,7 +549,13 @@ async fn run(app: &AppState, req: &Request, out: &Out) -> Result<(), Refusal> {
     };
     // 質問ログ（答えられなかった質問だけ文を残す）と日ごとの件数。最終判定を送る前に記録する
     if answer.status == Status::NoInformation {
-        note(app, req, log::Outcome::NoInformation, Some(&masked)).await;
+        note(
+            app,
+            req,
+            log::Outcome::NoInformation,
+            Some(grounds.unanswered(&masked)),
+        )
+        .await;
     } else {
         note(app, req, log::Outcome::Answered, None).await;
     }
@@ -556,12 +578,17 @@ fn note_declaration(trace: Option<&mut Trace>, step: &Step) {
 }
 
 /// 回答の結果を質問ログに記録する。記録できなくても、回答は返す（ログには質問文を出さない）。
-async fn note(app: &AppState, req: &Request, outcome: log::Outcome, masked: Option<&str>) {
+async fn note(
+    app: &AppState,
+    req: &Request,
+    outcome: log::Outcome,
+    unanswered: Option<log::Unanswered<'_>>,
+) {
     // テストのときは、質問文も件数も残さない
     if req.test.is_some() {
         return;
     }
-    if let Err(e) = log::record(&app.pool, &req.db, outcome, &req.locale, masked).await {
+    if let Err(e) = log::record(&app.pool, &req.db, outcome, &req.locale, unanswered).await {
         tracing::warn!(workspace = %req.workspace_id, "question log record failed: {e:#}");
     }
 }
@@ -684,8 +711,9 @@ async fn grounds(app: &AppState, req: &Request, masked: &str) -> Result<Grounds>
         cache: &app.search_cache,
         query_budget: Kind::VisitorEmbedding,
     };
-    let (mut tx, vector) =
+    let (mut tx, embedding) =
         search::query_embedding(&services, &req.db, tx, req.workspace_id, masked).await?;
+    let embedding = embedding?;
     let fragments = search::fragments(
         &services,
         &mut tx,
@@ -694,7 +722,7 @@ async fn grounds(app: &AppState, req: &Request, masked: &str) -> Result<Grounds>
         &req.locale,
         FRAGMENTS,
         MIN_SIMILARITY,
-        vector?,
+        embedding.as_ref().map(|e| e.vector.as_slice()),
     )
     .await?;
     let mut entries = HashMap::new();
@@ -743,6 +771,7 @@ async fn grounds(app: &AppState, req: &Request, masked: &str) -> Result<Grounds>
         fragments,
         entries,
         no_information: no_information.unwrap_or_else(|| NO_INFORMATION_FALLBACK.to_owned()),
+        embedding,
     })
 }
 

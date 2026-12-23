@@ -60,7 +60,7 @@ async fn assist_api_entrance() {
         let mut tx = workspace_db::begin(&server.pool, &db).await.unwrap();
         log::change_settings(&mut tx, &log::SettingsChange { enabled: Some(true), retention_days: None }).await.unwrap().unwrap();
         tx.commit().await.unwrap();
-        log::record(&server.pool, &db, Outcome::NoInformation, "ja", Some("答えられなかった質問")).await.unwrap();
+        log::record(&server.pool, &db, Outcome::NoInformation, "ja", Some(log::Unanswered { masked: "答えられなかった質問", embedding: None })).await.unwrap();
         // 閲覧の重い権限 viewQuestionLog は、管理者にも既定では付かない。管理者が自分に付ける
         create_user(&server.pool, "admin@example.test", false).await;
         add_member(&server, ws, "admin@example.test", "admin").await;
