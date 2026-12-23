@@ -931,6 +931,9 @@ export function connectAdmin(baseUrl: string, todo: (what: string) => never): Yo
     op("deleteQuestionCandidates", true, "workspace", (auth, t, extras) =>
       request("POST", `${ADMIN}/workspaces/${t.workspaceId}/question-log/candidates/delete`, { auth, extras, body: { ids: ["0".repeat(64)] } }),
     ),
+    op("startQuestionReembedding", true, "workspace", (auth, t, extras) =>
+      request("POST", `${ADMIN}/workspaces/${t.workspaceId}/question-log/reembedding`, { auth, extras }),
+    ),
     // 対象は存在しない版（舞台の版を壊さないため）
     op("eraseVersion", true, "workspace", (auth, t, extras) => eraseVersionRaw(auth, t.workspaceId, t.entryId, randomUUID(), [], extras)),
     op("getEraseCandidates", false, "workspace", async (auth, t, extras) => {

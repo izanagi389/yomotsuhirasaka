@@ -163,6 +163,8 @@ pub mod action {
     pub const QUESTION_LOG_VIEWED: &str = "question_log.viewed";
     /// 質問ログの候補を消した。
     pub const QUESTION_LOG_CANDIDATE_DELETED: &str = "question_log.candidate_deleted";
+    /// 質問の埋め込みの作り直しを始めた（詳細は、始めたときの件数とトークン数の見積もり）。
+    pub const QUESTION_LOG_REEMBEDDING_STARTED: &str = "question_log.reembedding_started";
     /// 埋め込みモデルの切り替えを始めた・再開した（サーバー管理者。インスタンス全体の記録）。
     pub const EMBEDDING_SWITCH_STARTED: &str = "embedding_switch.started";
     /// 関連記事の一括再計算を今すぐ始めた（M3。公開の操作と同じく、サーバー管理者が操作したときだけ）。

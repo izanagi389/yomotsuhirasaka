@@ -7,6 +7,7 @@
 //! | GET | /api/admin/workspaces/{ws}/question-log | 候補（同じ質問をまとめたもの）、似た候補のまとまり、直近の日ごとの件数 | 重い権限 viewQuestionLog を持つ人（再認証） |
 //! | DELETE | /api/admin/workspaces/{ws}/question-log/candidates/{id} | 候補（同じ質問の記録すべて）を消す | 同上（再認証） |
 //! | POST | /api/admin/workspaces/{ws}/question-log/candidates/delete | 候補を `ids`（1000件まで）でまとめて消す。まとまりは見るたびに計算するので、画面で見ていた質問だけが消えるように、まとまりではなく質問を指定する | 同上（再認証） |
+//! | POST | /api/admin/workspaces/{ws}/question-log/reembedding | 今のモデルの埋め込みがない質問の埋め込みを、裏で作る（`answer::reembed`）。見積もりは、質問ログの応答の `reembedding`。作るものがなければ 409 | 同上（再認証） |
 //!
 //! - 質問ログの閲覧は重い操作なので、再認証を求め、見るたびに監査ログに残す（11-permissions-and-audit.md、13-security.md）。
 //! - 監査ログには、質問文を書かない（原則7）。
@@ -14,7 +15,7 @@
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
 
 use super::AppState;
@@ -25,7 +26,8 @@ use super::extract::{AuthSession, JsonBody};
 use crate::access::{self, Permission};
 use crate::answer::groups::MAX_QUESTIONS;
 use crate::answer::log::{self, Settings, SettingsChange, View};
-use crate::audit::action;
+use crate::answer::reembed;
+use crate::audit::{self, action};
 use crate::auth::session;
 use crate::search::switch;
 use crate::workspace_db;
@@ -119,9 +121,7 @@ pub async fn view(
             None
         });
     let mut tx = workspace_db::begin(&state.pool, &db).await?;
-    let model = switch::serving(embedding.as_ref().map(|s| &s.llm), &mut tx)
-        .await?
-        .map(|c| (c.embedding_model, c.embedding_dimensions));
+    let model = switch::serving(embedding.as_ref().map(|s| &s.llm), &mut tx).await?;
     let stored = log::read(&mut tx, model.as_ref()).await?;
     workspace_db::audit(
         &mut tx,
@@ -133,13 +133,64 @@ pub async fn view(
     )
     .await?;
     tx.commit().await.map_err(anyhow::Error::from)?;
+    let reembedding = reembed::status(&state.pool, ws, model.as_ref(), &stored).await?;
     let out = tokio::task::spawn_blocking(move || {
         let _slot = slot;
-        stored.into_view()
+        stored.into_view(reembedding)
     })
     .await
     .map_err(anyhow::Error::from)?;
     Ok(Json(out))
+}
+
+#[derive(Serialize)]
+pub struct Started {
+    /// 新しくジョブを積んだか（同じワークスペースの作り直しが待っている・実行中なら false）。
+    queued: bool,
+}
+
+pub async fn start_reembedding(
+    State(state): State<AppState>,
+    AuthSession(current): AuthSession,
+    Path(ws): Path<String>,
+) -> Result<(StatusCode, Json<Started>), ApiError> {
+    let ws = parse(&ws)?;
+    holder(&state, &current, ws, Permission::ViewQuestionLog).await?;
+    if !current.reauth_fresh {
+        return Err(ApiError::reauth_required());
+    }
+    let db = db(&state, ws).await?;
+    let (model, stored) = reembed::load(&state, &db, ws).await?;
+    let estimate = reembed::status(&state.pool, ws, model.as_ref(), &stored)
+        .await?
+        .filter(|r| r.questions > 0)
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::CONFLICT,
+                "nothing_to_reembed",
+                "There are no questions that need new embeddings.",
+            )
+        })?;
+    // 積むのと監査ログの記録は、一緒に確定する（どちらも共通のスキーマ）
+    let mut tx = state.pool.begin().await.map_err(anyhow::Error::from)?;
+    let queued = reembed::enqueue(&mut *tx, &state.keys, ws).await?;
+    if queued {
+        audit::record_full(
+            &mut *tx,
+            Some(ws),
+            Some(current.user_id),
+            action::QUESTION_LOG_REEMBEDDING_STARTED,
+            &[],
+            false,
+            Some(&serde_json::json!({
+                "questions": estimate.questions,
+                "estimatedTokens": estimate.estimated_tokens,
+            })),
+        )
+        .await?;
+    }
+    tx.commit().await.map_err(anyhow::Error::from)?;
+    Ok((StatusCode::ACCEPTED, Json(Started { queued })))
 }
 
 pub async fn delete_candidate(

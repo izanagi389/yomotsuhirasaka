@@ -65,6 +65,7 @@ const CONTENT_OPERATIONS = new Set([
   "getQuestionLog",
   "deleteQuestionCandidate",
   "deleteQuestionCandidates",
+  "startQuestionReembedding",
   "getUrlHistory",
 ]);
 

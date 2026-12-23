@@ -94,6 +94,14 @@ pub async fn run_once(state: &AppState) -> Result<bool> {
                     Outcome::Retry("internal_error")
                 })
         }
+        (Some(payload), crate::answer::reembed::JOB_KIND) => {
+            crate::answer::reembed::run(state, payload)
+                .await
+                .unwrap_or_else(|e| {
+                    tracing::error!(job_id = %job.id, "question re-embedding: {e:#}");
+                    Outcome::Retry("internal_error")
+                })
+        }
         (Some(payload), crate::assist::conflicts::JOB_KIND) => {
             crate::assist::conflicts::run(state, payload)
                 .await

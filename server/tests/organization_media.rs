@@ -216,7 +216,7 @@ async fn media_uploaded_before_the_migration_is_counted() {
         .await
         .unwrap();
         sqlx::query(sqlx::AssertSqlSafe(format!(
-            "ALTER TABLE ws_{}.question_log_settings DROP COLUMN group_similarity",
+            "ALTER TABLE ws_{}.question_log_settings DROP COLUMN group_similarity, DROP COLUMN reembedding_stopped",
             ws.simple()
         )))
         .execute(&server.state.migration)
