@@ -4,7 +4,7 @@
 //! |---|---|---|---|
 //! | GET | /api/admin/workspaces/{ws}/question-log/settings | 有効か・保存期間・似た質問をまとめる近さの基準 | ワークスペースの管理者・サーバー管理者 |
 //! | PUT | /api/admin/workspaces/{ws}/question-log/settings | 書いた項目だけを変える。無効にしたら、残っている質問文をすぐに消す | 同上（再認証） |
-//! | GET | /api/admin/workspaces/{ws}/question-log | 候補（同じ質問をまとめたもの）、似た候補のまとまり、直近の日ごとの件数 | 重い権限 viewQuestionLog を持つ人（再認証） |
+//! | GET | /api/admin/workspaces/{ws}/question-log | 候補（同じ質問をまとめたもの）を意味の近さでまとめたもの、埋め込みの作り直しの見積もり、直近の日ごとの件数 | 重い権限 viewQuestionLog を持つ人（再認証） |
 //! | DELETE | /api/admin/workspaces/{ws}/question-log/candidates/{id} | 候補（同じ質問の記録すべて）を消す | 同上（再認証） |
 //! | POST | /api/admin/workspaces/{ws}/question-log/candidates/delete | 候補を `ids`（1000件まで）でまとめて消す。まとまりは見るたびに計算するので、画面で見ていた質問だけが消えるように、まとまりではなく質問を指定する | 同上（再認証） |
 //! | POST | /api/admin/workspaces/{ws}/question-log/reembedding | 今のモデルの埋め込みがない質問の埋め込みを、裏で作る（`answer::reembed`）。見積もりは、質問ログの応答の `reembedding`。作るものがなければ 409 | 同上（再認証） |

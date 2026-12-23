@@ -1313,9 +1313,9 @@ export function connectAdmin(baseUrl: string, todo: (what: string) => never): Yo
     setQuestionLogSettingsRaw: (auth: Auth, workspaceId: string, settings: QuestionLogSettings) => setQuestionLogSettingsRaw(auth, workspaceId, settings),
     async questionCandidates(s: Session, workspaceId: string): Promise<QuestionCandidate[]> {
       const res = ensure("質問ログの読み取り", await questionLogRaw(session(s), workspaceId));
-      const { candidates } = JSON.parse(res.text) as { candidates?: unknown };
-      if (!Array.isArray(candidates)) throw new SetupError("質問ログの候補の読み取り", res);
-      return candidates as QuestionCandidate[];
+      const { groups } = JSON.parse(res.text) as { groups?: unknown };
+      if (!Array.isArray(groups)) throw new SetupError("質問ログの候補の読み取り", res);
+      return (groups as QuestionGroup[]).flatMap((g) => g.candidates);
     },
     async questionGroups(s: Session, workspaceId: string): Promise<QuestionGroup[]> {
       const res = ensure("質問ログの読み取り", await questionLogRaw(session(s), workspaceId));

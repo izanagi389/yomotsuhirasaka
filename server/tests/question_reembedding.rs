@@ -228,10 +228,11 @@ impl Stage {
 
     async fn delete(&self, question: &str) {
         let view = self.view().await;
-        let id = view["candidates"]
+        let id = view["groups"]
             .as_array()
             .unwrap()
             .iter()
+            .flat_map(|g| g["candidates"].as_array().unwrap())
             .find(|c| c["question"] == question)
             .unwrap()["id"]
             .as_str()

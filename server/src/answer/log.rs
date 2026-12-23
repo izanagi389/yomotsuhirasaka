@@ -29,8 +29,8 @@ pub const MAX_ROWS: i64 = 100_000;
 
 /// 保存期間の範囲（日）。
 pub const RETENTION_DAYS: std::ops::RangeInclusive<i32> = 7..=365;
-/// 候補とまとまりの一覧に出す数の上限。
-const MAX_CANDIDATES: usize = 200;
+/// 一覧に出すまとまりの数の上限。
+const MAX_GROUPS: usize = 200;
 /// 似た質問をまとめる近さの基準（平均のコサイン類似度）の範囲。
 pub const GROUP_SIMILARITY: std::ops::RangeInclusive<f64> = 0.5..=0.95;
 /// 日ごとの件数を返す日数。
@@ -277,8 +277,7 @@ pub struct Daily {
 pub struct View {
     #[serde(flatten)]
     pub settings: Settings,
-    pub candidates: Vec<Candidate>,
-    /// 候補を意味の近さでまとめたもの（件数の合計の多い順）。
+    /// 候補を意味の近さでまとめたもの（件数の合計の多い順）。似た質問のない候補は、1件だけのまとまりになる。
     pub groups: Vec<Group>,
     /// 埋め込みの作り直しの状態と見積もり（意味でまとめないときは null）。
     pub reembedding: Option<reembed::Reembedding>,
@@ -330,12 +329,9 @@ impl Stored {
             .collect();
         // 同じ件数なら、見出しの候補の順のまま
         groups.sort_by_key(|g| std::cmp::Reverse(g.count));
-        groups.truncate(MAX_CANDIDATES);
-        let mut candidates = self.questions;
-        candidates.truncate(MAX_CANDIDATES);
+        groups.truncate(MAX_GROUPS);
         View {
             settings: self.settings,
-            candidates,
             groups,
             reembedding,
             daily: self.daily,

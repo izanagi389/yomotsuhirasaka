@@ -73,7 +73,7 @@ async fn assist_api_entrance() {
         let res = send(&server, "PATCH", &format!("/api/admin/workspaces/{ws}/members/{admin_id}"), &admin, Some(&json!({"grants": ["viewQuestionLog"]}).to_string())).await;
         assert!(res.status < 300, "{}", res.body);
         let candidates = parse(&get(&server, &format!("/api/admin/workspaces/{ws}/question-log"), &admin).await);
-        let key = candidates["candidates"][0]["id"].as_str().unwrap_or_else(|| panic!("{candidates}")).to_owned();
+        let key = candidates["groups"][0]["candidates"][0]["id"].as_str().unwrap_or_else(|| panic!("{candidates}")).to_owned();
         let outline = format!("/api/admin/workspaces/{ws}/question-log/candidates/{key}/outline");
         assert_eq!(send(&server, "POST", &outline, &editor, None).await.status, 403);
         let unknown = format!("/api/admin/workspaces/{ws}/question-log/candidates/{}/outline", "0".repeat(64));
