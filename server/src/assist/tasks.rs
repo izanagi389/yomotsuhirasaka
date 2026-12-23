@@ -2,9 +2,10 @@
 //!
 //! - **見直しの手がかり**（`stale`）: 記事の下書きの中で、古くなっていそうな箇所（バージョン番号、価格、日付、外部リンク）を
 //!   LLM に挙げさせる。CMS は、下書きにそのまま見つかる語句だけを認める（原則4）。結果は下書きのリビジョンごと。
-//! - **書くべき記事の構成案**（`outline`）: 質問ログの「書くべき記事の候補」1つから、新しい記事の構成案（Markdown の文）を作る。
-//!   見せるだけで、記事は作らない。結果は候補ごと。候補が消えたら（削除・保存期間・質問ログを無効に）結果も消す
-//!   （質問文から作った文なので、質問ログより長く残さない。INV-LOG-01・02）。
+//! - **書くべき記事の構成案**（`outline`）: 質問ログの「書くべき記事の候補」のまとまり1つから、新しい記事の構成案（Markdown の
+//!   文）を作る（`assist::questions`）。見せるだけで、記事は作らない。結果は、選んだ候補（画面ではまとまりの見出し）ごと。
+//!   元にした質問が1つでも消えたら（削除・保存期間・質問ログを無効に）結果も消す（質問文から作った文なので、
+//!   質問ログより長く残さない。INV-LOG-01・02）。
 //! - **構成の確認**（`structure`。2026-11-17）: 記事の論理の流れ・答えられなかった質問・近い記事との重なりを指摘させる
 //!   （`assist::structure`）。結果は下書きのリビジョンごと。答えられなかった質問を含める回（質問ログの閲覧の権限がある人が
 //!   始めた回）は、含めない回と別の結果にする（対象の末尾に `:q`）。
@@ -33,6 +34,7 @@ use super::drafting::{self, Target};
 use super::language;
 use super::llm::Called;
 use super::proofread::{self, Fix};
+use super::questions;
 use super::settings;
 use super::structure::{self, Finding, FindingKind};
 use crate::answer::format::FORMAT;
@@ -49,8 +51,7 @@ const STALE_INPUT_MAX_CHARS: usize = 6000;
 pub const MAX_HINTS: usize = 20;
 pub const MAX_QUOTE_CHARS: usize = 200;
 pub const MAX_REASON_CHARS: usize = 300;
-/// 構成案で LLM に渡す質問の数と、構成案の文字数の上限。
-const OUTLINE_QUESTIONS: i64 = 20;
+/// 構成案の文字数の上限。
 pub const MAX_OUTLINE_CHARS: usize = 4000;
 const MAX_OUTPUT_TOKENS: u32 = 1024;
 const MAX_REPLY_CHARS: usize = 8000;
@@ -97,6 +98,9 @@ struct Stored {
     hints: Option<Vec<Hint>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     outline: Option<String>,
+    /// 構成案の元にした質問のキー。LLM に渡す前に残す（[`remember_questions`]）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    question_keys: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     findings: Option<Vec<Finding>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -233,6 +237,9 @@ async fn subject_of(conn: &mut PgConnection, kind: TaskKind, id: &str) -> Result
 
 /// 結果を読む。`id` は記事のID（`stale`。いまの下書き）か候補のID（`outline`）。対象がなければ None。
 pub async fn view(conn: &mut PgConnection, kind: TaskKind, id: &str) -> Result<Option<View>> {
+    if kind == TaskKind::Outline {
+        forget_orphaned_outlines(conn).await?;
+    }
     let Some(subject) = subject_of(conn, kind, id).await? else {
         return Ok(None);
     };
@@ -285,6 +292,9 @@ pub async fn start(
     let Some(subject) = subject_of(&mut tx, kind, id).await? else {
         return Ok(None);
     };
+    if kind == TaskKind::Outline {
+        forget_orphaned_outlines(&mut tx).await?;
+    }
     let enabled = settings::get(&mut tx).await?.enabled;
     // 校正・要約・タイトルの結果は記事ごとなので、終わった結果を使い回すのは、同じリビジョンについてのものだけ
     let current = match entry_of(kind, id) {
@@ -511,6 +521,8 @@ async fn work(state: &AppState, db: &workspace_db::WorkspaceDb, p: &Payload) -> 
     // 構成の確認の番号の対応（断片の番号 → 記事と版、質問の番号 → 候補のキー）
     #[allow(clippy::type_complexity)]
     let mut structure_context: Option<(Vec<(Uuid, Uuid)>, Option<Vec<String>>)> = None;
+    // 構成案の元にした質問のキー
+    let mut outline_keys: Option<Vec<String>> = None;
     let (msgs, body, locale) = match p.kind {
         TaskKind::Stale => {
             let Some((entry, _)) = p.subject.split_once(':') else {
@@ -543,26 +555,22 @@ async fn work(state: &AppState, db: &workspace_db::WorkspaceDb, p: &Payload) -> 
             (stale_messages(&body, &locale), body, locale)
         }
         TaskKind::Outline => {
-            if !candidate_exists(&mut tx, &p.subject).await? {
-                tx.commit().await?;
+            tx.commit().await?;
+            let source = questions::for_outline(state, db, ws, &p.subject).await?;
+            let Some(source) = source else {
+                return finish(pool, db, p, "failed", None, &none).await;
+            };
+            let Some(confirmed) = remember_questions(pool, db, p, source.questions).await? else {
+                return Ok(());
+            };
+            if confirmed.is_empty() {
                 return finish(pool, db, p, "failed", None, &none).await;
             }
-            let rows: Vec<(String, String)> = sqlx::query_as(
-                "SELECT question, locale FROM question_log WHERE key = $1 ORDER BY asked_at DESC LIMIT $2",
-            )
-            .bind(&p.subject)
-            .bind(OUTLINE_QUESTIONS)
-            .fetch_all(&mut *tx)
-            .await?;
-            tx.commit().await?;
-            let locale = rows.first().map(|r| r.1.clone()).unwrap_or_default();
-            let mut questions: Vec<String> = Vec::new();
-            for (q, _) in rows {
-                if !questions.contains(&q) {
-                    questions.push(q);
-                }
-            }
-            (outline_messages(&locale, &questions), String::new(), locale)
+            let (keys, texts): (Vec<String>, Vec<String>) =
+                confirmed.into_iter().map(|q| (q.key, q.text)).unzip();
+            outline_keys = Some(keys);
+            let msgs = outline_messages(&source.locale, &texts);
+            (msgs, String::new(), source.locale)
         }
         TaskKind::Proofread | TaskKind::Summary | TaskKind::Title | TaskKind::AltText => {
             unreachable!("proofreading, summaries, titles and alt texts run in their own functions")
@@ -602,12 +610,6 @@ async fn work(state: &AppState, db: &workspace_db::WorkspaceDb, p: &Payload) -> 
                 return finish(pool, db, p, "done", None, &empty).await;
             }
             let locale = draft.locale.clone();
-            // 答えられなかった質問の候補（含める回だけ）と、意味の近い他の記事の断片
-            let candidates = if with_questions {
-                Some(structure::candidates(&mut owned, &locale).await?)
-            } else {
-                None
-            };
             let sections = structure::search_sections(&docs);
             let (owned, fragments) = super::conflicts::nearby(
                 state,
@@ -623,16 +625,29 @@ async fn work(state: &AppState, db: &workspace_db::WorkspaceDb, p: &Payload) -> 
             .await?;
             owned.commit().await?;
             let texts: Vec<String> = fragments.iter().map(|f| f.text.clone()).collect();
-            let questions: Option<Vec<String>> = candidates
-                .as_ref()
-                .map(|c| c.iter().map(|c| c.question.clone()).collect());
+            // 答えられなかった質問（含める回だけ）。消した質問や拒否する語を送らないよう、LLM を呼ぶ直前に読む
+            let headings = if with_questions {
+                let max = structure::QUESTIONS;
+                let headings = questions::headings(state, db, ws, &locale, max).await?;
+                let mut tx = workspace_db::begin(pool, db).await?;
+                let confirmed = questions::confirm(&mut tx, headings).await?;
+                tx.commit().await?;
+                Some(confirmed)
+            } else {
+                None
+            };
+            let questions: Option<Vec<String>> = headings.as_ref().map(|h| {
+                h.iter()
+                    .map(|q| truncate(&q.text, structure::QUESTION_MAX_CHARS))
+                    .collect()
+            });
             let msgs = structure::messages(&article, &texts, questions.as_deref(), &locale);
             structure_context = Some((
                 fragments
                     .iter()
                     .map(|f| (f.entry_id, f.version_id))
                     .collect(),
-                candidates.map(|c| c.into_iter().map(|c| c.key).collect()),
+                headings.map(|h| h.into_iter().map(|q| q.key).collect()),
             ));
             (msgs, String::new(), locale)
         }
@@ -644,6 +659,7 @@ async fn work(state: &AppState, db: &workspace_db::WorkspaceDb, p: &Payload) -> 
         },
         TaskKind::Outline => Stored {
             outline: Some(clean_outline(text)),
+            question_keys: outline_keys.clone(),
             ..Stored::default()
         },
         TaskKind::Proofread | TaskKind::Summary | TaskKind::Title | TaskKind::AltText => {
@@ -692,6 +708,10 @@ async fn work(state: &AppState, db: &workspace_db::WorkspaceDb, p: &Payload) -> 
     // 出力が言語のロケールでなければ、1回だけ念押しして取り直す（原則4。取り直しも同じ予算から）。
     // 取り直せなければ（予算切れ・失敗）、最初の結果を使う
     if !written_in(&locale, &result) {
+        // 待っている間に元の質問が消えていたら、もう送らない
+        if !still_running(pool, db, p).await? {
+            return Ok(());
+        }
         let mut again = msgs.clone();
         if let Some(user) = again.last_mut() {
             user.content.push_str(&language::reminder(&locale));
@@ -1001,13 +1021,14 @@ fn written_in(locale: &str, result: &Stored) -> bool {
     hints_ok && outline_ok && findings_ok
 }
 
-/// 構成案を消す（候補を消したとき・質問ログを無効にしたとき。`keys` が None ならすべて）。
+/// 構成案を消す（元の質問を1つでも消したとき・質問ログを無効にしたとき。`keys` が None ならすべて）。
 /// 答えられなかった質問を含めた構成の確認の結果も、あわせてすべて消す（AI の指摘の文が、
 /// 消した質問の内容に触れていることがあるため。結果はボタンを押せば作り直せる）。
 pub async fn forget_outlines(conn: &mut PgConnection, keys: Option<&[String]>) -> Result<()> {
     sqlx::query(
         "DELETE FROM assist_tasks
-         WHERE (kind = 'outline' AND ($1::text[] IS NULL OR subject = ANY($1)))
+         WHERE (kind = 'outline' AND ($1::text[] IS NULL OR subject = ANY($1)
+                OR COALESCE(result->'questionKeys', '[]') ?| $1))
             OR (kind = 'structure' AND subject LIKE '%:q')",
     )
     .bind(keys)
@@ -1016,19 +1037,83 @@ pub async fn forget_outlines(conn: &mut PgConnection, keys: Option<&[String]>) -
     Ok(())
 }
 
-/// 残す時間を過ぎた結果と、候補がなくなった構成案と、質問ログが無効なのに残った「質問を含めた構成の確認」を消す（`conn` はワークスペースのトランザクション）。
-pub async fn sweep_workspace(conn: &mut PgConnection) -> Result<u64> {
+/// 構成案の元にする質問を照合し（[`questions::confirm`]）、そのキーを、LLM に渡す前に残す。返すのは、渡してよい質問。
+/// 結果の行がもうなければ（選んだ質問を消した・質問ログを無効にした）None。
+///
+/// 照合と記録は、1つのトランザクションで行う。この後に質問を消したら、結果の行も一緒に消え（[`forget_outlines`]）、
+/// 後から [`finish`] しても残らない。
+async fn remember_questions(
+    pool: &PgPool,
+    db: &workspace_db::WorkspaceDb,
+    p: &Payload,
+    chosen: Vec<questions::Question>,
+) -> Result<Option<Vec<questions::Question>>> {
+    let mut tx = workspace_db::begin(pool, db).await?;
+    let confirmed = questions::confirm(&mut tx, chosen).await?;
+    let result = Stored {
+        question_keys: Some(confirmed.iter().map(|q| q.key.clone()).collect()),
+        ..Stored::default()
+    };
+    let remembered = sqlx::query(
+        "UPDATE assist_tasks SET result = $3::jsonb
+         WHERE kind = $1 AND subject = $2 AND state = 'running'",
+    )
+    .bind(p.kind.as_str())
+    .bind(&p.subject)
+    .bind(serde_json::to_string(&result)?)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    tx.commit().await?;
+    Ok((remembered > 0).then_some(confirmed))
+}
+
+/// 結果を待っている行が、まだあるか（元の質問を消した・質問ログを無効にしたなどで、待っている間に消えることがある）。
+async fn still_running(pool: &PgPool, db: &workspace_db::WorkspaceDb, p: &Payload) -> Result<bool> {
+    let mut tx = workspace_db::begin(pool, db).await?;
+    let running = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM assist_tasks WHERE kind = $1 AND subject = $2 AND state = 'running')",
+    )
+    .bind(p.kind.as_str())
+    .bind(&p.subject)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(running)
+}
+
+/// 元の質問が1つでもなくなった構成案を消す（保存期間を過ぎた質問は、掃除の前でも「ない」と数える）。
+/// 質問を消すときにも消すが、同時に作り始めた構成案は残ることがあるので、見せる前と掃除のときに照合する（原則3）。
+async fn forget_orphaned_outlines(conn: &mut PgConnection) -> Result<u64> {
     Ok(sqlx::query(
         "DELETE FROM assist_tasks t
+         WHERE t.kind = 'outline' AND EXISTS (
+           SELECT 1
+           FROM jsonb_array_elements_text(COALESCE(t.result->'questionKeys', '[]') || to_jsonb(t.subject)) k
+           WHERE NOT EXISTS (
+             SELECT 1 FROM question_log q, question_log_settings s
+             WHERE q.key = k AND s.enabled
+               AND q.asked_at > now() - make_interval(days => s.retention_days)))",
+    )
+    .execute(&mut *conn)
+    .await?
+    .rows_affected())
+}
+
+/// 残す時間を過ぎた結果と、元の質問がなくなった構成案と、質問ログが無効なのに残った「質問を含めた構成の確認」を消す（`conn` はワークスペースのトランザクション）。
+pub async fn sweep_workspace(conn: &mut PgConnection) -> Result<u64> {
+    let orphaned = forget_orphaned_outlines(conn).await?;
+    let expired = sqlx::query(
+        "DELETE FROM assist_tasks t
          WHERE t.created_at <= now() - make_interval(hours => $1)
-            OR (t.kind = 'outline' AND NOT EXISTS (SELECT 1 FROM question_log q WHERE q.key = t.subject))
             OR (t.kind = 'structure' AND t.subject LIKE '%:q'
                 AND NOT (SELECT enabled FROM question_log_settings))",
     )
     .bind(KEEP_HOURS)
     .execute(&mut *conn)
     .await?
-    .rows_affected())
+    .rows_affected();
+    Ok(orphaned + expired)
 }
 
 #[cfg(test)]

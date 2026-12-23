@@ -18,7 +18,7 @@
 //! | GET | /api/admin/workspaces/{ws}/entries/{id}/assist/title | その結果 | 同上 |
 //! | POST | /api/admin/workspaces/{ws}/entries/{id}/assist/alt-text/{media} | 下書きの本文の画像1枚について、代替テキストの案を作る（ボタン。2026-11-17。画像を読むモデルがあるときだけ） | 記事を編集できる人 |
 //! | GET | /api/admin/workspaces/{ws}/entries/{id}/assist/alt-text/{media} | その結果と、案を出せるか（理由）と、始める前の見積もり | 同上 |
-//! | POST | /api/admin/workspaces/{ws}/question-log/candidates/{id}/outline | 候補から、書くべき記事の構成案を作る（ボタン） | 重い権限 viewQuestionLog を持つ人（再認証） |
+//! | POST | /api/admin/workspaces/{ws}/question-log/candidates/{id}/outline | 候補のあるまとまりの質問（10件まで）から、書くべき記事の構成案を作る（ボタン） | 重い権限 viewQuestionLog を持つ人（再認証） |
 //! | GET | /api/admin/workspaces/{ws}/question-log/candidates/{id}/outline | その結果 | 同上 |
 //!
 //! - 有効にすると、公開前の下書きが外部のLLMの提供会社に送られる（管理画面で注意を出す。Q177）。

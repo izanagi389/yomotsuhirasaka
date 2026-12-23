@@ -16,7 +16,6 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
-use tokio::sync::Semaphore;
 
 use super::AppState;
 use super::admin_entries::{db, parse};
@@ -24,16 +23,13 @@ use super::admin_publishing::holder;
 use super::error::ApiError;
 use super::extract::{AuthSession, JsonBody};
 use crate::access::{self, Permission};
-use crate::answer::groups::MAX_QUESTIONS;
+use crate::answer::groups::{MAX_QUESTIONS, SLOTS};
 use crate::answer::log::{self, Settings, SettingsChange, View};
 use crate::answer::reembed;
 use crate::audit::{self, action};
 use crate::auth::session;
 use crate::search::switch;
 use crate::workspace_db;
-
-/// 似た質問をまとめる計算を同時に動かす数（件数が多いと、1回に1〜2秒とメモリを使うため）。
-static GROUPING_SLOTS: Semaphore = Semaphore::const_new(2);
 
 pub async fn get_settings(
     State(state): State<AppState>,
@@ -109,10 +105,7 @@ pub async fn view(
     let db = db(&state, ws).await?;
     // DBから読む前に枠を取り、計算が終わるまで持つ（待っている間は埋め込みをメモリに持たない。計算のスレッドは
     // 切断では止まらないので、要求と一緒に枠を手放すと、いくつでも重なる）
-    let slot = GROUPING_SLOTS
-        .acquire()
-        .await
-        .map_err(anyhow::Error::from)?;
+    let slot = SLOTS.acquire().await.map_err(anyhow::Error::from)?;
     // LLM の設定が読めない（鍵の不備など）ときは、意味ではまとめずに見せる（質問ログの閲覧に LLM は要らない）
     let embedding = crate::workspace_llm::embedding(&state.pool, &state.keys, &state.config, ws)
         .await
