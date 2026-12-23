@@ -8,6 +8,7 @@ pub mod content;
 pub mod idp;
 pub mod mmdb;
 pub mod organizations;
+pub mod questions;
 pub mod server;
 pub mod smtp;
 

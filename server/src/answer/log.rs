@@ -292,8 +292,8 @@ pub struct Stored {
     questions: Vec<Candidate>,
     /// 候補の `id` ごとの、今のモデルで作った埋め込み。意味でまとめないときは None。
     embeddings: Option<HashMap<String, Vec<f32>>>,
-    /// 答えない質問の決まり（当てはまる質問は、埋め込みを作り直さない）。
-    refusal: refuse::Rules,
+    /// 答えない質問の決まり（当てはまる質問は、埋め込みを作り直さず、AI支援にも渡さない）。
+    pub(crate) refusal: refuse::Rules,
     /// 埋め込みの作り直しが止まった理由。
     pub(super) reembedding_stopped: Option<String>,
     daily: Vec<Daily>,
@@ -301,7 +301,21 @@ pub struct Stored {
 
 impl Stored {
     /// 似た質問をまとめて、応答にする。計算が重いので、DBの接続を返した後に、非同期の処理の外で呼ぶ。
-    pub fn into_view(self, reembedding: Option<reembed::Reembedding>) -> View {
+    pub fn into_view(mut self, reembedding: Option<reembed::Reembedding>) -> View {
+        let settings = self.settings.clone();
+        let daily = std::mem::take(&mut self.daily);
+        let mut groups = self.into_groups();
+        groups.truncate(MAX_GROUPS);
+        View {
+            settings,
+            groups,
+            reembedding,
+            daily,
+        }
+    }
+
+    /// 似た質問をまとめる（件数の合計の多い順）。計算が重いのは [`Stored::into_view`] と同じ。
+    pub fn into_groups(self) -> Vec<Group> {
         let questions: Vec<groups::Question<'_>> = self
             .questions
             .iter()
@@ -329,13 +343,7 @@ impl Stored {
             .collect();
         // 同じ件数なら、見出しの候補の順のまま
         groups.sort_by_key(|g| std::cmp::Reverse(g.count));
-        groups.truncate(MAX_GROUPS);
-        View {
-            settings: self.settings,
-            groups,
-            reembedding,
-            daily: self.daily,
-        }
+        groups
     }
 
     /// 今のモデルの埋め込みがなく、作り直してよい候補。意味でまとめないときは None。

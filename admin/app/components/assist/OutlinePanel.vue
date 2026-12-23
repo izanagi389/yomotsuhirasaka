@@ -1,15 +1,25 @@
 <script setup lang="ts">
-// 書くべき記事の構成案（10-llm-and-budget.md「編集者向けのAI支援」、Q69, Q70。M4）。質問ログの候補1つから、編集者がボタンを
+// 書くべき記事の構成案（10-llm-and-budget.md「編集者向けのAI支援」、Q69, Q70。M4）。質問ログのまとまり1つから、編集者がボタンを
 // 押したときだけ作る。構成案は Markdown の文で、HTML にせず文字のまま見せる（v-html は使わない）。記事は作らない。
 // 質問文を使うので、作るのも見るのも重い権限 viewQuestionLog と再認証が要る（サーバー。再認証のダイアログは useApi が出す）。
 import { Button } from "@/components/ui/button";
 import type { AssistTask } from "~/utils/content";
 import AssistStateNote from "~/components/assist/AssistStateNote.vue";
 
-const props = defineProps<{ workspaceId: string; candidateId: string }>();
+const props = defineProps<{ workspaceId: string; candidateId: string; questionIds: string[] }>();
 const { t } = useI18n();
-const { result, error, start } = useAssistTask<AssistTask>(
+const { result, error, start, load, stop } = useAssistTask<AssistTask>(
   () => `/workspaces/${props.workspaceId}/question-log/candidates/${props.candidateId}/outline`,
+);
+// 元の質問を1つでも消すと、サーバーは構成案も消す。まとまりの質問が減ったら読み直して、消えた構成案を見せ続けない
+// （見るたびに監査ログに残るので、構成案を出しているときだけ）
+watch(
+  () => props.questionIds,
+  async (now, before) => {
+    if (!result.value || before.every((id) => now.includes(id))) return;
+    stop();
+    await load();
+  },
 );
 const copied = ref(false);
 async function copy() {

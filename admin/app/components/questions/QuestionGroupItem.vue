@@ -11,6 +11,7 @@ const props = defineProps<{ workspaceId: string; group: QuestionGroup; heading: 
 const emit = defineEmits<{ remove: [candidates: QuestionCandidate[]] }>();
 const { t, locale } = useI18n();
 
+const questionIds = computed(() => props.group.candidates.map((c) => c.id));
 const grouped = computed(() => props.group.candidates.length > 1);
 /** まとまりの中で、最後に聞かれた時刻（同じ書式の UTC の文字列なので、文字列の順が時刻の順）。 */
 const lastAskedAt = computed(() => props.group.candidates.reduce((last, c) => (c.lastAskedAt > last ? c.lastAskedAt : last), ""));
@@ -38,6 +39,6 @@ const lastAskedAt = computed(() => props.group.candidates.reduce((last, c) => (c
         </li>
       </ul>
     </details>
-    <OutlinePanel :workspace-id="workspaceId" :candidate-id="heading.id" />
+    <OutlinePanel :workspace-id="workspaceId" :candidate-id="heading.id" :question-ids="questionIds" />
   </li>
 </template>

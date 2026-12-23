@@ -4,8 +4,8 @@
 //!   指摘を出すだけで、下書きは変えない（INV-EDIT-02）。
 //! - 1回の LLM の呼び出しで、次の3つを指摘させる（「編集者向けの支援」の予算の範囲で。INV-BUD-03）。
 //!   - b. 論理の流れ（`FLOW`）: 見出しの並びと各セクションの要点から、順番の入れ替え・抜け・重複。
-//!   - c. 答えられなかった質問（`QUESTION`）: よく聞かれた、答えられなかった質問の候補（[`QUESTIONS`] 件まで、番号付き）の
-//!     うち、記事がまだ答えていないもの。質問文を使うので、重い権限「質問ログの閲覧」と再認証がある人が始めたときだけ含める
+//!   - c. 答えられなかった質問（`QUESTION`）: よく聞かれた、答えられなかった質問のまとまりの見出し（[`QUESTIONS`] 件まで、
+//!     番号付き。`assist::questions`）のうち、記事がまだ答えていないもの。質問文を使うので、重い権限「質問ログの閲覧」と再認証がある人が始めたときだけ含める
 //!     （質問ログの閲覧と同じく監査ログに残す）。それ以外の人には c を省く（2026-11-17、持ち主の判断）。
 //!   - d. 近い記事との重なり（`OVERLAP`）: 意味の近い公開済みの記事の断片（矛盾の検知と同じ探し方、番号付き）と重なる部分。
 //! - 見出しの形の検査（a）は AI を使わず、管理画面が書いている間ずっと行う（ここでは扱わない）。
@@ -33,9 +33,9 @@ pub const SECTIONS: usize = 5;
 pub const PER_SECTION: usize = 2;
 /// LLM に渡す記事の文字数の上限。
 pub const INPUT_MAX_CHARS: usize = 6000;
-/// LLM に渡す、答えられなかった質問の候補の数と、1つの質問の文字数の上限。
-pub const QUESTIONS: i64 = 30;
-const QUESTION_MAX_CHARS: usize = 300;
+/// LLM に渡す、答えられなかった質問のまとまりの数と、1つの質問の文字数の上限。
+pub const QUESTIONS: usize = 30;
+pub const QUESTION_MAX_CHARS: usize = 300;
 /// 指摘の数と、指摘の文字数の上限。
 pub const MAX_FINDINGS: usize = 12;
 pub const MAX_TEXT_CHARS: usize = 300;
@@ -82,12 +82,6 @@ pub struct FindingView {
     /// 答えられなかった質問（候補の最新の質問文）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub question: Option<String>,
-}
-
-/// 答えられなかった質問の候補（キーと、最新の質問文）。
-pub struct Candidate {
-    pub key: String,
-    pub question: String,
 }
 
 /// LLM に渡す記事の文字列: 見出しは `#` を付けて1行に、ほかの最上位のノードは文字だけを1行に（画像などは除く）。
@@ -295,32 +289,6 @@ pub fn parse(
         }
     }
     out
-}
-
-/// 答えられなかった質問の候補（記事のロケールの、保存期間の中で回数の多いものから [`QUESTIONS`] 件）。
-/// 質問ログが無効なら空。
-pub async fn candidates(conn: &mut PgConnection, locale: &str) -> Result<Vec<Candidate>> {
-    let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT key, (array_agg(question ORDER BY asked_at DESC))[1]
-         FROM question_log
-         WHERE locale = $1
-           AND (SELECT enabled FROM question_log_settings)
-           AND asked_at > now() - make_interval(days => (SELECT retention_days FROM question_log_settings))
-         GROUP BY key
-         ORDER BY count(*) DESC, max(asked_at) DESC
-         LIMIT $2",
-    )
-    .bind(locale)
-    .bind(QUESTIONS)
-    .fetch_all(&mut *conn)
-    .await?;
-    Ok(rows
-        .into_iter()
-        .map(|(key, question)| Candidate {
-            key,
-            question: question.chars().take(QUESTION_MAX_CHARS).collect(),
-        })
-        .collect())
 }
 
 /// 残した指摘を見せる形にする。相手の記事が今も同じ版で公開中か、候補が今も質問ログにあるかを照合し（原則3）、

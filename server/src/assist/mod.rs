@@ -12,6 +12,7 @@ pub mod drafting;
 pub mod language;
 pub mod llm;
 pub mod proofread;
+pub mod questions;
 pub mod settings;
 pub mod structure;
 pub mod tasks;

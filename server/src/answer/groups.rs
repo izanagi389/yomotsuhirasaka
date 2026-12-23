@@ -8,8 +8,13 @@
 
 use std::collections::BTreeMap;
 
+use tokio::sync::Semaphore;
+
 /// まとめる対象にする質問（同じ文は1つに数える）の数の上限。
 pub const MAX_QUESTIONS: usize = 1000;
+
+/// まとめる計算を同時に動かす数（件数が多いと、1回に1〜2秒とメモリを使うため）。DBから読む前に取り、計算が終わるまで持つ。
+pub static SLOTS: Semaphore = Semaphore::const_new(2);
 
 /// まとめる質問。`embedding` は、比べられる（同じモデルで作った）埋め込みがなければ None。
 pub struct Question<'a> {
