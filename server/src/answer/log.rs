@@ -19,9 +19,9 @@ use sha2::{Digest as _, Sha256};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-use super::{cache, groups};
+use super::{cache, groups, reembed, refuse};
+use crate::config::LlmConfig;
 use crate::search::query::QueryEmbedding;
-use crate::search::switch::ModelId;
 use crate::workspace_db::{self, WorkspaceDb};
 
 /// ワークスペースごとの、質問の文の件数の上限。
@@ -280,6 +280,8 @@ pub struct View {
     pub candidates: Vec<Candidate>,
     /// 候補を意味の近さでまとめたもの（件数の合計の多い順）。
     pub groups: Vec<Group>,
+    /// 埋め込みの作り直しの状態と見積もり（意味でまとめないときは null）。
+    pub reembedding: Option<reembed::Reembedding>,
     /// 直近の日ごとの件数（新しい日が先）。
     pub daily: Vec<Daily>,
 }
@@ -289,20 +291,28 @@ pub struct Stored {
     settings: Settings,
     /// 件数の多い順に、[`groups::MAX_QUESTIONS`] まで。
     questions: Vec<Candidate>,
-    /// 候補の `id` ごとの、今のモデルで作った埋め込み。
-    embeddings: HashMap<String, Vec<f32>>,
+    /// 候補の `id` ごとの、今のモデルで作った埋め込み。意味でまとめないときは None。
+    embeddings: Option<HashMap<String, Vec<f32>>>,
+    /// 答えない質問の決まり（当てはまる質問は、埋め込みを作り直さない）。
+    refusal: refuse::Rules,
+    /// 埋め込みの作り直しが止まった理由。
+    pub(super) reembedding_stopped: Option<String>,
     daily: Vec<Daily>,
 }
 
 impl Stored {
     /// 似た質問をまとめて、応答にする。計算が重いので、DBの接続を返した後に、非同期の処理の外で呼ぶ。
-    pub fn into_view(self) -> View {
+    pub fn into_view(self, reembedding: Option<reembed::Reembedding>) -> View {
         let questions: Vec<groups::Question<'_>> = self
             .questions
             .iter()
             .map(|c| groups::Question {
                 locale: &c.locale,
-                embedding: self.embeddings.get(&c.id).map(Vec::as_slice),
+                embedding: self
+                    .embeddings
+                    .as_ref()
+                    .and_then(|e| e.get(&c.id))
+                    .map(Vec::as_slice),
             })
             .collect();
         let mut groups: Vec<Group> = groups::group(&questions, self.settings.group_similarity)
@@ -327,25 +337,43 @@ impl Stored {
             settings: self.settings,
             candidates,
             groups,
+            reembedding,
             daily: self.daily,
         }
+    }
+
+    /// 今のモデルの埋め込みがなく、作り直してよい候補。意味でまとめないときは None。
+    pub fn without_embedding(&self) -> Option<Vec<&Candidate>> {
+        let embeddings = self.embeddings.as_ref()?;
+        Some(
+            self.questions
+                .iter()
+                .filter(|c| !embeddings.contains_key(&c.id) && !self.refusal.refuses(&c.question))
+                .collect(),
+        )
     }
 }
 
 /// 質問ログを読む。`model` は、ワークスペースが今使っている埋め込みのモデル（なければ、意味ではまとめない）。
-pub async fn read(conn: &mut PgConnection, model: Option<&ModelId>) -> Result<Stored> {
+pub async fn read(conn: &mut PgConnection, model: Option<&LlmConfig>) -> Result<Stored> {
     let settings = settings(conn).await?;
     let questions = questions(conn, settings.retention_days).await?;
     let embeddings = match model {
         Some(model) if settings.group_similarity.is_some() => {
-            embeddings(conn, settings.retention_days, &questions, model).await?
+            Some(embeddings(conn, settings.retention_days, &questions, model).await?)
         }
-        _ => HashMap::new(),
+        _ => None,
     };
+    let reembedding_stopped =
+        sqlx::query_scalar("SELECT reembedding_stopped FROM question_log_settings")
+            .fetch_one(&mut *conn)
+            .await?;
     Ok(Stored {
         settings,
         questions,
         embeddings,
+        refusal: super::settings::refusal(conn).await?,
+        reembedding_stopped,
         daily: daily(conn).await?,
     })
 }
@@ -382,7 +410,7 @@ async fn embeddings(
     conn: &mut PgConnection,
     retention_days: i32,
     questions: &[Candidate],
-    model: &ModelId,
+    model: &LlmConfig,
 ) -> Result<HashMap<String, Vec<f32>>> {
     let keys: Vec<&str> = questions.iter().map(|c| c.id.as_str()).collect();
     let rows: Vec<(String, Vec<f32>)> = sqlx::query_as(
@@ -392,8 +420,8 @@ async fn embeddings(
          ORDER BY key, asked_at DESC",
     )
     .bind(keys)
-    .bind(&model.0)
-    .bind(i32::try_from(model.1)?)
+    .bind(&model.embedding_model)
+    .bind(i32::try_from(model.embedding_dimensions)?)
     .bind(retention_days)
     .fetch_all(&mut *conn)
     .await?;

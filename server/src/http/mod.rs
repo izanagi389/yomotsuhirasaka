@@ -1054,6 +1054,10 @@ pub fn router(state: AppState) -> Router {
             "/workspaces/{ws}/question-log/candidates/delete",
             post(admin_question_log::delete_candidates),
         )
+        .route(
+            "/workspaces/{ws}/question-log/reembedding",
+            post(admin_question_log::start_reembedding),
+        )
         .fallback(not_found);
     Router::new()
         .route("/healthz", get(|| async { "ok" }))

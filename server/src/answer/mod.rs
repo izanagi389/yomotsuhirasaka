@@ -17,6 +17,7 @@ pub mod format;
 pub mod groups;
 pub mod log;
 pub(crate) mod prompt;
+pub mod reembed;
 pub mod refuse;
 pub mod settings;
 pub mod urls;
