@@ -83,7 +83,9 @@ async fn question_log_api() {
         let res = send(&server, "PATCH", &format!("/api/admin/workspaces/{ws}/members/{admin_id}"), &admin, Some(&json!({"grants": ["viewQuestionLog"]}).to_string())).await;
         assert!(res.status < 300, "{}", res.body);
         let v = parse(&get(&server, &view, &admin).await);
-        let candidates = v["candidates"].as_array().unwrap();
+        // 埋め込みのモデルがないので、意味ではまとめない（まとまりは、どれも候補1つ）
+        let candidates: Vec<&Value> = v["groups"].as_array().unwrap().iter().flat_map(|g| g["candidates"].as_array().unwrap()).collect();
+        assert_eq!(v["groups"].as_array().unwrap().len(), 2, "{v}");
         assert_eq!(candidates.len(), 2, "{v}");
         assert_eq!(candidates[0]["count"], 2);
         assert_eq!(candidates[0]["question"], "abc  とは何ですか");
@@ -107,7 +109,7 @@ async fn question_log_api() {
         assert_eq!(del(id.clone()).await, 204);
         assert_eq!(del(id).await, 404);
         assert_eq!(del("not-a-candidate".into()).await, 404);
-        assert_eq!(parse(&get(&server, &view, &admin).await)["candidates"].as_array().unwrap().len(), 1);
+        assert_eq!(parse(&get(&server, &view, &admin).await)["groups"].as_array().unwrap().len(), 1);
 
         // 無効にしたら、残っている質問文はすぐに消える
         assert_eq!(parse(&put(&admin, json!({"enabled": false})).await)["enabled"], false);

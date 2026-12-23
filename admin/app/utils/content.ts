@@ -716,12 +716,42 @@ export interface QuestionLogSettings {
   enabled: boolean;
   /** 保存期間（日。7〜365）。 */
   retentionDays: number;
+  /** 似た質問をまとめる近さの基準（0.5〜0.95）。null なら、意味ではまとめない。 */
+  groupSimilarity: number | null;
+}
+
+/** 「書くべき記事の候補」（答えられなかった質問を、同じ質問ごとにまとめたもの）。 */
+export interface QuestionCandidate {
+  id: string;
+  question: string;
+  locale: string;
+  count: number;
+  lastAskedAt: string;
+}
+
+/** 意味の似た候補のまとまり。似た質問のない候補は、1件だけのまとまりになる。 */
+export interface QuestionGroup {
+  /** まとまりの中の質問の件数の合計。 */
+  count: number;
+  /** 件数の多い順。先頭が見出し。 */
+  candidates: QuestionCandidate[];
+}
+
+/** 質問の埋め込みの作り直しの状態と、今の見積もり。 */
+export interface QuestionReembedding {
+  state: "idle" | "running" | "budgetExhausted" | "failed";
+  /** 埋め込みがなく、まだ意味ではまとめられない質問の数。 */
+  questions: number;
+  estimatedTokens: number;
+  estimatedCost: number | null;
 }
 
 /** GET /workspaces/{ws}/question-log（重い権限 viewQuestionLog と再認証）。 */
 export interface QuestionLogView extends QuestionLogSettings {
-  /** 「書くべき記事の候補」（答えられなかった質問を、同じ質問ごとにまとめたもの。件数の多い順）。 */
-  candidates: { id: string; question: string; locale: string; count: number; lastAskedAt: string }[];
+  /** 「書くべき記事の候補」のまとまり（件数の合計の多い順）。 */
+  groups: QuestionGroup[];
+  /** 意味でまとめないとき（埋め込みのモデルがない・設定が「まとめない」）は null。 */
+  reembedding: QuestionReembedding | null;
   /** 直近の日ごとの件数（新しい日が先）。 */
   daily: { date: string; answered: number; noInformation: number; refused: number; error: number }[];
 }
