@@ -9,8 +9,9 @@
 //! - 保存期間を過ぎたものは、常駐の掃除（[`sweep`]）で消す。読むときも期間で絞る（INV-LOG-02）。
 //! - 無効にしたら、残っている質問文をすぐに消す（オプトアウトをすぐ反映する）。
 //! - 同じ質問（回答キャッシュと同じ正規化）をまとめて、件数の多い順に「書くべき記事の候補」にする。
+//! - 意味の似た候補は、見るたびに計算してまとめる（[`groups`]）。まとまりは保存しない（消した質問や、変えた基準がすぐに効く）。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -18,8 +19,9 @@ use sha2::{Digest as _, Sha256};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-use super::cache;
+use super::{cache, groups};
 use crate::search::query::QueryEmbedding;
+use crate::search::switch::ModelId;
 use crate::workspace_db::{self, WorkspaceDb};
 
 /// ワークスペースごとの、質問の文の件数の上限。
@@ -27,8 +29,10 @@ pub const MAX_ROWS: i64 = 100_000;
 
 /// 保存期間の範囲（日）。
 pub const RETENTION_DAYS: std::ops::RangeInclusive<i32> = 7..=365;
-/// 候補の一覧に出す数の上限。
-const MAX_CANDIDATES: i64 = 200;
+/// 候補とまとまりの一覧に出す数の上限。
+const MAX_CANDIDATES: usize = 200;
+/// 似た質問をまとめる近さの基準（平均のコサイン類似度）の範囲。
+pub const GROUP_SIMILARITY: std::ops::RangeInclusive<f64> = 0.5..=0.95;
 /// 日ごとの件数を返す日数。
 const DAILY_DAYS: i32 = 30;
 const RFC3339: &str = r#"'YYYY-MM-DD"T"HH24:MI:SS"Z"'"#;
@@ -152,16 +156,20 @@ fn key(masked: &str) -> String {
 pub struct Settings {
     pub enabled: bool,
     pub retention_days: i32,
+    /// 似た質問をまとめる近さの基準。None なら、意味ではまとめない。
+    pub group_similarity: Option<f64>,
 }
 
 pub async fn settings(conn: &mut PgConnection) -> Result<Settings> {
-    let (enabled, retention_days): (bool, i32) =
-        sqlx::query_as("SELECT enabled, retention_days FROM question_log_settings")
-            .fetch_one(&mut *conn)
-            .await?;
+    let (enabled, retention_days, group_similarity): (bool, i32, Option<f64>) = sqlx::query_as(
+        "SELECT enabled, retention_days, group_similarity FROM question_log_settings",
+    )
+    .fetch_one(&mut *conn)
+    .await?;
     Ok(Settings {
         enabled,
         retention_days,
+        group_similarity,
     })
 }
 
@@ -173,9 +181,18 @@ pub struct SettingsChange {
     pub enabled: Option<bool>,
     #[serde(default)]
     pub retention_days: Option<i32>,
+    /// null は「意味ではまとめない」。
+    #[serde(default, deserialize_with = "present")]
+    pub group_similarity: Option<Option<f64>>,
 }
 
-/// 設定を変える。保存期間が範囲の外なら、何も変えずに Err。無効にしたら、残っている質問文をすぐに消す。
+/// 送られていない（None）と、null（Some(None)）を分けて受け取る。
+#[allow(clippy::option_option)] // 「項目なし」と null を区別するため
+fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<f64>>, D::Error> {
+    Option::<f64>::deserialize(d).map(Some)
+}
+
+/// 設定を変える。保存期間か近さの基準が範囲の外なら、何も変えずに Err。無効にしたら、残っている質問文をすぐに消す。
 pub async fn change_settings(
     conn: &mut PgConnection,
     change: &SettingsChange,
@@ -190,12 +207,26 @@ pub async fn change_settings(
             RETENTION_DAYS.end()
         )));
     }
+    if change
+        .group_similarity
+        .flatten()
+        .is_some_and(|s| !GROUP_SIMILARITY.contains(&s))
+    {
+        return Ok(Err(format!(
+            "groupSimilarity: must be null or between {} and {}",
+            GROUP_SIMILARITY.start(),
+            GROUP_SIMILARITY.end()
+        )));
+    }
     sqlx::query(
         "UPDATE question_log_settings SET enabled = COALESCE($1, enabled),
-           retention_days = COALESCE($2, retention_days)",
+           retention_days = COALESCE($2, retention_days),
+           group_similarity = CASE WHEN $3 THEN $4 ELSE group_similarity END",
     )
     .bind(change.enabled)
     .bind(change.retention_days)
+    .bind(change.group_similarity.is_some())
+    .bind(change.group_similarity.flatten())
     .execute(&mut *conn)
     .await?;
     let now = settings(conn).await?;
@@ -221,6 +252,15 @@ pub struct Candidate {
     pub last_asked_at: String,
 }
 
+/// 意味の似た候補のまとまり。
+#[derive(Debug, Clone, Serialize)]
+pub struct Group {
+    /// 質問の件数の合計。
+    pub count: i64,
+    /// 件数の多い順。先頭が見出し。
+    pub candidates: Vec<Candidate>,
+}
+
 /// 日ごとの件数（UTC の日）。
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -238,12 +278,80 @@ pub struct View {
     #[serde(flatten)]
     pub settings: Settings,
     pub candidates: Vec<Candidate>,
+    /// 候補を意味の近さでまとめたもの（件数の合計の多い順）。
+    pub groups: Vec<Group>,
     /// 直近の日ごとの件数（新しい日が先）。
     pub daily: Vec<Daily>,
 }
 
-pub async fn view(conn: &mut PgConnection) -> Result<View> {
+/// DBから読んだ質問ログ。[`Stored::into_view`] で、まとまりを計算して応答にする。
+pub struct Stored {
+    settings: Settings,
+    /// 件数の多い順に、[`groups::MAX_QUESTIONS`] まで。
+    questions: Vec<Candidate>,
+    /// 候補の `id` ごとの、今のモデルで作った埋め込み。
+    embeddings: HashMap<String, Vec<f32>>,
+    daily: Vec<Daily>,
+}
+
+impl Stored {
+    /// 似た質問をまとめて、応答にする。計算が重いので、DBの接続を返した後に、非同期の処理の外で呼ぶ。
+    pub fn into_view(self) -> View {
+        let questions: Vec<groups::Question<'_>> = self
+            .questions
+            .iter()
+            .map(|c| groups::Question {
+                locale: &c.locale,
+                embedding: self.embeddings.get(&c.id).map(Vec::as_slice),
+            })
+            .collect();
+        let mut groups: Vec<Group> = groups::group(&questions, self.settings.group_similarity)
+            .into_iter()
+            .map(|members| {
+                let candidates: Vec<Candidate> = members
+                    .into_iter()
+                    .map(|i| self.questions[i].clone())
+                    .collect();
+                Group {
+                    count: candidates.iter().map(|c| c.count).sum(),
+                    candidates,
+                }
+            })
+            .collect();
+        // 同じ件数なら、見出しの候補の順のまま
+        groups.sort_by_key(|g| std::cmp::Reverse(g.count));
+        groups.truncate(MAX_CANDIDATES);
+        let mut candidates = self.questions;
+        candidates.truncate(MAX_CANDIDATES);
+        View {
+            settings: self.settings,
+            candidates,
+            groups,
+            daily: self.daily,
+        }
+    }
+}
+
+/// 質問ログを読む。`model` は、ワークスペースが今使っている埋め込みのモデル（なければ、意味ではまとめない）。
+pub async fn read(conn: &mut PgConnection, model: Option<&ModelId>) -> Result<Stored> {
     let settings = settings(conn).await?;
+    let questions = questions(conn, settings.retention_days).await?;
+    let embeddings = match model {
+        Some(model) if settings.group_similarity.is_some() => {
+            embeddings(conn, settings.retention_days, &questions, model).await?
+        }
+        _ => HashMap::new(),
+    };
+    Ok(Stored {
+        settings,
+        questions,
+        embeddings,
+        daily: daily(conn).await?,
+    })
+}
+
+/// 保存期間の内側の候補（件数の多い順）。
+async fn questions(conn: &mut PgConnection, retention_days: i32) -> Result<Vec<Candidate>> {
     let rows: Vec<(String, String, String, i64, String)> = sqlx::query_as(crate::sql!(
         "SELECT key, (array_agg(question ORDER BY asked_at DESC))[1], (array_agg(locale ORDER BY asked_at DESC))[1],
                 count(*), to_char(max(asked_at) AT TIME ZONE 'UTC', {RFC3339})
@@ -253,11 +361,11 @@ pub async fn view(conn: &mut PgConnection) -> Result<View> {
          ORDER BY count(*) DESC, max(asked_at) DESC
          LIMIT $2"
     ))
-    .bind(settings.retention_days)
-    .bind(MAX_CANDIDATES)
+    .bind(retention_days)
+    .bind(i64::try_from(groups::MAX_QUESTIONS)?)
     .fetch_all(&mut *conn)
     .await?;
-    let candidates = rows
+    Ok(rows
         .into_iter()
         .map(|(id, question, locale, count, last_asked_at)| Candidate {
             id,
@@ -266,7 +374,34 @@ pub async fn view(conn: &mut PgConnection) -> Result<View> {
             count,
             last_asked_at,
         })
-        .collect();
+        .collect())
+}
+
+/// 候補の、`model` で作った埋め込み（保存期間の内側で、いちばん新しいもの）。
+async fn embeddings(
+    conn: &mut PgConnection,
+    retention_days: i32,
+    questions: &[Candidate],
+    model: &ModelId,
+) -> Result<HashMap<String, Vec<f32>>> {
+    let keys: Vec<&str> = questions.iter().map(|c| c.id.as_str()).collect();
+    let rows: Vec<(String, Vec<f32>)> = sqlx::query_as(
+        "SELECT DISTINCT ON (key) key, embedding FROM question_log
+         WHERE key = ANY($1) AND embedding_model = $2 AND embedding_dimensions = $3
+           AND asked_at > now() - make_interval(days => $4)
+         ORDER BY key, asked_at DESC",
+    )
+    .bind(keys)
+    .bind(&model.0)
+    .bind(i32::try_from(model.1)?)
+    .bind(retention_days)
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(rows.into_iter().collect())
+}
+
+/// 直近の日ごとの件数（新しい日が先）。
+async fn daily(conn: &mut PgConnection) -> Result<Vec<Daily>> {
     let counts: Vec<(String, String, i64)> = sqlx::query_as(
         "SELECT to_char(day, 'YYYY-MM-DD'), outcome, count FROM question_counts
          WHERE day > (now() AT TIME ZONE 'UTC')::date - $1",
@@ -287,23 +422,20 @@ pub async fn view(conn: &mut PgConnection) -> Result<View> {
             _ => d.error = count,
         }
     }
-    Ok(View {
-        settings,
-        candidates,
-        daily: days.into_values().rev().collect(),
-    })
+    Ok(days.into_values().rev().collect())
 }
 
-/// 候補（同じ質問の記録すべて）を消す。消したものがなければ false。
-pub async fn delete_candidate(conn: &mut PgConnection, id: &str) -> Result<bool> {
-    let deleted = sqlx::query("DELETE FROM question_log WHERE key = $1")
-        .bind(id)
-        .execute(&mut *conn)
-        .await?
-        .rows_affected()
-        > 0;
+/// 候補（それぞれ、同じ質問の記録すべて）を消す。返すのは、消した候補の数。
+pub async fn delete_candidates(conn: &mut PgConnection, ids: &[String]) -> Result<i64> {
+    let deleted = sqlx::query_scalar(
+        "WITH deleted AS (DELETE FROM question_log WHERE key = ANY($1) RETURNING key)
+         SELECT count(DISTINCT key) FROM deleted",
+    )
+    .bind(ids)
+    .fetch_one(&mut *conn)
+    .await?;
     // 候補から作った構成案も消す
-    crate::assist::tasks::forget_outlines(conn, Some(id)).await?;
+    crate::assist::tasks::forget_outlines(conn, Some(ids)).await?;
     Ok(deleted)
 }
 

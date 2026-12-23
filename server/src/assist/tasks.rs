@@ -1001,16 +1001,16 @@ fn written_in(locale: &str, result: &Stored) -> bool {
     hints_ok && outline_ok && findings_ok
 }
 
-/// 構成案を消す（候補を消したとき・質問ログを無効にしたとき。`key` が None ならすべて）。
+/// 構成案を消す（候補を消したとき・質問ログを無効にしたとき。`keys` が None ならすべて）。
 /// 答えられなかった質問を含めた構成の確認の結果も、あわせてすべて消す（AI の指摘の文が、
 /// 消した質問の内容に触れていることがあるため。結果はボタンを押せば作り直せる）。
-pub async fn forget_outlines(conn: &mut PgConnection, key: Option<&str>) -> Result<()> {
+pub async fn forget_outlines(conn: &mut PgConnection, keys: Option<&[String]>) -> Result<()> {
     sqlx::query(
         "DELETE FROM assist_tasks
-         WHERE (kind = 'outline' AND ($1::text IS NULL OR subject = $1))
+         WHERE (kind = 'outline' AND ($1::text[] IS NULL OR subject = ANY($1)))
             OR (kind = 'structure' AND subject LIKE '%:q')",
     )
-    .bind(key)
+    .bind(keys)
     .execute(&mut *conn)
     .await?;
     Ok(())

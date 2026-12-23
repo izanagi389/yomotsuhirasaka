@@ -14,6 +14,7 @@
 pub mod cache;
 pub mod check;
 pub mod format;
+pub mod groups;
 pub mod log;
 pub(crate) mod prompt;
 pub mod refuse;

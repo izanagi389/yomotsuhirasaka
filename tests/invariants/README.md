@@ -38,7 +38,7 @@
 | `budget.test.ts` | 予算（BUD-01） |
 | `answer.test.ts` | 質問応答（QA-01〜05, 10〜15） |
 | `answer-cache.test.ts` | 回答キャッシュ（QA-06〜09） |
-| `question-log.test.ts` | 質問ログと拒否する語（LOG-01, 02, QA-16） |
+| `question-log.test.ts` | 質問ログと拒否する語（LOG-01〜03, QA-16） |
 | `llm-override.test.ts` | LLMの接続設定の上書き（LLM-01, 02、組織の段の ORG-11） |
 | `search.test.ts` | サイト内検索（SRC-01〜04） |
 | `fields.test.ts` | フィールドの型の検証（FLD-01, 02） |
