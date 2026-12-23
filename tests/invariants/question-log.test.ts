@@ -1,4 +1,4 @@
-// 質問ログと拒否する語の約束: INV-LOG-01・02、INV-QA-16（M4、09-qa-chatbot.md「質問ログ」「拒否する語」、13-security.md）
+// 質問ログと拒否する語の約束: INV-LOG-01・02・03、INV-QA-16（M4・M5、09-qa-chatbot.md「質問ログ」「似た質問のまとめ」「拒否する語」、13-security.md）
 //
 // - 舞台は専用のインスタンス（support/world.ts の createAnswerWorld）。保存期間を過ぎた質問ログを消す常駐の掃除を
 //   確かめるため、掃除の間隔を短くする（loginHistoryRetention の sweepIntervalSeconds。掃除はほかの記録と同じ処理）。
@@ -6,6 +6,10 @@
 //   と宣言させて作る。
 // - 「保存しない」こと（LOG-01）と、保存期間（LOG-02）は、CLAUDE.md の例外として driver.storage でDBに直接つなぐ。
 //   QA-16 は例外に入らないので、質問ログ（有効にしたもの）に残らないことを管理APIで確かめる。
+// - LOG-03（質問の埋め込みを保存しないこと）も例外に入らない（2026-12-23、持ち主の判断）。管理APIで見える「似た質問の
+//   まとまり」に、無効の間の質問が影響しないことだけを確かめる。**DBに埋め込みが残っていないことは、このテストでは
+//   わからない。** それはサーバー側の Rust のテスト（server/tests/question_log.rs）で、埋め込みを
+//   保存する実装と一緒に確かめる。
 // - 質問文は外部に送る前にマスクされるので、目印には数字を含めない（wordMarker）。
 
 import { afterAll, afterEach, expect } from "vitest";
@@ -79,12 +83,18 @@ async function enableLog(ws: AnswerWorkspace, retentionDays?: number): Promise<v
   await yomi.setQuestionLogSettings(ws.adminSession, ws.id, retentionDays === undefined ? { enabled: true } : { enabled: true, retentionDays });
 }
 
-/** 質問ログを読める人（編集者に重い権限 viewQuestionLog を付ける）のセッション。読むたびに再認証する。 */
-async function logReader(ws: AnswerWorkspace): Promise<() => Promise<string[]>> {
+/** 編集者に、質問ログを読む重い権限（viewQuestionLog）を付ける。 */
+async function grantLogAccess(ws: AnswerWorkspace): Promise<void> {
   const { yomi } = await world();
   await yomi.reauthenticate(ws.adminSession, ws.admin);
   const res = await yomi.setMemberGrantsRaw(asSession(ws.adminSession), ws.id, ws.editor.userId, ["viewQuestionLog"]);
   expect(res.status, `質問ログの閲覧の権限を付与できない（${res.status}）: ${res.text}`).toBeLessThan(300);
+}
+
+/** 質問ログの質問文を読む関数（編集者が読む。読むたびに再認証する）。 */
+async function logReader(ws: AnswerWorkspace): Promise<() => Promise<string[]>> {
+  const { yomi } = await world();
+  await grantLogAccess(ws);
   return async () => {
     await yomi.reauthenticate(ws.editorSession, ws.editor);
     return (await yomi.questionCandidates(ws.editorSession, ws.id)).map((c) => c.question);
@@ -166,6 +176,60 @@ inv(
     const after = await read();
     expect(after.some((q) => q.includes(old)), "保存期間を過ぎた質問が、質問ログに出る").toBe(false);
     expect(after.some((q) => q.includes(fresh)), "保存期間の内側の質問まで消えた").toBe(true);
+  },
+  300_000,
+);
+
+inv(
+  "inv_log_03",
+  "質問ログを有効にしていないワークスペースでは、質問の埋め込みも保存されない",
+  async () => {
+    const w = await world();
+    const { yomi } = w;
+    const off = await w.workspace("log03-off");
+    const on = await w.workspace("log03-on");
+    const word = wordMarker("logthree");
+    const text = `${word} は、似た質問のまとめを確かめるための記事です。`;
+    await publishSearchable(off, word, text);
+    await publishSearchable(on, word, text);
+    await grantLogAccess(off);
+    await grantLogAccess(on);
+
+    // 文は違うが、意味の近い質問（擬似LLMの埋め込みは言葉の重なりで近さが決まり、どの2つも既定の基準 0.70 を大きく超える）
+    const similar = (how: string): string => `${word} の料金と支払いの方法と解約の手順について${how}教えてください`;
+    const [first, second, third] = [similar("詳しく"), similar("もう一度"), similar("やさしく")];
+
+    /** まとまりごとの、件数の合計と質問文（並びによらない）。 */
+    const groups = async (ws: AnswerWorkspace): Promise<{ count: number; questions: string[] }[]> => {
+      await yomi.reauthenticate(ws.editorSession, ws.editor);
+      const found = await yomi.questionGroups(ws.editorSession, ws.id);
+      return found.map((g) => ({ count: g.count, questions: g.candidates.map((c) => c.question).sort() }));
+    };
+    const disableLog = async (ws: AnswerWorkspace): Promise<void> => {
+      await yomi.reauthenticate(ws.adminSession, ws.admin);
+      await yomi.setQuestionLogSettings(ws.adminSession, ws.id, { enabled: false });
+    };
+
+    // 対照: 有効のワークスペースでは、似た質問が1つのまとまりになる（質問の埋め込みが保存され、使われている）
+    await enableLog(on);
+    await askUnanswerable(on, first);
+    await askUnanswerable(on, second);
+    expect(await groups(on), "有効にした質問ログで、似た質問が1つのまとまりにならない").toEqual([{ count: 2, questions: [first, second].sort() }]);
+
+    // 無効のワークスペース: 無効の間の質問は、後で有効にしても、まとまりに出ない
+    await askUnanswerable(off, first);
+    await askUnanswerable(off, second);
+    await enableLog(off);
+    expect(await groups(off), "無効の間の質問が、有効にした後のまとまりに出る").toEqual([]);
+    await askUnanswerable(off, third);
+    expect(await groups(off), "無効の間の質問が、有効にした後の質問とまとめられた").toEqual([{ count: 1, questions: [third] }]);
+
+    // 有効から無効に変えたワークスペース: 残っていた質問も、もう一度有効にしたときのまとまりに出ない
+    await disableLog(on);
+    await enableLog(on);
+    expect(await groups(on), "無効にする前の質問が、もう一度有効にした後のまとまりに出る").toEqual([]);
+    await askUnanswerable(on, third);
+    expect(await groups(on), "無効にする前の質問が、もう一度有効にした後の質問とまとめられた").toEqual([{ count: 1, questions: [third] }]);
   },
   300_000,
 );

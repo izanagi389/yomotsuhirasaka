@@ -7,7 +7,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AdminOperation, AnswerError, AnswerSettings, AssistBudget, AssistSettings, ConflictCheck, EntryAssistKind, EntryAssistResult, WorkspaceLlm, QuestionCandidate, QuestionLogSettings, AnswerEvent, AnswerResult, AnswerSource, AnswerStatus, ApiKeyScope, AuditEntry, AuditFilter, Auth, YomiClient, Credentials, Draft, EmbeddingBudget, EmbeddingSwitchStatus, EntryInput, HeavyPermission, ListConditions, McpCall, McpDraft, McpFields, QuerySpec, RegisteredQuery, IssuedSecret, SearchHit, SearchMode, SearchResult, RelatedEntry, RelatedSettings, LoginOptions, Member, OperationTarget, Organization, OrganizationCaps, PasskeyHandle, RequestExtras, Session, SitemapEntry, TokenScope, SourceDiff, TemplateMapping, TodoItem, TranslationInfo, UploadFile, UrlChange, VersionInfo, WorkspaceLimits, WorkspaceRole } from "./driver.js";
+import type { AdminOperation, AnswerError, AnswerSettings, AssistBudget, AssistSettings, ConflictCheck, EntryAssistKind, EntryAssistResult, WorkspaceLlm, QuestionCandidate, QuestionGroup, QuestionLogSettings, AnswerEvent, AnswerResult, AnswerSource, AnswerStatus, ApiKeyScope, AuditEntry, AuditFilter, Auth, YomiClient, Credentials, Draft, EmbeddingBudget, EmbeddingSwitchStatus, EntryInput, HeavyPermission, ListConditions, McpCall, McpDraft, McpFields, QuerySpec, RegisteredQuery, IssuedSecret, SearchHit, SearchMode, SearchResult, RelatedEntry, RelatedSettings, LoginOptions, Member, OperationTarget, Organization, OrganizationCaps, PasskeyHandle, RequestExtras, Session, SitemapEntry, TokenScope, SourceDiff, TemplateMapping, TodoItem, TranslationInfo, UploadFile, UrlChange, VersionInfo, WorkspaceLimits, WorkspaceRole } from "./driver.js";
 import type { TiptapDoc } from "./body.js";
 import { mailCursor, waitForToken } from "./mail.js";
 import { isSuccess, parseSetCookie, toHttpResponse, type HttpResponse } from "./http.js";
@@ -1310,6 +1310,12 @@ export function connectAdmin(baseUrl: string, todo: (what: string) => never): Yo
       const { candidates } = JSON.parse(res.text) as { candidates?: unknown };
       if (!Array.isArray(candidates)) throw new SetupError("質問ログの候補の読み取り", res);
       return candidates as QuestionCandidate[];
+    },
+    async questionGroups(s: Session, workspaceId: string): Promise<QuestionGroup[]> {
+      const res = ensure("質問ログの読み取り", await questionLogRaw(session(s), workspaceId));
+      const { groups } = JSON.parse(res.text) as { groups?: unknown };
+      if (!Array.isArray(groups)) throw new SetupError("似た質問のまとまりの読み取り", res);
+      return groups as QuestionGroup[];
     },
     questionLogRaw: (auth: Auth, workspaceId: string) => questionLogRaw(auth, workspaceId),
     async eraseCandidates(s: Session, workspaceId: string, entryId: string, versionId: string): Promise<string[]> {

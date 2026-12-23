@@ -92,6 +92,14 @@ export interface QuestionCandidate {
   lastAskedAt: string;
 }
 
+/** 意味の似た「答えられなかった質問」のまとまり（09-qa-chatbot.md「似た質問のまとめ」）。 */
+export interface QuestionGroup {
+  /** まとまりの中の質問の件数の合計。 */
+  count: number;
+  /** まとまりの中の質問（同じ質問ごと）。先頭が見出し。 */
+  candidates: QuestionCandidate[];
+}
+
 /** サーバー管理者が決めるワークスペースの上限。書いた項目だけを変える。 */
 export interface WorkspaceLimits {
   mediaBytes?: number;
@@ -863,6 +871,8 @@ export interface YomiClient {
   setQuestionLogSettingsRaw(auth: Auth, workspaceId: string, settings: QuestionLogSettings): Promise<HttpResponse>;
   /** 質問ログの「書くべき記事の候補」を読む（重い権限 viewQuestionLog と再認証）。 */
   questionCandidates(session: Session, workspaceId: string): Promise<QuestionCandidate[]>;
+  /** 質問ログの、似た質問のまとまりを読む（重い権限 viewQuestionLog と再認証）。 */
+  questionGroups(session: Session, workspaceId: string): Promise<QuestionGroup[]>;
   questionLogRaw(auth: Auth, workspaceId: string): Promise<HttpResponse>;
   /**
    * ワークスペースの埋め込みの作成の予算（トークン数、UTCの暦の月・日。null は上限なし（天井の範囲で））を決める（応答をそのまま返す）。
