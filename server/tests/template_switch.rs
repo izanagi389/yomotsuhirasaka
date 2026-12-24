@@ -266,3 +266,78 @@ async fn switching_templates_maps_renames_and_rewrites_past_versions() {
     })
     .await;
 }
+
+/// グループ `faq` の中のフィールドだけが違うテンプレート。
+fn template_with_faq(inner: &str) -> String {
+    manifest(&format!(
+        r#"{{"name":"post","urlTemplate":"https://site.example.test/blog/{{slug}}","listLimit":5,"fields":[
+             {{"name":"title","type":"text","required":true}},{{"name":"slug","type":"slug","required":true}},
+             {{"name":"faq","type":"group","fields":[{inner}]}}]}}"#
+    ))
+}
+
+#[tokio::test]
+async fn values_lost_inside_a_group_are_listed_and_exported() {
+    with_scratch(|app, migration| async move {
+        let server = start(config(&app, &migration)).await;
+        create_user(&server.pool, "root@example.test", true).await;
+        let root = login(&server, "root@example.test", PASSWORD).await;
+        enroll(&server, &root).await;
+        let res = send(&server, "POST", "/api/admin/me/tokens", &root, Some(r#"{"name":"deploy","scopes":["deploy"],"workspaceIds":[]}"#)).await;
+        let token = res.json_str("token").unwrap();
+        let with_note = template_with_faq(r#"{"name":"q","type":"text"},{"name":"note","type":"text"}"#);
+        let without_note = template_with_faq(r#"{"name":"q","type":"text"}"#);
+        assert_eq!(deploy(&server, &token, "tpl-note", &with_note, "").await.status, 200);
+        assert_eq!(deploy(&server, &token, "tpl-plain", &without_note, "").await.status, 200);
+        let ws = workspace_with_template(&server, &root, "A", "tpl-note").await;
+
+        // 公開した版（NOTE-1）と、その後の下書き（NOTE-2）。2件目の質問には、消えるフィールドの値がない
+        let entries = format!("/api/admin/workspaces/{ws}/entries");
+        let fields = json!({"title": "TITLE", "slug": "s1", "faq": [{"q": "KEPT-1", "note": "NOTE-1"}, {"q": "KEPT-2"}]});
+        let res = send(&server, "POST", &entries, &root, Some(&json!({"contentType": "post", "fields": fields}).to_string())).await;
+        assert_eq!(res.status, 201, "{}", res.body);
+        let path = format!("{entries}/{}", parse(&res)["id"].as_str().unwrap());
+        let publish = json!({"revision": revision(&server, &path, &root).await, "correction": false}).to_string();
+        let res = send(&server, "POST", &format!("{path}/publish"), &root, Some(&publish)).await;
+        assert_eq!(res.status, 200, "{}", res.body);
+        let save = json!({"revision": revision(&server, &path, &root).await, "fields": {"faq": [{"q": "KEPT-3", "note": "NOTE-2"}]}}).to_string();
+        let res = send(&server, "PUT", &format!("{path}/draft"), &root, Some(&save)).await;
+        assert_eq!(res.status, 200, "{}", res.body);
+
+        // 試行: 消えるフィールドの名前を、画面で見せられるように返す（INV-SCH-08）
+        let switch = format!("/api/admin/workspaces/{ws}/template");
+        let res = send(&server, "POST", &switch, &root, Some(r#"{"template":"tpl-plain","dryRun":true}"#)).await;
+        assert_eq!(res.status, 200, "{}", res.body);
+        let plan = parse(&res)["plan"].clone();
+        assert_eq!(plan["destructive"], true, "{plan}");
+        let faq = plan["contentTypes"][0]["fields"].as_array().unwrap().iter().find(|f| f["from"] == "faq").unwrap().clone();
+        assert_eq!((&faq["to"], &faq["lostInner"]), (&json!("faq"), &json!(["note"])), "{plan}");
+
+        // 書き出し: 下書きと過去の版の消える値だけが、質問の並びのまま入る
+        let res = send(&server, "POST", &format!("{switch}/export"), &root, Some(r#"{"template":"tpl-plain"}"#)).await;
+        assert_eq!(res.status, 200, "{}", res.body);
+        assert!(!res.body.contains("KEPT-") && !res.body.contains("TITLE"), "引き継ぐ値は書き出さない: {}", res.body);
+        let removed = parse(&res)["removedFields"][0].clone();
+        assert_eq!(removed["fields"], json!(["faq.note"]), "{removed}");
+        let entry = &removed["entries"][0];
+        assert_eq!(entry["draft"]["faq"][0]["note"], "NOTE-2", "{removed}");
+        let items = entry["versions"][0]["fields"]["faq"].as_array().unwrap();
+        assert_eq!((items.len(), &items[0]["note"], items[1].get("note")), (2, &json!("NOTE-1"), None), "{removed}");
+
+        // 切り替えると、実際に下書きから消える
+        let res = send(&server, "POST", &switch, &root, Some(r#"{"template":"tpl-plain","allowDestructive":true}"#)).await;
+        assert_eq!(res.status, 200, "{}", res.body);
+        let draft = get(&server, &path, &root).await;
+        assert!(draft.body.contains("KEPT-3") && !draft.body.contains("NOTE-2"), "{}", draft.body);
+        // 過去の版からも、消えるフィールドの値だけが消える（質問の数・並び・id は変わらない）
+        let wdb = workspace_db::lookup(&server.pool, ws).await.unwrap().unwrap();
+        let mut tx = workspace_db::begin(&server.pool, &wdb).await.unwrap();
+        let version: String = sqlx::query_scalar("SELECT fields::text FROM versions").fetch_one(&mut *tx).await.unwrap();
+        drop(tx);
+        let version: Value = serde_json::from_str(&version).unwrap();
+        let ids: Vec<&Value> = items.iter().map(|item| &item["id"]).collect();
+        assert!(ids.iter().all(|id| id.is_string()), "{removed}");
+        assert_eq!(version["faq"], json!([{"id": ids[0], "q": "KEPT-1"}, {"id": ids[1], "q": "KEPT-2"}]), "{version}");
+    })
+    .await;
+}

@@ -1,4 +1,4 @@
-<!-- source-sha256: 9b110a3ba15471e76ad398ee131deddc9be5b6658a60509830764692c244f1ea -->
+<!-- source-sha256: 2b151f006fb9db08edcd66f440d29680725512f1b5bee03cd62956397c7006bf -->
 # For workspace administrators
 
 Admins cannot do administrative operations until they set up multi-factor authentication. Before sensitive operations, you are asked to "Confirm it's you".
@@ -63,7 +63,7 @@ Under "Administration" → "Template", you switch the workspace's template to an
 
 1. Choose the "Template to switch to". You see a proposal for which content types and fields of the new template the current ones carry over to (at first, those with the same name and type are chosen). Nothing changes at this point.
 2. Correct where things carry over to. A field cannot carry over to a field of a different type. Anything set to "(Do not carry over; remove)" is deleted. Anything that exists only in the new template starts empty.
-3. If any data will be deleted, a list of it appears. With "Export the data to be removed (JSON)", you can export the values that will be deleted (from drafts and past versions) and the entries of the content types that will be deleted. You are asked to confirm your identity. The export contains the text of entries, so you need a role in this workspace (except for server administrators).
+3. If any data will be deleted, a list of it appears. Items deleted inside a repeating field are shown like `post.faq.note`. With "Export the data to be removed (JSON)", you can export the values that will be deleted (from drafts and past versions) and the entries of the content types that will be deleted. You are asked to confirm your identity. The export contains the text of entries, so you need a role in this workspace (except for server administrators).
 4. Select "I understand that data will be removed", press "Switch", and confirm your identity.
 
 - **Past versions are also converted to the structure of the new template.** The values of fields that are not carried over are deleted from past versions too, and this cannot be undone. The version numbers, dates and correction records remain.

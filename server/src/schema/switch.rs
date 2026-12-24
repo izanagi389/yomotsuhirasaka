@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sqlx::PgConnection;
 
-use super::manifest::{ContentType, Field, Manifest};
+use super::manifest::{ContentType, Field, GROUP_ITEM_ID_KEY, Manifest};
 use super::migrate::{self, column_name, table_name};
 use crate::db::Ident;
 use crate::workspace_db::WorkspaceDb;
@@ -40,6 +40,55 @@ pub struct FieldPlan {
     pub to: Option<String>,
     /// 対応づけられる新しいフィールド（型が合うもの）。画面の選択肢に使う。
     pub candidates: Vec<String>,
+    /// 引き継ぐグループの中で、値が消えるフィールド（引き継がないフィールドでは空。フィールドごと消える）。INV-SCH-08
+    pub lost_inner: Vec<String>,
+}
+
+impl FieldPlan {
+    /// 値の一部か全部が消えるか。
+    fn loses_values(&self) -> bool {
+        self.to.is_none() || !self.lost_inner.is_empty()
+    }
+
+    /// 消える値。引き継ぐグループなら、行の並びはそのままで、中の消えるフィールドの値だけにする。なければ `None`。
+    fn lost_value(&self, value: &Value) -> Option<Value> {
+        if value.is_null() {
+            return None;
+        }
+        if self.to.is_none() {
+            return Some(value.clone());
+        }
+        let lost = |(key, v): &(&String, &Value)| self.lost_inner.contains(key) && !v.is_null();
+        let items = value.as_array()?;
+        if !items
+            .iter()
+            .filter_map(Value::as_object)
+            .any(|item| item.iter().any(|kv| lost(&kv)))
+        {
+            return None;
+        }
+        let picked = items.iter().map(|item| {
+            item.as_object()
+                .into_iter()
+                .flatten()
+                .filter(|kv| kv.0 == GROUP_ITEM_ID_KEY || lost(kv))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect::<Map<String, Value>>()
+                .into()
+        });
+        Some(Value::Array(picked.collect()))
+    }
+
+    /// 書き出しに載せる、消えるフィールドの名前（グループの中は `faq.note` の形）。
+    fn lost_names(&self) -> Vec<String> {
+        if self.to.is_none() {
+            return vec![self.from.clone()];
+        }
+        self.lost_inner
+            .iter()
+            .map(|inner| format!("{}.{inner}", self.from))
+            .collect()
+    }
 }
 
 /// コンテンツタイプの対応。
@@ -60,7 +109,7 @@ pub struct Plan {
     pub new_content_types: Vec<String>,
     /// 新しいテンプレートにあって、どこからも引き継がないコンテンツタイプとフィールド（空で始まる）。
     pub added: Vec<String>,
-    /// 消えるものがあるか（対応づけのないコンテンツタイプかフィールドがある）。INV-SCH-08
+    /// 消えるものがあるか（対応づけのないコンテンツタイプかフィールド、グループの中で値が消えるフィールドがある）。INV-SCH-08
     pub destructive: bool,
     /// 対応づけの誤り（あれば切り替えない）。
     pub problems: Vec<String>,
@@ -79,12 +128,16 @@ fn compatible(old: &Field, new: &Field, ct_map: &BTreeMap<String, Option<String>
     !super::diff::shape_changed(&mapped, new)
 }
 
-/// グループの中のフィールドのうち、対応づけた先で外れる・型が変わるものがあるか（その値は移行で消える）。
-fn loses_inner_values(old: &Field, new: &Field, ct_map: &BTreeMap<String, Option<String>>) -> bool {
-    old.fields.iter().any(|oi| {
-        new.inner(&oi.name)
-            .is_none_or(|ni| !compatible(oi, ni, ct_map))
-    })
+/// グループの中のフィールドのうち、対応づけた先で外れる・型が変わるもの（その値は移行で消える）。
+fn lost_inner(old: &Field, new: &Field, ct_map: &BTreeMap<String, Option<String>>) -> Vec<String> {
+    old.fields
+        .iter()
+        .filter(|oi| {
+            new.inner(&oi.name)
+                .is_none_or(|ni| !compatible(oi, ni, ct_map))
+        })
+        .map(|oi| oi.name.clone())
+        .collect()
 }
 
 /// 対応づけを決めて確かめる。`old` がなければ（まだ適用していない）何も引き継がない。
@@ -168,16 +221,19 @@ pub fn plan(old: Option<&Manifest>, new: &Manifest, input: &MappingInput) -> Pla
                 }
             }
             // グループの中のフィールドが外れる・型が変わるときも、その値は消える（INV-SCH-08）
-            let inner_lost = target
+            let lost_inner = target
                 .as_deref()
                 .and_then(|t| nct?.field(t))
-                .is_some_and(|nf| loses_inner_values(of, nf, &ct_map));
-            destructive |= target.is_none() || inner_lost;
-            fields.push(FieldPlan {
+                .map(|nf| lost_inner(of, nf, &ct_map))
+                .unwrap_or_default();
+            let field = FieldPlan {
                 from: of.name.clone(),
                 to: target,
                 candidates,
-            });
+                lost_inner,
+            };
+            destructive |= field.loses_values();
+            fields.push(field);
         }
         destructive |= to.is_none();
         content_types.push(TypePlan {
@@ -233,15 +289,8 @@ pub async fn lost_data(conn: &mut PgConnection, db: &WorkspaceDb, plan: &Plan) -
     let mut types = Vec::new();
     let mut fields = Vec::new();
     for tp in &plan.content_types {
-        let dropped: Vec<&str> = match &tp.to {
-            None => tp.fields.iter().map(|f| f.from.as_str()).collect(),
-            Some(_) => tp
-                .fields
-                .iter()
-                .filter(|f| f.to.is_none())
-                .map(|f| f.from.as_str())
-                .collect(),
-        };
+        // 引き継がないコンテンツタイプでは、どのフィールドも引き継ぎ先を持たない（`plan`）
+        let dropped: Vec<&FieldPlan> = tp.fields.iter().filter(|f| f.loses_values()).collect();
         if dropped.is_empty() {
             continue;
         }
@@ -264,9 +313,8 @@ pub async fn lost_data(conn: &mut PgConnection, db: &WorkspaceDb, plan: &Plan) -
                 dropped
                     .iter()
                     .filter_map(|f| {
-                        obj.and_then(|o| o.get(format!("{prefix}{f}")))
-                            .filter(|v| !v.is_null())
-                            .map(|v| ((*f).to_owned(), v.clone()))
+                        let value = obj?.get(format!("{prefix}{}", f.from))?;
+                        Some((f.from.clone(), f.lost_value(value)?))
                     })
                     .collect()
             };
@@ -291,7 +339,10 @@ pub async fn lost_data(conn: &mut PgConnection, db: &WorkspaceDb, plan: &Plan) -
         if tp.to.is_none() {
             types.push(serde_json::json!({ "contentType": tp.from, "entries": entries }));
         } else {
-            fields.push(serde_json::json!({ "contentType": tp.from, "fields": dropped, "entries": entries }));
+            let names: Vec<String> = dropped.iter().flat_map(|f| f.lost_names()).collect();
+            fields.push(
+                serde_json::json!({ "contentType": tp.from, "fields": names, "entries": entries }),
+            );
         }
     }
     Ok(serde_json::json!({ "removedContentTypes": types, "removedFields": fields }))
@@ -334,6 +385,33 @@ fn renamed_old(old: &Manifest, plan: &Plan) -> Manifest {
         })
         .collect();
     m
+}
+
+/// 版（過去の版を含む）のグループの値から、中で消えるフィールドの値を取り除く（下書きからは、ふつうの移行が取り除く）。
+/// 名前は切り替える前のもの。
+async fn strip_lost_inner_from_versions(
+    conn: &mut PgConnection,
+    db: &WorkspaceDb,
+    content_type: &str,
+    field: &FieldPlan,
+) -> Result<()> {
+    let schema = &db.schema;
+    sqlx::query(crate::sql!(
+        "UPDATE {schema}.versions v SET
+             fields = jsonb_set(v.fields, ARRAY[$1], (
+                 SELECT coalesce(jsonb_agg(
+                            CASE jsonb_typeof(i.item) WHEN 'object' THEN i.item - $2::text[] ELSE i.item END
+                            ORDER BY i.position), '[]'::jsonb)
+                 FROM jsonb_array_elements(v.fields -> $1) WITH ORDINALITY AS i(item, position)))
+         WHERE jsonb_typeof(v.fields -> $1) = 'array'
+           AND v.entry_id IN (SELECT id FROM {schema}.entries WHERE content_type = $3)"
+    ))
+    .bind(&field.from)
+    .bind(&field.lost_inner)
+    .bind(content_type)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
 }
 
 /// 切り替えを行う（呼ぶ側のトランザクションの中で。`Err(Failure)` なら巻き戻すこと）。
@@ -425,6 +503,9 @@ pub async fn apply(
     //    版は記事の古いコンテンツタイプの名前で選ぶ（名前を入れ替える対応づけや、消すタイプの名前を新しいタイプが使う場合に、
     //    ほかの記事の版を書き換えないよう、記事の名前を変える前に行う）
     for (tp, _) in &mapped {
+        for field in tp.fields.iter().filter(|f| !f.lost_inner.is_empty()) {
+            strip_lost_inner_from_versions(conn, db, &tp.from, field).await?;
+        }
         let (olds, news): (Vec<&str>, Vec<&str>) = tp
             .fields
             .iter()
@@ -706,7 +787,25 @@ mod tests {
             let p = plan(Some(&old), &with_faq(inner), &MappingInput::default());
             assert!(p.problems.is_empty(), "{:?}", p.problems);
             assert!(p.destructive, "{inner}");
+            let faq = p.content_types[0].fields.iter().find(|f| f.from == "faq");
+            assert_eq!(faq.unwrap().lost_inner, vec!["note"], "{inner}");
         }
+        // 中の参照先のコンテンツタイプを引き継がないなら、参照の値も消える
+        let types = |page: &str| {
+            let post = POST.replace(
+                r#",{"name":"summary","type":"text"}"#,
+                &format!(r#",{{"name":"faq","type":"group","fields":[{{"name":"link","type":"reference","referenceTo":"{page}"}}]}}"#),
+            );
+            let page = POST.replace(r#""name":"post""#, &format!(r#""name":"{page}""#));
+            manifest(&base(&format!("{post},{page}")))
+        };
+        let p = plan(
+            Some(&types("page")),
+            &types("other"),
+            &MappingInput::default(),
+        );
+        let faq = p.content_types[0].fields.iter().find(|f| f.from == "faq");
+        assert_eq!(faq.unwrap().lost_inner, vec!["link"]);
         // 中のフィールドが増えるだけなら消えない
         let wider = with_faq(
             r#"{"name":"q","type":"text"},{"name":"note","type":"text"},{"name":"x","type":"boolean"}"#,

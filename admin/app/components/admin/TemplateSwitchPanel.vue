@@ -15,6 +15,8 @@ interface FieldPlan {
   from: string;
   to: string | null;
   candidates: string[];
+  /** 引き継ぐグループの中で、値が消えるフィールド。 */
+  lostInner: string[];
 }
 interface TypePlan {
   from: string;
@@ -90,11 +92,16 @@ function setField(ct: string, from: string, to: string) {
   return check();
 }
 
-/** 消えるもの（対応づけのないコンテンツタイプとフィールド）。 */
+/** 消えるフィールドの名前。引き継ぐグループなら、中で消えるフィールド（例: post.faq.note）。 */
+function lostFields(c: TypePlan): string[] {
+  return c.fields.flatMap((f) => {
+    const name = `${c.from}.${f.from}`;
+    return f.to === null ? [name] : f.lostInner.map((inner) => `${name}.${inner}`);
+  });
+}
+/** 消えるもの（対応づけのないコンテンツタイプとフィールド、グループの中で消えるフィールド）。 */
 const lost = computed(() =>
-  (result.value?.plan.contentTypes ?? []).flatMap((c) =>
-    c.to === null ? [t("templateSwitch.lostType", { name: c.from })] : c.fields.filter((f) => f.to === null).map((f) => `${c.from}.${f.from}`),
-  ),
+  (result.value?.plan.contentTypes ?? []).flatMap((c) => (c.to === null ? [t("templateSwitch.lostType", { name: c.from })] : lostFields(c))),
 );
 
 // 消えるデータの書き出し（記事の本文を含む。再認証が要る）
