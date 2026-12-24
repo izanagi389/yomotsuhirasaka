@@ -205,6 +205,7 @@
 | `embedding_switch_organization_admin` | 403 | 組織が選んだ埋め込みのモデルへの切り替えは、組織の管理者がまとめて始めます |
 | `invalid_answer_settings` | 422 | 回答の設定が正しくありません |
 | `invalid_question_log_settings` | 422 | 質問ログの設定が正しくありません |
+| `nothing_to_reembed` | 409 | 埋め込みを作り直す質問がありません。意味の似た質問をまとめない設定のときや、埋め込みのモデルを使えないときも、この応答です |
 
 ### そのほか
 
