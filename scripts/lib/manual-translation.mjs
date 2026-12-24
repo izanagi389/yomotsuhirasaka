@@ -6,17 +6,11 @@ export const MANUAL_EN = "docs/manual/en";
 
 // まだ英語版のないファイル（日本語版の `docs/manual/` からの位置）。訳したら行を消す。増やさない。
 export const UNTRANSLATED = [
-  "developer/README.md",
   "developer/answer-api.md",
   "developer/api-only.md",
   "developer/delivery-api.md",
-  "developer/functions.md",
-  "developer/getting-started.md",
   "developer/mcp.md",
-  "developer/nuxt-module.md",
   "developer/signing.md",
-  "developer/templates-and-cli.md",
-  "developer/webhooks.md",
   "editor/README.md",
   "editor/editor.md",
   "editor/organization-admin.md",
