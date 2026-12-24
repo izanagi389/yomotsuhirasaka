@@ -11,14 +11,14 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, normalize, relative } from "node:path";
 import { markdownFiles, parseHeading, parseMarkdown } from "./lib/markdown.mjs";
-import { MANUAL, MANUAL_EN, UNTRANSLATED, isEnglish, japaneseOf } from "./lib/manual-translation.mjs";
+import { MANUAL, MANUAL_EN, isEnglish, japaneseOf } from "./lib/manual-translation.mjs";
 
 const HASH_LINE = /^<!-- source-sha256: ([0-9a-f]{64}) -->\n/;
 
 const pairs = [
   { japanese: "README.md", english: "README.en.md" },
   ...markdownFiles(MANUAL)
-    .filter((file) => !isEnglish(file) && !UNTRANSLATED.includes(relative(MANUAL, file)))
+    .filter((file) => !isEnglish(file))
     .map((japanese) => ({ japanese, english: join(MANUAL_EN, relative(MANUAL, japanese)) })),
 ];
 
@@ -92,15 +92,11 @@ function check() {
   for (const english of markdownFiles(MANUAL_EN)) {
     if (!existsSync(japaneseOf(english))) problems.push(`${english}: no Japanese page at ${japaneseOf(english)}`);
   }
-  for (const page of UNTRANSLATED) {
-    if (!existsSync(join(MANUAL, page))) problems.push(`UNTRANSLATED lists a page that does not exist: ${page}`);
-    if (existsSync(join(MANUAL_EN, page))) problems.push(`${page} is translated. Remove it from UNTRANSLATED`);
-  }
   if (problems.length > 0) {
     for (const p of problems) console.error(p);
     process.exit(1);
   }
-  console.log(`the English manual matches the Japanese one (${pairs.length} pages, ${UNTRANSLATED.length} not translated yet)`);
+  console.log(`the English manual matches the Japanese one (${pairs.length} pages)`);
 }
 
 const [command, ...files] = process.argv.slice(2);

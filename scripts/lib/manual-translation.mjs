@@ -4,14 +4,6 @@ import { join, relative } from "node:path";
 export const MANUAL = "docs/manual";
 export const MANUAL_EN = "docs/manual/en";
 
-// まだ英語版のないファイル（日本語版の `docs/manual/` からの位置）。訳したら行を消す。増やさない。
-export const UNTRANSLATED = [
-  "editor/README.md",
-  "editor/editor.md",
-  "editor/organization-admin.md",
-  "editor/workspace-admin.md",
-];
-
 export function isEnglish(file) {
   return !relative(MANUAL_EN, file).startsWith("..");
 }
@@ -19,9 +11,4 @@ export function isEnglish(file) {
 // 英語版のファイルに対する、日本語版のファイル。
 export function japaneseOf(englishFile) {
   return join(MANUAL, relative(MANUAL_EN, englishFile));
-}
-
-// まだ訳していないページへの、英語版の中からのリンクか（訳すまでのあいだ、リンク切れとして扱わない）。
-export function isAwaitingTranslation(file) {
-  return isEnglish(file) && UNTRANSLATED.includes(relative(MANUAL_EN, file));
 }
