@@ -155,12 +155,16 @@ pub async fn put_schedule(
             "`publishAt` must be an RFC 3339 date and time.",
         ));
     }
-    let applied = writable(&state, ws).await?;
     let db = db(&state, ws).await?;
+    crate::signing::ensure(&state.pool, &state.keys, ws).await?;
     let _hook_slot = state.hook_slot().await?;
     // 公開の終了の日時を過ぎて、まだ非公開にしていなければ、先に終わらせる（終わった予約が、新しい予約を失敗にしないように）
     admin_unpublish_schedule::finish(&state, &db, id).await?;
     let mut tx = workspace_db::begin(&state.pool, &db).await?;
+    // 公開と同じロックを取り、テンプレートの切り替えと重ならないようにしてからスキーマを読む（`schema::switch`）。
+    // 重なると、古いテンプレートで計算した予約版が、切り替えの後に保存される。署名はしない
+    crate::signing::locked(&mut tx, &db, &state.keys, ws).await?;
+    let applied = writable(&state, ws).await?;
     match scheduling::check_time(&mut tx, &req.publish_at, scheduling::MAX_AHEAD_SECONDS).await? {
         TimeCheck::Ok => {}
         TimeCheck::Invalid => {
@@ -390,18 +394,31 @@ pub async fn run(state: &AppState, payload: &[u8], attempts: i32) -> anyhow::Res
         return Ok(Outcome::Fail("invalid_payload"));
     };
     let ws = job.workspace_id;
-    // まだテンプレートを適用していないワークスペースには、予約もない
-    let (Some(applied), Some(db)) = (
-        applied_schema(&state.pool, ws).await?,
-        workspace_db::lookup(&state.pool, ws).await?,
-    ) else {
+    let Some(db) = workspace_db::lookup(&state.pool, ws).await? else {
         return Ok(Outcome::Done);
+    };
+    // テンプレートの切り替えの後の予約版は、組み込みJSで計算し直す。その枠は、トランザクションを始める前に取る
+    let mut tx = workspace_db::begin(&state.pool, &db).await?;
+    let recompute = scheduling::needs_recompute(&mut tx, job.schedule_id).await?;
+    tx.commit().await?;
+    let _hook_slot = if recompute {
+        match state.hook_slot().await {
+            Ok(permit) => Some(permit),
+            Err(_) => return Ok(Outcome::Retry("server_busy")),
+        }
+    } else {
+        None
     };
     // 署名の鍵がなければ作る（公開のトランザクションの中では作らない）
     crate::signing::ensure(&state.pool, &state.keys, ws).await?;
     let mut tx = workspace_db::begin(&state.pool, &db).await?;
     // 使っている鍵を読んで共有のロックを掛ける（公開の途中で入れ替えさせない）
     let signer = crate::signing::locked(&mut tx, &db, &state.keys, ws).await?;
+    // 鍵のロックを待つ間にテンプレートが切り替わっていることがあるので、スキーマはロックの後に読む（`schema::switch`）。
+    // まだテンプレートを適用していないワークスペースには、予約もない
+    let Some(applied) = applied_schema(&state.pool, ws).await? else {
+        return Ok(Outcome::Done);
+    };
     let Some((entry_id, by, prepared, elapsed)) =
         scheduling::take_due(&mut tx, job.schedule_id).await?
     else {
@@ -414,9 +431,18 @@ pub async fn run(state: &AppState, payload: &[u8], attempts: i32) -> anyhow::Res
         admin_unpublish_schedule::finish(state, &db, entry_id).await?;
         return Ok(Outcome::Done);
     }
+    if prepared.recompute && !recompute {
+        // 枠を確かめた後に切り替わった。枠を取ってからやり直す
+        return Ok(Outcome::Retry("template_switched"));
+    }
+    let scripts = publishing::Scripts {
+        engine: &state.scripts,
+        host: crate::script::Host::new(state.pool.clone(), db.clone()),
+    };
     let failure: &'static str = match publishing::publish_prepared(
         &mut tx,
         &applied.manifest,
+        &scripts,
         entry_id,
         &prepared,
         by,

@@ -6,7 +6,7 @@
 //! 手順（呼ぶ側のトランザクションの中で、デプロイのロックを持って行う）:
 //! 1. 対応づけのないコンテンツタイプの記事を削除済みにし、その表を消す。対応づけたタイプの、対応づけのない列を消す
 //! 2. 対応づけた表と列の名前を、新しい名前にする（入れ替えで名前がぶつからないよう、一度仮の名前を通す）
-//! 3. 記事のコンテンツタイプの名前と、版の本文の JSON（過去の版を含む）を、対応づけに従って書き換える
+//! 3. 記事のコンテンツタイプの名前と、版の本文の JSON（過去の版と、予約公開を待っている版を含む）を、対応づけに従って書き換える
 //! 4. 名前を変えた古いマニフェストから新しいマニフェストへ、ふつうの移行（[`super::migrate::apply`]）を行う
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -301,6 +301,19 @@ pub async fn lost_data(conn: &mut PgConnection, db: &WorkspaceDb, plan: &Plan) -
         ))
         .fetch_all(&mut *conn)
         .await?;
+        // 予約公開を待っている版の値（下書きは予約の後に変わりうるので、別に載せる）
+        let scheduled: Vec<(uuid::Uuid, String)> = sqlx::query_as(crate::sql!(
+            "SELECT s.entry_id, {SCHEDULED_FIELDS}::text
+             FROM {schema}.schedules s JOIN {schema}.entries e ON e.id = s.entry_id
+             WHERE s.state = 'pending' AND e.deleted_at IS NULL AND e.content_type = $1"
+        ))
+        .bind(&tp.from)
+        .fetch_all(&mut *conn)
+        .await?;
+        let scheduled: HashMap<uuid::Uuid, Value> = scheduled
+            .into_iter()
+            .map(|(id, f)| Ok((id, serde_json::from_str(&f)?)))
+            .collect::<Result<_>>()?;
         let mut entries = Vec::new();
         for (id, locale, draft) in rows {
             let versions: Vec<(i32, Option<String>)> = sqlx::query_as(crate::sql!(
@@ -329,12 +342,17 @@ pub async fn lost_data(conn: &mut PgConnection, db: &WorkspaceDb, plan: &Plan) -
                 .map(|(n, f)| serde_json::json!({ "number": n, "fields": pick(f.as_ref(), "") }))
                 .filter(|v| v["fields"].as_object().is_some_and(|o| !o.is_empty()))
                 .collect();
-            if draft_values.is_empty() && version_values.is_empty() {
+            let scheduled_values = pick(scheduled.get(&id), "");
+            if draft_values.is_empty() && version_values.is_empty() && scheduled_values.is_empty() {
                 continue;
             }
-            entries.push(serde_json::json!({
+            let mut entry = serde_json::json!({
                 "entryId": id, "locale": locale, "draft": draft_values, "versions": version_values,
-            }));
+            });
+            if !scheduled_values.is_empty() {
+                entry["scheduled"] = Value::Object(scheduled_values);
+            }
+            entries.push(entry);
         }
         if tp.to.is_none() {
             types.push(serde_json::json!({ "contentType": tp.from, "entries": entries }));
@@ -387,28 +405,102 @@ fn renamed_old(old: &Manifest, plan: &Plan) -> Manifest {
     m
 }
 
-/// 版（過去の版を含む）のグループの値から、中で消えるフィールドの値を取り除く（下書きからは、ふつうの移行が取り除く）。
-/// 名前は切り替える前のもの。
-async fn strip_lost_inner_from_versions(
+/// 記事のフィールドの JSON（`fields` の SQL の式）から、グループの `$1` の中の `$2` の値を取り除く SQL の式。
+fn stripped(fields: &str) -> String {
+    format!(
+        "jsonb_set({fields}, ARRAY[$1], (
+             SELECT coalesce(jsonb_agg(
+                        CASE jsonb_typeof(i.item) WHEN 'object' THEN i.item - $2::text[] ELSE i.item END
+                        ORDER BY i.position), '[]'::jsonb)
+             FROM jsonb_array_elements({fields} -> $1) WITH ORDINALITY AS i(item, position)))"
+    )
+}
+
+/// 記事のフィールドの JSON（`fields` の SQL の式）を、対応づけ（古い名前 `$1` → 新しい名前 `$2`）の形にする SQL の式。
+/// 対応づけのないフィールドは入らない。
+fn mapped_fields(fields: &str) -> String {
+    format!(
+        "coalesce((SELECT jsonb_object_agg(m.new, {fields} -> m.old)
+                   FROM unnest($1::text[], $2::text[]) AS m(old, new)
+                   WHERE {fields} ? m.old), '{{}}'::jsonb)"
+    )
+}
+
+/// 版のフィールドと、予約版のフィールド（SQL の式。`v` は versions、`s` は schedules）。
+const VERSION_FIELDS: &str = "v.fields";
+const SCHEDULED_FIELDS: &str = "(s.prepared -> 'fields')";
+
+/// 版（過去の版を含む）と予約版のグループの値から、中で消えるフィールドの値を取り除く（下書きからは、ふつうの移行が
+/// 取り除く）。名前は切り替える前のもの。
+async fn strip_lost_inner(
     conn: &mut PgConnection,
     db: &WorkspaceDb,
     content_type: &str,
     field: &FieldPlan,
 ) -> Result<()> {
     let schema = &db.schema;
+    let (version, scheduled) = (stripped(VERSION_FIELDS), stripped(SCHEDULED_FIELDS));
+    for sql in [
+        crate::sql!(
+            "UPDATE {schema}.versions v SET fields = {version}
+             WHERE jsonb_typeof({VERSION_FIELDS} -> $1) = 'array'
+               AND v.entry_id IN (SELECT id FROM {schema}.entries WHERE content_type = $3)"
+        ),
+        crate::sql!(
+            "UPDATE {schema}.schedules s SET prepared = jsonb_set(s.prepared, '{{fields}}', {scheduled})
+             WHERE s.state = 'pending' AND jsonb_typeof({SCHEDULED_FIELDS} -> $1) = 'array'
+               AND s.entry_id IN (SELECT id FROM {schema}.entries WHERE content_type = $3)"
+        ),
+    ] {
+        sqlx::query(sql)
+            .bind(&field.from)
+            .bind(&field.lost_inner)
+            .bind(content_type)
+            .execute(&mut *conn)
+            .await?;
+    }
+    Ok(())
+}
+
+/// 予約公開を待っている版のフィールドを、対応づけに従って新しい形にする。URL・変換結果などフィールドから計算する値は、
+/// 古いテンプレートのものを残さず、公開のときに計算し直す（[`crate::content::publishing::Prepared`] の `recompute`）。
+async fn rewrite_scheduled(
+    conn: &mut PgConnection,
+    db: &WorkspaceDb,
+    content_type: &str,
+    (olds, news): (&[&str], &[&str]),
+) -> Result<()> {
+    let schema = &db.schema;
+    let fields = mapped_fields(SCHEDULED_FIELDS);
     sqlx::query(crate::sql!(
-        "UPDATE {schema}.versions v SET
-             fields = jsonb_set(v.fields, ARRAY[$1], (
-                 SELECT coalesce(jsonb_agg(
-                            CASE jsonb_typeof(i.item) WHEN 'object' THEN i.item - $2::text[] ELSE i.item END
-                            ORDER BY i.position), '[]'::jsonb)
-                 FROM jsonb_array_elements(v.fields -> $1) WITH ORDINALITY AS i(item, position)))
-         WHERE jsonb_typeof(v.fields -> $1) = 'array'
-           AND v.entry_id IN (SELECT id FROM {schema}.entries WHERE content_type = $3)"
+        "UPDATE {schema}.schedules s SET prepared = jsonb_build_object(
+             'fields', {fields}, 'url', '', 'dependencies', '[]'::jsonb, 'rendered', NULL,
+             'anchors', '[]'::jsonb, 'recompute', true)
+         WHERE s.state = 'pending'
+           AND s.entry_id IN (SELECT id FROM {schema}.entries WHERE content_type = $3)"
     ))
-    .bind(&field.from)
-    .bind(&field.lost_inner)
+    .bind(olds)
+    .bind(news)
     .bind(content_type)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+/// 引き継がないコンテンツタイプの記事の予約を取り消し、予約版の中身を消す（記事を削除したときと同じ）。
+async fn cancel_scheduled(
+    conn: &mut PgConnection,
+    db: &WorkspaceDb,
+    content_type: &str,
+) -> Result<()> {
+    let schema = &db.schema;
+    sqlx::query(crate::sql!(
+        "UPDATE {schema}.schedules s SET state = 'cancelled', reason = $2, prepared = NULL, closed_at = now()
+         WHERE s.state = 'pending'
+           AND s.entry_id IN (SELECT id FROM {schema}.entries WHERE content_type = $1)"
+    ))
+    .bind(content_type)
+    .bind(crate::content::scheduling::Reason::Deleted.as_str())
     .execute(&mut *conn)
     .await?;
     Ok(())
@@ -458,6 +550,7 @@ pub async fn apply(
                 .bind(&tp.from)
                 .execute(&mut *conn)
                 .await?;
+                cancel_scheduled(conn, db, &tp.from).await?;
                 exec(conn, crate::sql!("DROP TABLE {schema}.{table}")).await?;
             }
             Some(_) => {
@@ -525,19 +618,18 @@ pub async fn apply(
     //    ほかの記事の版を書き換えないよう、記事の名前を変える前に行う）
     for (tp, _) in &mapped {
         for field in tp.fields.iter().filter(|f| !f.lost_inner.is_empty()) {
-            strip_lost_inner_from_versions(conn, db, &tp.from, field).await?;
+            strip_lost_inner(conn, db, &tp.from, field).await?;
         }
         let (olds, news): (Vec<&str>, Vec<&str>) = tp
             .fields
             .iter()
             .filter_map(|f| f.to.as_deref().map(|n| (f.from.as_str(), n)))
             .unzip();
+        let fields = mapped_fields(VERSION_FIELDS);
         // 変換の結果は新しい形で作り直す（変換結果のない版は、移行の後に作り直す。Q58）
         sqlx::query(crate::sql!(
             "UPDATE {schema}.versions v SET
-                 fields = coalesce((SELECT jsonb_object_agg(m.new, v.fields -> m.old)
-                                    FROM unnest($1::text[], $2::text[]) AS m(old, new)
-                                    WHERE v.fields ? m.old), '{{}}'::jsonb),
+                 fields = {fields},
                  rendered = NULL, rendered_with = NULL
              WHERE v.fields IS NOT NULL
                AND v.entry_id IN (SELECT id FROM {schema}.entries WHERE content_type = $3)"
@@ -548,6 +640,7 @@ pub async fn apply(
         .execute(&mut *conn)
         .await?;
         clear_outdated_signatures(conn, db, &tp.from).await?;
+        rewrite_scheduled(conn, db, &tp.from, (&olds, &news)).await?;
     }
     let (from_names, to_names): (Vec<&str>, Vec<&str>) =
         mapped.iter().map(|(t, to)| (t.from.as_str(), *to)).unzip();
@@ -710,6 +803,17 @@ async fn switch_locked(
     actor: uuid::Uuid,
 ) -> Result<std::result::Result<Outcome, Rejected>> {
     let mut tx = sqlx::Connection::begin(&mut *conn).await?;
+    if !req.dry_run {
+        // 動いている公開（予約の時刻の公開を含む）が終わるのを待つ。ワークスペースの行より先に取る（公開と同じ順）
+        crate::signing::block_publishing(&mut tx, workspace_id).await?;
+        // 記事は、ほかの操作（予約の取り消し、下書きの保存など）と同じく、予約と下書きの表より先にロックする
+        let schema = WorkspaceDb::names_for(workspace_id).schema;
+        sqlx::query(crate::sql!(
+            "SELECT id FROM {schema}.entries ORDER BY id FOR UPDATE"
+        ))
+        .execute(&mut *tx)
+        .await?;
+    }
     let Loaded {
         from,
         old,

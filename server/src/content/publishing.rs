@@ -495,6 +495,10 @@ pub struct Prepared {
     pub rendered: Value,
     /// 本文のアンカーID。
     pub anchors: Vec<String>,
+    /// フィールドから計算する値（URL・依存・変換結果・アンカー）が空で、公開のときに計算し直すか。
+    /// テンプレートの切り替えが、書き換えた予約版に付ける（`schema::switch`）。
+    #[serde(default)]
+    pub recompute: bool,
 }
 
 /// 下書きを検査し、公開に要るものを計算する（スキーマの検査、公開前のフック、URL生成関数、URLの重なり、本文の変換）。
@@ -527,31 +531,55 @@ async fn prepare(
         Ok(reasons) => return Ok(Err(Refused::HookRejected(reasons))),
         Err(f) => return Ok(Err(Refused::HookFailed(f))),
     }
-    // スラッグは公開に必須なので、check を通っていれば空でない
-    let (url, dependencies) =
-        match compute_url(scripts, ct, draft.id, &draft.locale, &draft.fields).await {
-            Ok(url) => url.unwrap_or_default(),
-            Err(f) => return Ok(Err(Refused::UrlFunctionFailed(f))),
-        };
+    compute(
+        conn,
+        manifest,
+        scripts,
+        ct,
+        entry_id,
+        &draft.locale,
+        &draft.fields,
+    )
+    .await
+}
+
+/// 検査の済んだフィールドから、公開に要るもの（URL、本文の変換結果、アンカー）を計算する。
+async fn compute(
+    conn: &mut PgConnection,
+    manifest: &Manifest,
+    scripts: &Scripts<'_>,
+    ct: &ContentType,
+    entry_id: Uuid,
+    locale: &str,
+    fields: &Map<String, Value>,
+) -> Result<Result<Prepared, Refused>> {
+    // スラッグは公開に必須なので、下書きの検査を通っていれば空でない。切り替えでスラッグを引き継がなかった予約版は、
+    // ここで断る（空のURLで公開しない）
+    let (url, dependencies) = match compute_url(scripts, ct, entry_id, locale, fields).await {
+        Ok(Some(url)) => url,
+        Ok(None) => return Ok(Err(Refused::Invalid(vec!["the slug is empty".to_owned()]))),
+        Err(f) => return Ok(Err(Refused::UrlFunctionFailed(f))),
+    };
     if url_taken(conn, &url, entry_id).await? {
         return Ok(Err(Refused::UrlTaken));
     }
-    let rendered = match render(scripts, manifest, ct, &draft.fields).await {
+    let rendered = match render(scripts, manifest, ct, fields).await {
         Ok(r) => r,
         Err(f) => return Ok(Err(Refused::ConversionFailed(f))),
     };
     // 見出しのアンカーと、グループの各件のID（Q12）
-    let mut anchors: Vec<String> = rich_texts(ct, &draft.fields)
+    let mut anchors: Vec<String> = rich_texts(ct, fields)
         .into_iter()
         .flat_map(sections::anchors)
         .collect();
-    anchors.extend(groups::item_ids(&ct.fields, &draft.fields));
+    anchors.extend(groups::item_ids(&ct.fields, fields));
     Ok(Ok(Prepared {
-        fields: draft.fields.clone(),
+        fields: fields.clone(),
         url,
         dependencies,
         rendered,
         anchors,
+        recompute: false,
     }))
 }
 
@@ -644,10 +672,13 @@ pub async fn prepare_scheduled(
 }
 
 /// 準備済みの予約版を公開する（予約の時刻に）。公開日時は実際に公開した日時。URLの重なりと、`acyclic` の参照の
-/// 親（予約してから変わりうる。INV-SCH-11）は、この時点でも確かめる。
+/// 親（予約してから変わりうる。INV-SCH-11）は、この時点でも確かめる。予約の後でテンプレートを切り替えた予約版は、
+/// URLと変換結果を今のテンプレートで計算し直す（[`Prepared::recompute`]）。
+#[allow(clippy::too_many_arguments)]
 pub async fn publish_prepared(
     conn: &mut PgConnection,
     manifest: &Manifest,
+    scripts: &Scripts<'_>,
     entry_id: Uuid,
     prepared: &Prepared,
     published_by: Uuid,
@@ -657,9 +688,6 @@ pub async fn publish_prepared(
     let Some((_, current, previous_url)) = lock(conn, entry_id).await? else {
         return Ok(Err(Refused::NotFound));
     };
-    if url_taken(conn, &prepared.url, entry_id).await? {
-        return Ok(Err(Refused::UrlTaken));
-    }
     let (content_type, locale, group): (String, String, Uuid) = sqlx::query_as(
         "SELECT content_type, locale, translation_group_id FROM entries WHERE id = $1",
     )
@@ -669,6 +697,31 @@ pub async fn publish_prepared(
     let Some(ct) = manifest.content_type(&content_type) else {
         return Ok(Err(Refused::NotFound));
     };
+    let recomputed;
+    let prepared = if prepared.recompute {
+        match compute(
+            conn,
+            manifest,
+            scripts,
+            ct,
+            entry_id,
+            &locale,
+            &prepared.fields,
+        )
+        .await?
+        {
+            Ok(p) => {
+                recomputed = p;
+                &recomputed
+            }
+            Err(r) => return Ok(Err(r)),
+        }
+    } else {
+        prepared
+    };
+    if url_taken(conn, &prepared.url, entry_id).await? {
+        return Ok(Err(Refused::UrlTaken));
+    }
     if let Err(p) = acyclic::check(conn, ct, group, &locale, &prepared.fields).await? {
         return Ok(Err(Refused::Reference(p)));
     }
