@@ -36,7 +36,7 @@ export default defineNuxtConfig({
 
 | 環境変数 | いつ | 内容 |
 |---|---|---|
-| `YOMI_REGISTER_KEY` | ビルドのとき | クエリの登録用のAPIキー（`register` の範囲） |
+| `YOMI_REGISTER_KEY` | ビルドと開発（`nuxt dev`）のとき | クエリの登録用のAPIキー（`register` の範囲） |
 | `NUXT_YOMI_READ_KEY` | サイトのサーバーの実行時（SSG ならビルドのとき） | 読むためのAPIキー（`read` の範囲）。非公開の設定に入る |
 | `NUXT_YOMI_WEBHOOK_SECRET` | サイトのサーバーの実行時 | CMSのWebhookの署名の秘密。入れ替え中はカンマで区切って新旧の両方を書く。非公開の設定に入る |
 | `NUXT_YOMI_ANSWER_KEY` | サイトのサーバーの実行時 | 回答のAPIキー（`answer` の範囲。`answer` を設定したとき）。お金がかかるので、サイトのサーバーだけに置く。非公開の設定に入る |
@@ -51,9 +51,10 @@ const { data } = await useYomiQuery<{ postBySlug: Post | null }>("postBySlug", {
 </script>
 ```
 
-- 取得はサイトのサーバーのルート（`/_yomi/q/<名前>`）が行い、そこから配信APIを呼びます。**APIキーはブラウザに渡りません**（ブラウザから配信APIを直接呼ばせない、原則1）。
+- 取得はサイトのサーバーのルート（`/_yomi/q/<名前>`）が行い、そこから配信APIを呼びます。**APIキーはブラウザに渡りません**（ブラウザから配信APIを直接呼ばせないためです）。
+- 次の名前はモジュールが使うので、設定にかかわらず、サイトのクエリには使えません（ビルドを止めます）: `yomiRedirects`、`yomiCorrections`、`yomiAiCatalog`、`yomiAiMarkdown`、`yomiAiOptOuts`、`yomiSitemap`、`yomiSearch`、`yomiAnswer`。
 - 呼べるのは登録したクエリだけです。変数は JSON のオブジェクトで、大きさに上限があります。
-- SSG では、ビルドのときの結果（payload）を使います。SSR では、リクエストのたびにサイトのサーバーが取ります。キャッシュはサイト側で持ちます（Q145）。
+- SSG では、ビルドのときの結果（payload）を使います。SSR では、リクエストのたびにサイトのサーバーが取ります。キャッシュはサイト側で持ちます（[キャッシュについて](getting-started.md#キャッシュについて)）。
 - キーやトークンらしい値が公開の設定（`runtimeConfig.public`）に入っていると、ビルドを止めます。
 
 ### 本文の描画
@@ -76,7 +77,7 @@ CMSは、記事のURLが変わるたびに変更履歴を残し、配信APIで�
 - サイトのサーバーのミドルウェアが、301 と 410 を返します。ビルドの後の変更も反映します。一覧はサーバーの中にキャッシュし（5分）、CMSのWebhookを受けたら消します。
 - サイト自身の固定のページ（`pages/` のうちパラメーターのないもの。例: `/contact`）と、このモジュールのルート（Webhook、プレビュー、検索、回答、フィード、`/llms.txt`、`/sitemap.xml` など）には、CMS のリダイレクトを当てません。取り込みの旧 URL などで、サイトにもともとあるページを記事への 301 で奪わせないためです。パラメーターのあるページ（`/blog/[slug]` など）と、サーバーのルート（`server/` に置いたもの）は守りの対象外なので、CMS の記事の URL と重ならないようにしてください。
 - 静的ホスティング（サーバーなし）では 410 を返せません。ホスティングの転送の設定は、いまは書き出しません。
-- リダイレクト一覧のクエリはモジュールが登録します。`yomi/queries/yomiRedirects.graphql` という名前は使えません。
+- リダイレクト一覧のクエリはモジュールが登録します。
 
 ### CMSからのWebhookの受け口
 
@@ -104,7 +105,7 @@ const { data } = await useYomiCorrections({ locale: "ja", limit: 20, offset: 0 }
 
 - `<YomiCorrections>` は、クラスもスタイルもない `ol`／`li` に、日付（`time`。UTC の YYYY-MM-DD）、記事へのリンク、説明文（`p`）を描きます。1件ごとの描き方は `#item="{ item }"` のスロットで置き換えられます（`item.sections` は影響したセクションのアンカーID）。
 - 説明文が未記入の訂正には、ワークスペースの定型文（未記入のときの文）が入ります。そのロケールの定型文がなければ `null` です。
-- `corrections: {}`（フィードなし）でも、一覧の composable と部品は使えます。訂正の一覧のクエリはモジュールが登録します（`yomi/queries/yomiCorrections.graphql` という名前は使えません）。
+- `corrections: {}`（フィードなし）でも、一覧の composable と部品は使えます。訂正の一覧のクエリはモジュールが登録します。
 
 フィードは、`feeds` のロケールごとに `<path>.xml`（RSS 2.0）と `<path>.json`（JSON Feed 1.1）を返します。
 
@@ -117,7 +118,7 @@ const { data } = await useYomiCorrections({ locale: "ja", limit: 20, offset: 0 }
 | `limit` | 載せる件数（1〜100。既定は 50） |
 
 - サイトのサーバーのルートが返し、配信APIから取ったものはキャッシュします（5分。CMSのWebhookを受けたら消します）。
-- `nuxt generate` では、ビルドのときにファイルとして書き出します。
+- `nuxt generate` では、ビルドのときにファイルとして書き出します（ビルドのときの `NUXT_YOMI_READ_KEY` が要ります）。
 - 項目のIDは「記事のID@訂正の日時」です。JSON Feed では、影響したセクションを拡張の `_corrections.sections` に入れます。
 
 ### 削除済みアンカーの案内
@@ -142,7 +143,7 @@ postBySlug(slug: $slug, locale: $locale) { title body deletedAnchors { anchor de
 
 CMSが作る素材（記事のMarkdown版、目録、学習への利用を拒否した記事）を、サイトのドメインに置きます。どの記事が素材になるかは、CMSのスキーマ（コンテンツタイプの `aiMarkdown`）と、記事の「外部AI向けの素材に含める」で決まります。
 
-- `<記事のURL>.md`: 記事のMarkdown版（例: `/ja/blog/hello` → `/ja/blog/hello.md`。末尾の `/` は除きます）。`siteUrl` と同じオリジンの記事だけです。目録にないパスは、サイトの処理に任せます。
+- `<記事のURL>.md`: 記事のMarkdown版（例: `/ja/blog/hello` → `/ja/blog/hello.md`。末尾の `/` は除きます）。`siteUrl` と同じオリジンの記事だけです。目録にないパスは、サイトの処理に任せます。目録は、ロケールごとに2万件まで読みます。超えた分の記事は、`.md` にも `/llms.txt` にも出ません。
 - `/llms.txt`: `locales` のロケールごとに、記事のMarkdown版へのリンクを並べます。先頭の名前と説明は最初のロケールのものです。
 - `/robots.txt`（`robotsTxt` を設定したとき）: 学習用のクローラーに、学習への利用を拒否した記事とそのMarkdown版を `Disallow` で並べます。モジュールが robots.txt 全体を返すので、`public/robots.txt` があるとビルドを止めます。サイトの行は `extra` に書きます。
 
@@ -150,14 +151,14 @@ CMSが作る素材（記事のMarkdown版、目録、学習への利用を拒否
 |---|---|
 | `locales` | ロケール → `{ title, description }`（llms.txt に書く） |
 | `markdown` | `.md` を返すか（既定は true） |
-| `llmsTxt` | `/llms.txt` を返すか（既定は true） |
+| `llmsTxt` | `/llms.txt` を返すか（既定は true）。中身は `.md` へのリンクなので、`markdown` を false にするなら、これも false にしてください |
 | `robotsTxt` | `{ addCrawlers, removeCrawlers, extra }`。既定のクローラーは `DEFAULT_AI_TRAINING_CRAWLERS`（GPTBot、Google-Extended、CCBot、ClaudeBot、anthropic-ai、Applebot-Extended、meta-externalagent、Bytespider）。検索・引用のためのクローラーは含めません |
 
 - サーバーのルートが返し、配信APIから取ったものはキャッシュします（5分。CMSのWebhookを受けたら消します）。
-- `nuxt generate` では、ビルドのときに `llms.txt`・`robots.txt`・記事の `.md` をファイルとして書き出します（記事の `.md` には、ビルドのときの `NUXT_YOMI_READ_KEY` が要ります）。
+- `nuxt generate` では、ビルドのときに `llms.txt`・`robots.txt`・記事の `.md` をファイルとして書き出します（どれも、ビルドのときの `NUXT_YOMI_READ_KEY` が要ります）。
 - `robots.txt` で学習用のクローラーの組を作ると、そのクローラーは `User-agent: *` の組を読まなくなります。`extra` の `*` の規則を学習用のクローラーにも効かせたいときは、`extra` にそのクローラーの組も書いてください。
 
-学習への利用を拒否した記事のページには、メタタグを足します。記事のクエリに `aiTrainingOptOut` を足し、記事のページで呼びます。
+学習への利用を拒否した記事のページには、メタタグを足します。記事のクエリに `aiTrainingOptOut` を足し、記事のページで `useYomiAiMeta` を呼びます。
 
 ```vue
 <script setup lang="ts">
@@ -215,7 +216,7 @@ const { text, result, status } = useYomiSearch({ locale: "ja", mode: "HYBRID", f
   <input v-model="text" type="search" aria-label="サイト内を検索" />
   <ol v-if="result">
     <li v-for="hit in result.hits" :key="hit.entryId">
-      <a :href="`${hit.url}#${hit.anchor}`">{{ hit.breadcrumb.join(" › ") }}</a>
+      <a :href="hit.anchor ? `${hit.url}#${hit.anchor}` : hit.url">{{ hit.breadcrumb.join(" › ") || hit.url }}</a>
       <p><template v-for="(s, i) in yomiHighlight(hit.excerpt, hit.matches)" :key="i"><mark v-if="s.match">{{ s.text }}</mark><template v-else>{{ s.text }}</template></template></p>
     </li>
   </ol>
@@ -225,7 +226,7 @@ const { text, result, status } = useYomiSearch({ locale: "ja", mode: "HYBRID", f
 | 設定 | 内容 |
 |---|---|
 | `route` | サイトのサーバーのルート（既定は `/_yomi/search`）。`POST` で、本文は JSON の `{ "q": "…", "locale": "ja", "mode": "KEYWORD", "first": 10 }`（`mode` と `first` は省略可）。検索語を URL に載せない（プロキシやアクセスログに残さない）ため、GET では呼べない |
-| `rateLimit.perMinute` | 訪問者のIPアドレスごとの1分あたりの回数（既定は 30）。超えると 429 |
+| `rateLimit.perMinute` | 訪問者のIPアドレス（IPv6 は /64）ごとの1分あたりの回数（既定は 30）。超えると 429 |
 | `rateLimit.ipHeader` | 訪問者のIPアドレスを読むヘッダー（例: `cf-connecting-ip`、`x-forwarded-for`）。既定は空で、接続元のアドレスを使う |
 
 - 回数の制限は、訪問者の入力のたびにCMSが呼ばれ、ベクトル検索ならワークスペースの予算（訪問者の検索語の埋め込みの分）も減るためです。数えるのはサイトのサーバーのメモリの中だけです（プロセスごと）。
@@ -234,7 +235,7 @@ const { text, result, status } = useYomiSearch({ locale: "ja", mode: "HYBRID", f
 - `useYomiSearch` の `locale` は必須です（サイトのロケールの決め方はサイトごとに違うので、モジュールは推測しません）。既定は `HYBRID` で 10 件（上限 50）。入力が止まってから（既定 300 ミリ秒）検索し、後から始めた検索の結果を古い結果で上書きしません。`status` は `idle`・`loading`・`done`・`error`・`rateLimited` です。
 - `<YomiSearchBox>` は、`<search>` の中にラベル付きの検索欄と結果の `<ol>` を描きます。クラスもスタイルも、決まった文言も持ちません。状態はスロット（`loading`・`empty`・`budgetExhausted`・`keywordDisabled`・`rateLimited`・`error`）でだけ描きます。結果1件は `#hit="{ hit, href, segments }"` で置き換えられます。既定は、パンくず（なければURL）のリンクと、一致した箇所を `<mark>` で囲んだ抜粋です。
 - 結果の `breadcrumb` に記事のタイトルが入るのは、タイトルのフィールドが検索の対象のときだけです。`vectorSearch` が `BUDGET_EXHAUSTED` なら訪問者の分の埋め込みの予算切れ（キーワード検索の結果だけ）、`keywordSearch` が `DISABLED` なら日本語の全文検索の拡張がないCMSです。
-- 検索のクエリはモジュールが登録します（`yomi/queries/yomiSearch.graphql` という名前は使えません）。検索や回答のクエリは、汎用のルート（`routePrefix`）からは呼べません。
+- 検索のクエリはモジュールが登録します。モジュールが登録するクエリは、訂正の一覧のほかは、汎用のルート（`routePrefix`）からは呼べません。
 
 ### チャットボットの回答（`answer` を設定したとき）
 

@@ -1,6 +1,6 @@
 # Webhookの受け方と署名の書式
 
-CMS は、記事の状態が変わると、登録された送信先に署名付きの POST を送ります。送信先は「管理」→「Webhook」で登録します（https の URL で、公開のアドレスに解決されるものだけ）。
+CMS は、記事の状態が変わると、登録された送信先に署名付きの POST を送ります。送信先は「管理」→「Webhook」で登録します（https の URL で、公開のアドレスに解決されるものだけ。内部の宛先は、サーバー管理者が[設定](../operator/config.md)で許したものだけ）。
 
 Nuxt モジュールを使うなら、受け口は [モジュールが持っています](nuxt-module.md#cmsからのwebhookの受け口)。この章は、自分で受けるときの資料です。
 
@@ -21,7 +21,7 @@ Nuxt モジュールを使うなら、受け口は [モジュールが持って�
 
 | イベント（`type`） | いつ |
 |---|---|
-| `entry.published` | 初めて公開したとき |
+| `entry.published` | 公開していなかった記事を公開したとき（非公開にした後の再公開と、取り込みも含む） |
 | `entry.updated` | 公開中の記事を更新したとき |
 | `entry.unpublished` | 非公開にしたとき（予約した公開の終了も含む） |
 | `entry.deleted` | 削除したとき |
@@ -30,11 +30,16 @@ Nuxt モジュールを使うなら、受け口は [モジュールが持って�
 | `entry.settings_changed` | 公開設定を変えたとき |
 | `entry.url_changed` | 公開 URL が変わったとき |
 | `entry.scheduled` | 予約したとき（`scheduledAt` が付く） |
-| `entry.schedule_cancelled` | 予約を取り消したとき（`reason` が付く） |
+| `entry.schedule_cancelled` | 予約がなくなったとき。`reason` は `cancelled`（取り消した）、`corrected`（訂正として公開した）、`published`（その場で公開した）、`deleted`（記事を削除した）、`failed`（予約の実行に失敗した） |
 | `entries.related_changed` | 関連記事の一覧が変わったとき（記事の参照のまとまり。1通に100件まで） |
 | `webhook.test` | 管理画面の「テスト送信」 |
 
 `url` は最後に公開したときのものです。一度も公開していなければ付きません。予約版の新しい URL は送りません。受け手は、知らないイベントや知らない項目を無視してください。
+
+次の2つは、本文の形が違います。`entryId` などは一番上の階層にありません。
+
+- `entries.related_changed`: `type`、`workspaceId`、`runId`（1回の計算ごとの ID。分けて送ったものはすべて同じ）、`part` と `parts`（何通目か、全部で何通か）、`entries`（`entryId`、`translationGroupId`、`locale`、あれば `url` の配列）。
+- `webhook.test`: `type` と `workspaceId` だけ。
 
 ## 署名の書式
 
