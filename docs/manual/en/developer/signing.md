@@ -1,4 +1,4 @@
-<!-- source-sha256: e5658709f882a12761adfced12187c98985952bb7124931d0e5f7f5b4e3c9bf0 -->
+<!-- source-sha256: f07980c421e0233876f9f2d716ce6ae0c09a9670a5b2824ff174bbf2fa5c7eda -->
 # Signatures on published versions (detecting tampering)
 
 Each time an entry is published, the CMS signs that version. Your site, readers and AI can use a public key to verify that an entry returned by the delivery API is "exactly as it was when published in the CMS".
@@ -94,11 +94,15 @@ query ($id: ID!) {
 
 - Previews
 - Versions whose body was erased
-- Versions that are not signed yet ("Versions published before this feature" below)
+- Versions that are not signed yet ("Versions published before this feature" and "When the template is switched" below)
 
 ### Versions published before this feature
 
 When you update the server to a release with this feature, a background process signs the published versions that have no signature yet, one after another. Until it finishes, some entries have `null` in `versionSignature`. You can tell versions that were signed later, because their `signedAt` is later than `publishedAt`.
+
+### When the template is switched
+
+When a workspace is switched to another template, the signatures of versions whose field values or names changed are removed, so that removed values do not remain in the signed JSON. A background process signs the published versions again with the new values. It normally starts within an hour, and until it finishes, `versionSignature` is `null` and `yomi verify --require-signed` fails. Signatures of versions whose values and names did not change are kept as they are.
 
 ### When a URL is recalculated
 

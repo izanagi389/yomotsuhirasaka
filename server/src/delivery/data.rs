@@ -151,12 +151,12 @@ fn entry(r: Row) -> Result<Option<Entry>> {
     }))
 }
 
-/// 版の署名。本文を抹消した版と、まだ署名していない版は None（抹消した版の署名は返さない）。
+/// 版の署名。本文を抹消した版と、まだ署名していない版（切り替えの後の署名し直しを待つ版を含む）は None（抹消した版の署名は返さない）。
 pub async fn signature(
     conn: &mut PgConnection,
     version_id: Uuid,
 ) -> Result<Option<VersionSignature>> {
-    // 署名の3つの列は、公開のときにそろって入り、抹消のときにそろって消える
+    // 署名の3つの列は、公開のときにそろって入り、抹消のときと、テンプレートの切り替えで値が変わったときにそろって消える
     let row: Option<(Uuid, Vec<u8>, String)> = sqlx::query_as(
         "SELECT signing_key_id, signature, signed_content FROM versions
          WHERE id = $1 AND fields IS NOT NULL
