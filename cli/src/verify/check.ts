@@ -107,7 +107,7 @@ function verifyEntry(entry: Record<string, unknown>, path: string, keys: Signing
   const sig = entry["versionSignature"] as { keyId?: unknown; value?: unknown; content?: unknown } | null;
   if (sig === null) {
     report.outcome = "unsigned";
-    report.warnings.push("this version is not signed yet (preview, erased, or published before signing)");
+    report.warnings.push("this version is not signed yet (preview, erased, published before signing, or waiting to be signed again after a template switch)");
     return report;
   }
   if (typeof sig !== "object" || typeof sig.keyId !== "string" || typeof sig.value !== "string" || typeof sig.content !== "string") {

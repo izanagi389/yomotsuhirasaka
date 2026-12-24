@@ -341,3 +341,147 @@ async fn values_lost_inside_a_group_are_listed_and_exported() {
     })
     .await;
 }
+
+/// 記事を作って公開し、記事のIDを返す。
+async fn publish_new(server: &Server, root: &Login, ws: Uuid, fields: Value) -> Uuid {
+    let entries = format!("/api/admin/workspaces/{ws}/entries");
+    let body = json!({"contentType": "post", "fields": fields}).to_string();
+    let res = send(server, "POST", &entries, root, Some(&body)).await;
+    assert_eq!(res.status, 201, "{}", res.body);
+    let id: Uuid = parse(&res)["id"].as_str().unwrap().parse().unwrap();
+    let path = format!("{entries}/{id}");
+    let body =
+        json!({"revision": revision(server, &path, root).await, "correction": false}).to_string();
+    let res = send(
+        server,
+        "POST",
+        &format!("{path}/publish"),
+        root,
+        Some(&body),
+    )
+    .await;
+    assert_eq!(res.status, 200, "{}", res.body);
+    id
+}
+
+/// 記事の公開中の版の、署名した内容（配信APIの `versionSignature` が返す文字列）。署名がなければ None。
+async fn signed_content(server: &Server, ws: Uuid, entry: Uuid) -> Option<String> {
+    let wdb = workspace_db::lookup(&server.pool, ws)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut tx = workspace_db::begin(&server.pool, &wdb).await.unwrap();
+    let (key, signature, content): (Option<Uuid>, Option<Vec<u8>>, Option<String>) =
+        sqlx::query_as(
+            "SELECT v.signing_key_id, v.signature, v.signed_content
+         FROM entries e JOIN versions v ON v.id = e.published_version_id WHERE e.id = $1",
+        )
+        .bind(entry)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(
+        (key.is_some(), signature.is_some()),
+        (content.is_some(), content.is_some())
+    );
+    content
+}
+
+/// 切り替えで値が変わった版の署名は消え、裏の処理が新しい値に署名し直す。値の変わらない版の署名は残る
+/// （06-corrections-and-freshness.md「改ざんの検知」）。
+#[tokio::test]
+async fn signatures_do_not_keep_the_values_removed_by_a_switch() {
+    with_scratch(|app, migration| async move {
+        let server = start(config(&app, &migration)).await;
+        create_user(&server.pool, "root@example.test", true).await;
+        let root = login(&server, "root@example.test", PASSWORD).await;
+        enroll(&server, &root).await;
+        let res = send(
+            &server,
+            "POST",
+            "/api/admin/me/tokens",
+            &root,
+            Some(r#"{"name":"deploy","scopes":["deploy"],"workspaceIds":[]}"#),
+        )
+        .await;
+        let token = res.json_str("token").unwrap();
+        let with_note =
+            template_with_faq(r#"{"name":"q","type":"text"},{"name":"note","type":"text"}"#);
+        // グループの中の `note` が消え、`title` が `headline` に変わる切り替え先と、`note` だけが消える切り替え先
+        let without_note = template_with_faq(r#"{"name":"q","type":"text"}"#);
+        let renamed = without_note.replace(r#""name":"title""#, r#""name":"headline""#);
+        for (name, template) in [
+            ("tpl-note", &with_note),
+            ("tpl-plain", &without_note),
+            ("tpl-renamed", &renamed),
+        ] {
+            assert_eq!(
+                deploy(&server, &token, name, template, "").await.status,
+                200
+            );
+        }
+        let ws = workspace_with_template(&server, &root, "A", "tpl-note").await;
+        let changed = publish_new(
+            &server,
+            &root,
+            ws,
+            json!({"title": "TITLE-1", "slug": "s1", "faq": [{"q": "KEPT", "note": "NOTE-1"}]}),
+        )
+        .await;
+        let unchanged = publish_new(
+            &server,
+            &root,
+            ws,
+            json!({"title": "TITLE-2", "slug": "s2", "faq": [{"q": "KEPT"}]}),
+        )
+        .await;
+        assert!(
+            signed_content(&server, ws, changed)
+                .await
+                .unwrap()
+                .contains("NOTE-1")
+        );
+        let kept = signed_content(&server, ws, unchanged).await;
+        assert!(kept.is_some());
+
+        let switch = format!("/api/admin/workspaces/{ws}/template");
+        let res = send(
+            &server,
+            "POST",
+            &switch,
+            &root,
+            Some(r#"{"template":"tpl-plain","allowDestructive":true}"#),
+        )
+        .await;
+        assert_eq!(res.status, 200, "{}", res.body);
+        assert_eq!(signed_content(&server, ws, changed).await, None);
+        assert_eq!(signed_content(&server, ws, unchanged).await, kept);
+
+        let sign = || yomi_server::signing_backfill::run_once(&server.pool, &server.state.keys);
+        assert_eq!(sign().await.unwrap().signed, 1);
+        let again = signed_content(&server, ws, changed).await.unwrap();
+        assert!(
+            again.contains("KEPT") && !again.contains("NOTE-1"),
+            "{again}"
+        );
+
+        // フィールドの名前だけが変わる切り替えでも、古い名前の署名を残さない
+        let mapping =
+            r#"{"template":"tpl-renamed","mapping":{"fields":{"post.title":"headline"}}}"#;
+        let res = send(&server, "POST", &switch, &root, Some(mapping)).await;
+        assert_eq!(res.status, 200, "{}", res.body);
+        assert_eq!(signed_content(&server, ws, unchanged).await, None);
+        assert_eq!(sign().await.unwrap().signed, 2);
+        let content: Value =
+            serde_json::from_str(&signed_content(&server, ws, unchanged).await.unwrap()).unwrap();
+        assert_eq!(
+            (
+                &content["fields"]["headline"],
+                content["fields"].get("title")
+            ),
+            (&json!("TITLE-2"), None),
+            "{content}"
+        );
+    })
+    .await;
+}

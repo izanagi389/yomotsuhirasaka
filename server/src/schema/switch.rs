@@ -414,6 +414,27 @@ async fn strip_lost_inner_from_versions(
     Ok(())
 }
 
+/// 書き換えて値の変わった版の署名を消す。署名した内容（配信APIがそのまま返す）に、消した値や古い名前を残さないため。
+/// 公開中の版には、裏の処理が新しい値で署名し直す（`signing_backfill`）。値の変わらない版の署名は残す。
+/// 名前は切り替える前のもの。
+async fn clear_outdated_signatures(
+    conn: &mut PgConnection,
+    db: &WorkspaceDb,
+    content_type: &str,
+) -> Result<()> {
+    let schema = &db.schema;
+    sqlx::query(crate::sql!(
+        "UPDATE {schema}.versions v SET signing_key_id = NULL, signature = NULL, signed_content = NULL
+         WHERE v.signed_content IS NOT NULL
+           AND v.signed_content::jsonb -> 'fields' IS DISTINCT FROM v.fields
+           AND v.entry_id IN (SELECT id FROM {schema}.entries WHERE content_type = $1)"
+    ))
+    .bind(content_type)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
 /// 切り替えを行う（呼ぶ側のトランザクションの中で。`Err(Failure)` なら巻き戻すこと）。
 pub async fn apply(
     conn: &mut PgConnection,
@@ -526,6 +547,7 @@ pub async fn apply(
         .bind(&tp.from)
         .execute(&mut *conn)
         .await?;
+        clear_outdated_signatures(conn, db, &tp.from).await?;
     }
     let (from_names, to_names): (Vec<&str>, Vec<&str>) =
         mapped.iter().map(|(t, to)| (t.from.as_str(), *to)).unzip();
