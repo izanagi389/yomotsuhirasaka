@@ -14,8 +14,8 @@ Nuxt を使うなら、[Nuxtモジュール](nuxt-module.md) がこの章の内�
 | GET | `/ws/{ワークスペースID}/preview` | プレビュー用トークンを確かめる | `read` |
 
 - キーは `Authorization: Bearer <キー>` でだけ受け付けます。URL に入っていれば断ります（`credential_in_url`）。送ってしまったキーは失効させてください。
-- URL のワークスペースとキーのワークスペースが違えば断ります。
-- 本番では**登録済みのクエリだけ**を実行します。イントロスペクションと複数クエリの一括送信はできません。
+- URL のワークスペースとキーのワークスペースが違えば断ります（404 `not_found`）。
+- 本番では**登録済みのクエリ（persisted query）だけ**を実行します。イントロスペクションと複数クエリの一括送信はできません。
 - 登録は、サイトのビルドやデプロイのときに行います（SSR のサイトも、閲覧のたびではなくデプロイのときに）。
 
 ## 名前の決まり方
@@ -41,10 +41,11 @@ Nuxt を使うなら、[Nuxtモジュール](nuxt-module.md) がこの章の内�
 | `boolean` | `Boolean` |
 | `date` | `String`（`YYYY-MM-DD`） |
 | `datetime` | `String`（UTC の `YYYY-MM-DDTHH:MM:SSZ`） |
-| `select` | `String`（`multiple: true` なら `[String!]`）。値は `options` の `value` で、表示名は返りません。表示の文言はサイト側で持ってください |
+| `select` | `String`（`multiple: true` なら `[String!]!`）。値は `options` の `value` で、表示名は返りません。表示の文言はサイト側で持ってください |
 | `reference` | 参照先の記事の型（`multiple: true` ならその一覧） |
 | `image` | 下の「画像」 |
 | `group` | 各件の型の一覧。各件は `id`（固定の ID）と中のフィールドを持ちます（例: `faq { id question answer }`） |
+| `richtext` | `JSON`（Tiptap の構造）。フィールドの名前に `Html` と `Markdown` を付けたフィールド（例: `bodyHtml`、`bodyMarkdown`）で、変換したものも返ります（[本文を描く](api-only.md#本文を描く)） |
 
 日時はサイトの訪問者の時間帯にして見せてください。
 
@@ -58,10 +59,10 @@ Nuxt を使うなら、[Nuxtモジュール](nuxt-module.md) がこの章の内�
 | `corrections`、`deletedAnchors` | 訂正の履歴と、削除されたセクション |
 | `lastVerifiedAt`、`reviewDueAt`、`reviewExpired` | 鮮度 |
 | `aiMarkdown`、`readingTime`、`aiTrainingOptOut` | AI 向けの素材 |
-| `relatedEntries(first: Int)` | 関連記事（`searchable` なフィールドがあるときに計算されます） |
+| `relatedEntries(first: Int)` | 関連記事。`first` は既定で5、最大10。`searchable` なフィールドがあり、記事の埋め込みができているときに計算されます |
 | `versionSignature` | 公開版の署名（[`YomiVersionSignature`](#yomiversionsignature)）。プレビュー、本文を抹消した版、まだ署名していない版では `null`。確かめ方は [公開版の署名](signing.md) |
 
-本文（`richtext`）は Tiptap の JSON で返ります。自分で描くときは、**すべての文字列をエスケープし、リンクの URL を確かめてください。**
+本文（`richtext`）の JSON を自分で描くときは、**すべての文字列をエスケープし、リンクの URL を確かめてください。**
 
 **画像**のフィールド（`image`）は [`YomiImage`](#yomiimage) で返ります（例: `thumbnail { url width height alt decorative }`）。メディアが削除されていれば `null` です。`decorative` が `true` の画像は、`alt=""` で描いてください。SNS の共有ボタンや OGP（`og:image` など）は、この値と題名・要約・URL からサイト側で作ります。
 
@@ -77,7 +78,7 @@ Nuxt を使うなら、[Nuxtモジュール](nuxt-module.md) がこの章の内�
 
 | フィールド | 型 | 内容 |
 |---|---|---|
-| `url` | `String!` | 画像の URL。`width`（サーバーの変換の幅の一覧のどれか）を渡すと縮めた画像の URL、`format: WEBP` も渡すと WebP の URL になる。元の画像より大きくはならない |
+| `url` | `String!` | 画像の URL。`width`（サーバーの変換の幅の一覧のどれか）を渡すと縮めた画像の URL、`format: WEBP` も渡すと WebP の URL になる。元の画像より大きくはならない。一覧にない `width` や、`width` のない `format` はエラーになる |
 | `widths` | `[Int!]!` | 変換の幅の一覧のうち、元の画像の幅を超えないもの（小さい順）。`srcset` を組むときに使う |
 | `width` | `Int!` | 幅（ピクセル） |
 | `height` | `Int!` | 高さ（ピクセル） |
@@ -214,7 +215,7 @@ AI 向けの目録の1件です（ルートの `aiCatalog`、更新の新しい�
 | `entryId` | `ID!` | 記事の ID |
 | `locale` | `String!` | ロケール |
 | `url` | `String` | 公開 URL（アンカーなし）。セクションへは `url#anchor` でリンクする |
-| `anchor` | `String` | セクションのアンカー ID |
+| `anchor` | `String` | セクションのアンカー ID。アンカーのない箇所（最初の見出しより前の本文など）に当たったときは `null` で、`url` だけでリンクする |
 | `breadcrumb` | `[String!]!` | セクションまでの見出し |
 | `excerpt` | `String!` | 抜粋 |
 | `matches` | `[YomiSearchMatch!]!` | 抜粋の中で検索語と一致した箇所。意味での検索だけで見つかったときは空 |
@@ -235,7 +236,7 @@ AI 向けの目録の1件です（ルートの `aiCatalog`、更新の新しい�
 
 | 値 | 内容 |
 |---|---|
-| `AVAILABLE` | 使えた |
+| `AVAILABLE` | 使える（`mode` で選ばなかった方式では、設定の上で使えるかだけを示す） |
 | `BUDGET_EXHAUSTED` | 訪問者の分の埋め込みの予算切れ（キーワード検索の結果だけを返す） |
 | `DISABLED` | 使えない（意味での検索なら埋め込みを使えない設定、キーワード検索なら日本語の全文検索の拡張がないサーバー） |
 
@@ -292,8 +293,11 @@ query ($category: String) {
 ```
 
 - 条件はすべてを満たすもの（AND）で、5つまでです。
-- 並べ替えのキーは1つだけです。使えるのは `number`、`date`、`datetime` のフィールドと `publishedAt` で、向きは `ASC` か `DESC` です。値のない記事は、向きにかかわらず最後に並びます。`orderBy` がなければ、これまでどおりの順です。
+- 並べ替えのキーは1つだけです。使えるのは `number`、`date`、`datetime` のフィールドと `publishedAt` で、向きは `ASC` か `DESC` です。値のない記事は、向きにかかわらず最後に並びます。`orderBy` がなければ、初回の公開日時の新しい順です。
 - 条件の数やキーの数が多すぎるとき、使えないフィールドを指定したとき、値の書式が違うとき（日付が `YYYY-MM-DD` でない、日時に時差がない、など）は断ります。クエリに直接書いた条件は登録のときに、変数で渡した条件は実行のたびに確かめます。
+- 値が `null` の条件や、渡さなかった変数の条件は、ないものとして扱います。上の例で `$category` を渡さなければ、すべてのカテゴリーの記事が返ります。
+- `date` と `datetime` の条件に渡す変数は、`String!` ではなく `String` で宣言してください。`String!` では、登録のときの検査（空の文字列を仮の値にします）で断られます。
+- 件数（`limit`）は、既定も上限もコンテンツタイプの `listLimit` です。超える値はエラーにならず、上限まで減らします。
 - 条件は公開中の版の値に当てます。下書きの値では絞り込めません。
 - 参照の条件は、参照先に一覧と同じロケールの公開中の記事があるときだけ一致します（配信で参照を返すときと同じ照合です）。
 
@@ -302,16 +306,16 @@ query ($category: String) {
 | フィールド | 内容 |
 |---|---|
 | `redirects` | リダイレクトの一覧（`from`、`to`、`status`）。連鎖は解消済みで、削除した記事は 410 |
-| `corrections(locale, limit, offset)` | サイト全体の訂正フィード |
-| `aiCatalog(locale, limit, offset)` | AI 向けの目録 |
+| `corrections(locale, limit, offset)` | サイト全体の訂正フィード（1回に100件まで） |
+| `aiCatalog(locale, limit, offset)` | AI 向けの目録（1回に1,000件まで） |
 | `aiMarkdownByUrl(url)` | 公開 URL から記事の Markdown 版 |
 | `aiTrainingOptOuts` | 学習への利用を拒否した記事の URL |
 | `sitemap(limit, after)` | [サイトマップ](#サイトマップ)を作るための、公開中の記事の一覧（すべてのロケール） |
 | `signingKeys` | 公開版の署名を確かめる公開鍵の一覧（[`YomiSigningKey`](#yomisigningkey)。使い終えた鍵も含む、古い順。[公開版の署名](signing.md)） |
-| `search(text, locale, mode, first)` | サイト内検索。`mode` は `HYBRID`（既定）、`VECTOR`、`KEYWORD`、`first` は50まで、`text` は500文字まで。検索語を URL に載せない（プロキシやアクセスログに残さない）ため、POST でだけ実行できる（GET は `search_requires_post`） |
+| `search(text, locale, mode, first)` | サイト内検索。`mode` は `HYBRID`（既定）、`VECTOR`、`KEYWORD`、`first` は既定で10、50まで。`text` は500文字までで、超えた分は切り捨てます。検索語を URL に載せない（プロキシやアクセスログに残さない）ため、POST でだけ実行できる（GET は `search_requires_post`） |
 | `answer`、`answerStream` | [回答API](answer-api.md) |
 
-検索の応答の `vectorSearch` と `keywordSearch` の値は [`YomiSearchAvailability`](#yomisearchavailability) を見てください。
+検索の応答の `vectorSearch` と `keywordSearch` の値は [`YomiSearchAvailability`](#yomisearchavailability) を見てください。`HYBRID` と `VECTOR` では、LLM の接続先の障害などで検索語の埋め込みを作れなければ、検索全体がエラーになります（キーワード検索だけの結果にはなりません）。
 
 非公開、削除、対象外の記事は、返すたびに今の状態と照合して落とします。
 
@@ -348,7 +352,7 @@ query Sitemap($after: ID) {
 | ワークスペースごとの回数 | 1分30000回 |
 | 応答の大きさ | 5MB |
 
-値はサーバーの設定 [`[delivery]`](../operator/config.md#配信apidelivery) で決まります。回数の制限を超えると 429 と `Retry-After` を返します。
+値はサーバーの設定 [`[delivery]`](../operator/config.md#配信apidelivery) で決まります。このほかに、実行時間、解決する記事の数、同時に実行する数の上限があります。回数の制限を超えると 429 と `Retry-After` を返します。
 
 ## キャッシュ
 

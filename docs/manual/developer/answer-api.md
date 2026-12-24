@@ -31,7 +31,7 @@ const question = ref("");
   </form>
   <YomiAnswerText v-if="state.text" :text="state.text" :sources="state.sources" />
   <ol v-if="state.phase === 'done'">
-    <li v-for="s in state.sources" :key="s.citation"><a :href="`${s.url}#${s.anchor}`">[{{ s.citation }}] {{ s.breadcrumb.join(" › ") }}</a></li>
+    <li v-for="s in state.sources" :key="s.citation"><a :href="s.anchor ? `${s.url}#${s.anchor}` : s.url">[{{ s.citation }}] {{ s.breadcrumb.join(" › ") || s.url }}</a></li>
   </ol>
   <p v-if="state.error?.code === 'ANSWER_BUDGET_EXHAUSTED'">いまは回答できません。</p>
 </template>
@@ -42,7 +42,7 @@ const question = ref("");
 | `route` | サイトのサーバーのルート（既定は `/_yomi/answer`）。`POST` で JSON の `{ "question": "…", "locale": "ja" }` を送る |
 | `ipHeader` | 訪問者の IP アドレスを読むヘッダー。手前の CDN やリバースプロキシが付けるものだけを書く |
 
-- ルートは SSE で、`verdict`（判定。`answerable` が false なら本文は来ない）→ `delta`（本文の断片）→ `final`（最終判定）の順にイベントを返します。途中で `error` が来たら終わりです。
+- ルートは SSE で、`verdict`（判定。`answerable` が false なら本文は来ない）→ `delta`（本文の断片）→ `final`（最終判定）の順にイベントを返します。`error` が来たら終わりです。予算切れや質問の拒否など、CMS が断ったときは、最初に `error` が来ることもあります。
 - ブラウザに渡すエラーはコードだけです: `RATE_LIMITED`、`ANSWER_BUDGET_EXHAUSTED`、`QUESTION_EMPTY`、`QUESTION_TOO_LONG`、`QUESTION_REFUSED`、`LOCALE_NOT_SUPPORTED`、`LLM_UNAVAILABLE`、`ANSWER_FAILED`。ストリームが始まる前に断られたら、状態コードと `{ "code": "…" }` を返します（回数の制限は 429 と `Retry-After`）。
 - 訪問者の識別子は、訪問者の IP アドレスを回答のキーで HMAC-SHA256 にかけたものです。IP アドレスそのものは CMS に送りません。CDN やリバースプロキシの後ろでは `ipHeader` を設定してください。しないと、訪問者全員で1つの上限を共有します。
 - `<YomiAnswerText>` は、段落、箇条書き、太字、リンク（http、https だけ）、インラインのコード、コードのかたまりだけを、`v-html` を使わずに描きます。画像は描きません。見出しは太字の段落になります。クラスもスタイルも付けません。
@@ -92,10 +92,10 @@ subscription AskStream($q: String!, $locale: String!, $visitor: String) {
 
 - 記事に答えがなければ `NO_INFORMATION` で、本文はワークスペースの定型文です。LLM の一般知識では答えません。
 - 引用のない回答は、CMS のコードで「情報なし」に差し替えます。この検証は無効にできません。
-- 判定と本文の間に規則が破られたら、`final` で `VIOLATION_DETECTED` になり、本文は最終のものに差し替わります。**`final` が届いたら、それまでの本文を `final` の本文に置き換えてください。**
-- 回答の URL は、根拠の記事の本文にある URL か、出典と同じサイトの URL だけが残ります。
+- ストリーミングの本文が、判定で挙げなかった出典を引用したら、`final` は `VIOLATION_DETECTED` になり、その引用の印を本文から取り除きます。正しい引用が1つもなければ、本文の断片が届いた後でも、`final` は `NO_INFORMATION` になります。**`final` が届いたら、`status` にかかわらず、それまでの本文を `final` の本文に置き換えてください。**
+- 回答の URL は、根拠にしたセクションに書かれている URL か、出典と同じサイト（オリジン）の URL だけが残ります。ほかのリンクは文だけが残ります。
 - 確認期限切れの記事も根拠に使います。出典の `reviewExpired` が true なら、そのことを画面に出すとよいでしょう。
-- `truncated` が true なら、長さの上限で打ち切っています。
+- `truncated` が true なら、CMS の長さの上限（4,000文字）で打ち切っています。
 
 ## 返る型
 
@@ -152,7 +152,7 @@ subscription AskStream($q: String!, $locale: String!, $visitor: String) {
 | `entryId` | `ID!` | 記事の ID |
 | `locale` | `String!` | ロケール |
 | `url` | `String` | 公開 URL（アンカーなし）。セクションへは `url#anchor` でリンクする |
-| `anchor` | `String` | セクションのアンカー ID |
+| `anchor` | `String` | セクションのアンカー ID。アンカーのない箇所（最初の見出しより前の本文など）なら `null` で、`url` だけでリンクする |
 | `breadcrumb` | `[String!]!` | セクションまでの見出し |
 | `versionId` | `ID!` | 根拠にした公開中の版の ID |
 | `lastReviewedAt` | `String` | 最後に内容を確認した日時 |
@@ -173,7 +173,7 @@ subscription AskStream($q: String!, $locale: String!, $visitor: String) {
 | キーごと | 1分60回 | 429 `answer_rate_limited` |
 | 訪問者ごと | 1分10回、1日100回 | 429 `visitor_rate_limited` |
 
-値はサーバーの設定 [`[answer]`](../operator/config.md#回答apianswer) で決まります。配信 API の回数の制限とは別に数えます。エラーの一覧は [エラーコード](../reference/error-codes.md#graphql-のエラー回答api) にあります。
+値はサーバーの設定 [`[answer]`](../operator/config.md#回答apianswer) で決まります。配信 API の回数の制限にも、あわせて数えます。エラーの一覧は [エラーコード](../reference/error-codes.md#graphql-のエラー回答api) にあります。
 
 ## プライバシーについて
 
