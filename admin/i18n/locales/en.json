@@ -602,7 +602,8 @@
     "revoke": "Revoke",
     "revokeTitle": "Revoke the API key",
     "revokeDescription": "Revokes \"{name}\". Sites using this key will no longer be able to read the delivery API.",
-    "answerNote": "Each call to the answer API costs LLM usage (within this workspace's visitor answer budget). Keep this key on the server that relays visitors' questions, and never send it to browsers."
+    "answerNote": "Each call to the answer API costs LLM usage (within this workspace's visitor answer budget). Keep this key on the server that relays visitors' questions, and never send it to browsers.",
+    "mcpNote": "This key lets AI agents search and read published entries. It cannot be combined with other scopes. Each search uses the embedding budget. Keep it separate from the key your site uses."
   },
   "webhooks": {
     "url": "Destination URL",

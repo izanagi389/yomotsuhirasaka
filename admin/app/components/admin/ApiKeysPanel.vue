@@ -2,6 +2,7 @@
 // 配信APIのキー（Q13, Q93, Q153）。秘密の値は発行の応答でだけ受け取り、この画面で一度だけ表示する（INV-KEY-01）。
 // 発行には再認証が要る。用途（ビルド用・サーバー用）は回数制限の既定値だけを変える。
 // 回答API（answer。M4）のスコープは、LLMの料金がかかるので read と分け、選んだときに注意を出す。
+// MCP で読む（mcp。M5）のスコープは MCP だけに使え、ほかのスコープと混ぜられない（サーバーも確かめる。INV-MCP-05）。
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -13,6 +14,8 @@ const api = useApi();
 const base = computed(() => `/workspaces/${props.workspaceId}/api-keys`);
 const { data: keys, error, refresh } = useAsyncData(`api-keys:${props.workspaceId}`, () => api.get<ApiKeySummary[]>(base.value));
 
+const MCP = "mcp";
+const SCOPES = ["read", "register", "answer", MCP];
 const name = ref("");
 const scopes = ref<string[]>(["read"]);
 const purpose = ref<"build" | "server">("build");
@@ -21,7 +24,9 @@ const busy = ref(false);
 const actionError = ref<unknown>(null);
 const created = ref<ApiKeyCreated | null>(null);
 function toggleScope(s: string, on: boolean) {
-  scopes.value = on ? [...new Set([...scopes.value, s])] : scopes.value.filter((x) => x !== s);
+  const others = scopes.value.filter((x) => x !== s);
+  if (!on) scopes.value = others;
+  else scopes.value = s === MCP ? [MCP] : [...others.filter((x) => x !== MCP), s];
 }
 async function create() {
   busy.value = true;
@@ -85,12 +90,13 @@ async function revoke() {
       </div>
       <fieldset class="flex flex-wrap gap-4">
         <legend class="mb-1 font-medium">{{ t("apiKeys.scopes") }}</legend>
-        <label v-for="s in ['read', 'register', 'answer']" :key="s" class="flex items-center gap-2">
+        <label v-for="s in SCOPES" :key="s" class="flex items-center gap-2">
           <input type="checkbox" :checked="scopes.includes(s)" @change="toggleScope(s, ($event.target as HTMLInputElement).checked)" />
           {{ t(`apiKeys.scope.${s}`) }}
         </label>
       </fieldset>
       <p v-if="scopes.includes('answer')" class="text-muted-foreground" role="note" data-testid="api-key-answer-note">{{ t("apiKeys.answerNote") }}</p>
+      <p v-if="scopes.includes(MCP)" class="text-muted-foreground" role="note" data-testid="api-key-mcp-note">{{ t("apiKeys.mcpNote") }}</p>
       <Button type="submit" class="w-fit" :disabled="busy || scopes.length === 0">{{ t("apiKeys.create") }}</Button>
     </form>
     <FormError :error="error ?? actionError" />
