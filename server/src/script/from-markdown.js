@@ -46,7 +46,7 @@ OTHER DEALINGS IN THE SOFTWARE.
 
 ----
 
-markdown-it 15.2.0
+markdown-it 15.2.1
 
 Copyright (c) 2014 Vitaly Puzrin, Alex Kocharin.
 
@@ -1474,20 +1474,28 @@ var lib = {
   ucmicro: build_exports
 };
 function parseLinkLabel(state, start, disableNested) {
-  let level, found, marker, prevPos, max = state.posMax, oldPos = state.pos;
-  for (state.pos = start + 1, level = 1; state.pos < max; ) {
-    if (marker = state.src.charCodeAt(state.pos), marker === 93 && (level--, level === 0)) {
-      found = !0;
+  var _state$linkLabelEnds, _state$imageLabelEnds;
+  let cache = disableNested ? (_state$linkLabelEnds = state.linkLabelEnds) !== null && _state$linkLabelEnds !== void 0 ? _state$linkLabelEnds : state.linkLabelEnds = {} : (_state$imageLabelEnds = state.imageLabelEnds) !== null && _state$imageLabelEnds !== void 0 ? _state$imageLabelEnds : state.imageLabelEnds = {}, max = state.posMax, cached = cache[start];
+  if (cached !== void 0) return cached < max ? cached : -1;
+  let oldPos = state.pos, labelEnd = -1, level = 1;
+  for (state.pos = start + 1; state.pos < max; ) {
+    var _cache$prevPos, _state$linkLabelEnds2;
+    let marker = state.src.charCodeAt(state.pos);
+    if (marker === 93 && (level--, level === 0)) {
+      labelEnd = state.pos;
       break;
     }
-    if (prevPos = state.pos, state.md.inline.skipToken(state), marker === 91) {
-      if (prevPos === state.pos - 1) level++;
-      else if (disableNested)
-        return state.pos = oldPos, -1;
+    let prevPos = state.pos;
+    if (state.md.inline.skipToken(state), marker !== 91) continue;
+    if (state.pos !== prevPos + 1) {
+      if (disableNested) break;
+      continue;
     }
+    if (cache[prevPos] === -1) break;
+    let end = (_cache$prevPos = cache[prevPos]) !== null && _cache$prevPos !== void 0 ? _cache$prevPos : (_state$linkLabelEnds2 = state.linkLabelEnds) === null || _state$linkLabelEnds2 === void 0 ? void 0 : _state$linkLabelEnds2[prevPos];
+    end !== void 0 && end >= 0 && (state.pos = end), level++;
   }
-  let labelEnd = -1;
-  return found && (labelEnd = state.pos), state.pos = oldPos, labelEnd;
+  return state.pos = oldPos, (labelEnd >= 0 || max === state.src.length) && (cache[start] = labelEnd), labelEnd;
 }
 function parseLinkDestination(str2, start, max) {
   let code2, pos = start, result = {
@@ -2973,7 +2981,7 @@ var _rules$1 = [
   }
 }, StateInline = class {
   constructor(src, md2, env, outTokens) {
-    _defineProperty(this, "pos", 0), _defineProperty(this, "level", 0), _defineProperty(this, "pending", ""), _defineProperty(this, "pendingLevel", 0), _defineProperty(this, "cache", {}), _defineProperty(this, "backticks", {}), _defineProperty(this, "backticksScanned", !1), _defineProperty(this, "linkLevel", 0), _defineProperty(this, "delimiters", []), _defineProperty(this, "_prev_delimiters", []), _defineProperty(this, "Token", Token), this.src = src, this.env = env, this.md = md2, this.tokens = outTokens, this.tokens_meta = Array(outTokens.length), this.posMax = src.length, this.htmlCommentEnd = src.length, this.htmlCdataEnd = src.length, this.htmlPiEnd = src.length, this.htmlDeclarationEnd = src.length;
+    _defineProperty(this, "pos", 0), _defineProperty(this, "level", 0), _defineProperty(this, "pending", ""), _defineProperty(this, "pendingLevel", 0), _defineProperty(this, "cache", {}), _defineProperty(this, "linkLabelEnds", void 0), _defineProperty(this, "imageLabelEnds", void 0), _defineProperty(this, "backticks", {}), _defineProperty(this, "backticksScanned", !1), _defineProperty(this, "linkLevel", 0), _defineProperty(this, "delimiters", []), _defineProperty(this, "_prev_delimiters", []), _defineProperty(this, "Token", Token), this.src = src, this.env = env, this.md = md2, this.tokens = outTokens, this.tokens_meta = Array(outTokens.length), this.posMax = src.length, this.htmlCommentEnd = src.length, this.htmlCdataEnd = src.length, this.htmlPiEnd = src.length, this.htmlDeclarationEnd = src.length;
   }
   pushPending() {
     let token = new Token("text", "", 0);
@@ -3050,13 +3058,13 @@ function isSchemeChar(code2) {
   return code2 >= 65 && code2 <= 90 || code2 >= 97 && code2 <= 122 || code2 >= 48 && code2 <= 57 || code2 === 43 || code2 === 45 || code2 === 46;
 }
 function linkify(state, silent) {
-  if (!state.md.options.linkify || state.linkLevel > 0) return !1;
+  if (silent || !state.md.options.linkify || state.linkLevel > 0) return !1;
   let pos = state.pos, max = state.posMax;
   if (pos + 3 > max || state.src.charCodeAt(pos) !== 58 || state.src.charCodeAt(pos + 1) !== 47 || state.src.charCodeAt(pos + 2) !== 47) return !1;
   let protoMin = pos - Math.min(10, state.pending.length, pos), protoStart = pos;
   for (; protoStart > protoMin && isSchemeChar(state.src.charCodeAt(protoStart - 1)); ) protoStart--;
   if (protoStart === pos || !isAsciiAlpha(state.src.charCodeAt(protoStart))) return !1;
-  let protoLength = pos - protoStart, link2 = state.md.linkify.matchAtStart(state.src.slice(protoStart));
+  let protoLength = pos - protoStart, link2 = state.md.linkify.matchAtStart(state.src.slice(protoStart, max));
   if (!link2) return !1;
   let url = link2.url;
   if (url.length <= protoLength) return !1;
@@ -3065,16 +3073,13 @@ function linkify(state, silent) {
   urlEnd !== url.length && (url = url.slice(0, urlEnd));
   let fullUrl = state.md.normalizeLink(url);
   if (!state.md.validateLink(fullUrl)) return !1;
-  if (!silent) {
-    state.pending = state.pending.slice(0, -protoLength);
-    let token_o = state.push("link_open", "a", 1);
-    token_o.attrs = [["href", fullUrl]], token_o.markup = "linkify", token_o.info = "auto";
-    let token_t = state.push("text", "", 0);
-    token_t.content = state.md.normalizeLinkText(url);
-    let token_c = state.push("link_close", "a", -1);
-    token_c.markup = "linkify", token_c.info = "auto";
-  }
-  return state.pos += url.length - protoLength, !0;
+  state.pending = state.pending.slice(0, -protoLength);
+  let token_o = state.push("link_open", "a", 1);
+  token_o.attrs = [["href", fullUrl]], token_o.markup = "linkify", token_o.info = "auto";
+  let token_t = state.push("text", "", 0);
+  token_t.content = state.md.normalizeLinkText(url);
+  let token_c = state.push("link_close", "a", -1);
+  return token_c.markup = "linkify", token_c.info = "auto", state.pos += url.length - protoLength, !0;
 }
 function newline(state, silent) {
   let pos = state.pos;
@@ -3278,7 +3283,18 @@ function link(state, silent) {
         }
       }
     }
-    if (label || (label = state.src.slice(labelStart, labelEnd)), label = normalizeReference(label), ref = state.env.references[label], !ref)
+    if (!label) {
+      if (labelEnd - labelStart > 1998) return !1;
+      if (labelEnd - labelStart > 999) {
+        let length = 0;
+        for (let i = labelStart; i < labelEnd; i++) {
+          if (++length > 999) return !1;
+          state.src.codePointAt(i) > 65535 && i++;
+        }
+      }
+      label = state.src.slice(labelStart, labelEnd);
+    }
+    if (label = normalizeReference(label), ref = state.env.references[label], !ref)
       return state.pos = oldPos, !1;
     if (href = ref.href, title = ref.title, state.env.referenceBudget !== void 0) {
       var _title$length;
@@ -3332,7 +3348,18 @@ function image(state, silent) {
         }
       }
     }
-    if (label || (label = state.src.slice(labelStart, labelEnd)), label = normalizeReference(label), ref = state.env.references[label], !ref)
+    if (!label) {
+      if (labelEnd - labelStart > 1998) return !1;
+      if (labelEnd - labelStart > 999) {
+        let length = 0;
+        for (let i = labelStart; i < labelEnd; i++) {
+          if (++length > 999) return !1;
+          state.src.codePointAt(i) > 65535 && i++;
+        }
+      }
+      label = state.src.slice(labelStart, labelEnd);
+    }
+    if (label = normalizeReference(label), ref = state.env.references[label], !ref)
       return state.pos = oldPos, !1;
     if (href = ref.href, title = ref.title, state.env.referenceBudget !== void 0) {
       var _title$length;
@@ -3343,10 +3370,14 @@ function image(state, silent) {
     }
   }
   if (!silent) {
-    let content = state.src.slice(labelStart, labelEnd), tokens = [];
-    state.md.inline.parse(content, state.md, state.env, tokens);
     let token = state.push("image", "img", 0), attrs = [["src", href], ["alt", ""]];
-    if (token.attrs = attrs, token.children = tokens, token.content = content, title && attrs.push(["title", title]), label) {
+    if (token.attrs = attrs, token.children = [], token.content = state.src.slice(labelStart, labelEnd), labelStart < labelEnd) {
+      let { tokens, tokens_meta, delimiters: delimiters2, _prev_delimiters, level, linkLevel } = state;
+      state.pos = labelStart, state.posMax = labelEnd, state.tokens = token.children, state.tokens_meta = [], state.delimiters = [], state._prev_delimiters = [], state.level = state.pendingLevel = 0, state.linkLevel = 0, state.md.inline.tokenize(state);
+      for (let rule of state.md.inline.ruler2.getRules("")) rule(state);
+      state.tokens = tokens, state.tokens_meta = tokens_meta, state.delimiters = delimiters2, state._prev_delimiters = _prev_delimiters, state.level = state.pendingLevel = level, state.linkLevel = linkLevel;
+    }
+    if (title && attrs.push(["title", title]), label) {
       let meta = /* @__PURE__ */ Object.create(null);
       meta.label = label, token.meta = meta;
     }
