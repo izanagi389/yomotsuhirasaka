@@ -2,6 +2,7 @@
 //!
 //! CMS が決める型（名前が `Yomi` で始まる object と enum）は、すべて手順書のどこかに `` ### `型名` `` の節と表を持つ。
 //! 表の1列目はフィールドの名前（enum なら値）、object なら2列目は GraphQL の型。内容の欄は確かめない。
+//! 日本語版と英語版の手順書を、それぞれ同じように確かめる。
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -9,11 +10,11 @@ use std::path::PathBuf;
 use super::{NoResolvers, QueryLimits, build};
 use crate::testing::sample;
 
-/// 値の型の表を置く手順書（リポジトリの根からの位置）。
-const PAGES: [&str; 2] = [
-    "docs/manual/developer/delivery-api.md",
-    "docs/manual/developer/answer-api.md",
-];
+/// 開発者向けの手順書のフォルダ（リポジトリの根からの位置）。日本語版と英語版。
+const MANUALS: [&str; 2] = ["docs/manual/developer", "docs/manual/en/developer"];
+
+/// 値の型の表を置くページ。
+const PAGES: [&str; 2] = ["delivery-api.md", "answer-api.md"];
 
 /// 型の名前 → フィールドの（名前, 型）。enum の値は型を空にする。
 type Shapes = BTreeMap<String, Vec<(String, String)>>;
@@ -122,32 +123,41 @@ fn the_manual_tables_match_the_cms_types() {
     let schema = from_sdl(&sdl);
     assert!(schema.contains_key("YomiImage"), "SDL was not read");
 
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for folder in MANUALS {
+        assert_manual_matches(folder, &schema);
+    }
+}
+
+/// 1つの言語の手順書の表が、スキーマの型と過不足なく一致することを確かめる。
+fn assert_manual_matches(folder: &str, schema: &Shapes) {
+    let folder_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(folder);
     let mut manual = Shapes::new();
     for page in PAGES {
-        let text = std::fs::read_to_string(root.join(page)).expect("manual page");
+        let text = std::fs::read_to_string(folder_path.join(page)).expect("manual page");
         for (name, fields) in from_manual(&text) {
             assert!(
                 manual.insert(name.clone(), fields).is_none(),
-                "`{name}` is documented twice"
+                "{folder}: `{name}` is documented twice"
             );
         }
     }
 
-    for (name, fields) in &schema {
+    for (name, fields) in schema {
         let Some(documented) = manual.get(name) else {
-            panic!("`{name}` has no table in {PAGES:?}");
+            panic!("{folder}: `{name}` has no table in {PAGES:?}");
         };
         assert_eq!(
             sorted(documented.clone()),
             sorted(fields.clone()),
-            "the table of `{name}` does not match the schema"
+            "{folder}: the table of `{name}` does not match the schema"
         );
     }
     for name in manual.keys() {
         assert!(
             schema.contains_key(name),
-            "`{name}` is documented but not in the schema"
+            "{folder}: `{name}` is documented but not in the schema"
         );
     }
 }

@@ -27,10 +27,11 @@ Streamable HTTP に対応した MCP クライアントに、URL と `Authorizati
 
 | 道具 | 内容 |
 |---|---|
-| `search_entries` | 言葉で記事を探します（`query`、件数は `limit`） |
-| `list_entries` | 記事の一覧（`limit` は最大100、`offset`） |
+| `search_entries` | 言葉で記事を探します（`query`、`locale`、件数は `limit` で既定10、最大50） |
+| `list_entries` | 記事の一覧（`locale`、`limit` は最大100、`offset`） |
 | `get_entry` | 1件の記事を、Markdown 版で返します（`id`） |
 
+- `search_entries` と `list_entries` は、`locale` を省くと、ワークスペースの既定の言語の記事だけを扱います。
 - 扱うのは、AI 向けの素材になる記事だけです。コンテンツタイプに `aiMarkdown` があり（[テンプレート](templates-and-cli.md)）、記事の「外部AI向けの素材に含める」がオンの、公開中の記事です。中身は記事の Markdown 版（`aiMarkdown` に挙げたフィールドだけ）で返します。
 - 検索は、サイト内検索と同じく、呼ぶたびに埋め込みの予算を使います。そのため、範囲 `mcp` はほかの範囲（`read` など）とは混ぜられません。サイトが使うキーを AI エージェントに渡さないでください。
 - 回数の制限は、配信 API のキーと同じです（[配信API](delivery-api.md)）。
@@ -50,9 +51,9 @@ Streamable HTTP に対応した MCP クライアントに、URL と `Authorizati
 |---|---|
 | `list_content_types` | コンテンツタイプとフィールドの一覧 |
 | `list_drafts` | 下書きの一覧（`contentType`・`locale` で絞れます。`limit` は最大100、`offset`） |
-| `get_draft` | 1件の下書き（`id`）。`revision`（版の番号）も返します |
+| `get_draft` | 1件の下書き（`id`）。`revision`（下書きのリビジョン番号）も返します |
 | `create_draft` | 記事を作ります（`contentType`、`locale`、`fields`）。`locale` を省くと、ワークスペースの既定の言語になります |
-| `update_draft` | 送ったフィールドだけを変えて保存します（`id`、`get_draft` で読んだ `revision`、`fields`） |
+| `update_draft` | 送ったフィールドだけを変えて保存します。`null` を送ると、そのフィールドを空にします（`id`、`get_draft` で読んだ `revision`、`fields`） |
 
 - 書けるのは、トークンの本人がそのワークスペースで記事を書けるロールのときだけです。権限は、トークンの範囲と、その時点の本人のロールの重なりです。
 - 画像のアップロードと翻訳の作成はできません。すでにアップロードしたメディアは使えます。

@@ -1,4 +1,4 @@
-<!-- source-sha256: a6a1e6498dcb080136d60be61258c3455dfd03a5057fa842b794ceec42ce76c0 -->
+<!-- source-sha256: 3aeeac09fd04e879099c8d97f561bbc4c2cc0048e2277247d959bd4091126fde -->
 # Error codes
 
 ## Errors from the admin API and the entry point of the delivery API
@@ -79,7 +79,7 @@ Other organizations, and organizations you do not manage, give the same `not_fou
 
 | Code | Status | Meaning |
 |---|---|---|
-| `invalid_api_key` | 401 | There is no valid key in the `Authorization` header (this includes keys of another workspace) |
+| `invalid_api_key` | 401 | There is no valid key in the `Authorization` header (a key of another workspace gives 404 `not_found`) |
 | `credential_in_url` | 401 | The URL contains a key or token. Revoke the one you sent |
 | `persisted_query_required` | 400 | Send the ID of a persisted query |
 | `persisted_query_not_found` | 400 | No query is registered with that ID |

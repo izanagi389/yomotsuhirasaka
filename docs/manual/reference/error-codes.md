@@ -78,7 +78,7 @@
 
 | コード | 状態 | 意味 |
 |---|---|---|
-| `invalid_api_key` | 401 | 有効なキーが `Authorization` ヘッダーにありません（別のワークスペースのキーを含みます） |
+| `invalid_api_key` | 401 | 有効なキーが `Authorization` ヘッダーにありません（別のワークスペースのキーなら 404 `not_found`） |
 | `credential_in_url` | 401 | キーやトークンが URL に入っています。送ったものは失効させてください |
 | `persisted_query_required` | 400 | 登録済みのクエリの ID を送ってください |
 | `persisted_query_not_found` | 400 | その ID のクエリは登録されていません |

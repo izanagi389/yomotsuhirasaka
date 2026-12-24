@@ -104,7 +104,7 @@ export async function yomiQuery(name, variables = {}, { previewToken } = {}) {
 
 - キーは `Authorization` ヘッダーでだけ送ります。URL に入れると断られます（`credential_in_url`）。
 - 非公開・削除された記事は返りません（1件なら `null`）。サイトは 404 にしてください。
-- 一覧は、コンテンツタイプの `listLimit` を超える件数を1回では返しません。全件が要るときは `offset` を進めて取ります。
+- 一覧は、コンテンツタイプの `listLimit` を超える件数を1回では返しません。全件が要るときは `offset` を進めて取ります。クエリの `limit` は `listLimit` 以下にしてください（例のコードは、返った件数が `limit` より少なければ終わりとみなします）。
 - 回数の制限を超えると 429 と `Retry-After` が返ります。**SSR のサイトは、必ずサイトの側でキャッシュしてください**（[キャッシュについて](getting-started.md#キャッシュについて)）。
 
 型が欲しいときは、[`yomi schema sdl`](templates-and-cli.md#配信apiの-sdl-の書き出し) で書き出した SDL と、好きな道具（GraphQL Code Generator など）で、クエリの結果の型を作れます。本番の配信 API はイントロスペクションに答えないので、SDL はこのコマンドで作ります。
@@ -121,8 +121,9 @@ export async function yomiQuery(name, variables = {}, { previewToken } = {}) {
 
 `bodyHtml` は、CMS が公開のときに作った HTML です。
 
-- 要素は `p`、`h2`〜`h6`、`ul`・`ol`・`li`、`blockquote`、`pre`・`code`、`strong`・`em`・`a`、`img`、`hr`、`br` などです。**クラスもスタイルも付きません**（コードのかたまりの `class="language-…"` だけ）。見た目はサイトの CSS で決めます。
-- 文字はすべてエスケープ済みで、リンクの URL は CMS の規則（http、https など）で確かめてあります。画像の URL は、配信のときのメディアの URL です。
+- 要素は `p`、`h2`〜`h6`、`ul`・`ol`・`li`、`blockquote`、`pre`・`code`、`strong`・`em`・`a`、`img`、`hr`、`br` などです。**クラスもスタイルも付きません**（例外は、コードのかたまりの `class="language-…"` と、カスタムノードの変換関数が付けたもの）。見た目はサイトの CSS で決めます。
+- 文字はすべてエスケープ済みで、リンクの URL は CMS の規則（http、https など）で確かめてあります。リンクには `rel="noopener noreferrer"` が付きます。
+- 画像の URL は、配信のときのメディアの URL です。GIF のほかは、縮めた WebP の `srcset` と `sizes` も付きます。メディアが削除されていれば、`src` は空になります。
 - 見出しには、CMS が振った固定のアンカー ID が `id` に付きます。
 - 埋め込み（動画など）は、元の URL へのリンク（`<p><a href="…">…</a></p>`）になります。iframe にしたいときは、JSON を使って自分で描いてください。
 - テンプレートのカスタムノードは、HTML への変換関数（`toHtml`）があればその結果、なければ `<div data-node="ノードの名前">`（インラインのものは `<span>`）に Markdown 版の文字を入れたものです。`data-node` の印で探して置き換えられます。
@@ -141,7 +142,7 @@ export async function yomiQuery(name, variables = {}, { previewToken } = {}) {
 4. プレビューの応答は、**サイトのキャッシュにも CDN にも載せないでください**（`Cache-Control: private, no-store`）。
 
 ```js
-// GET /preview?token=…（Web 標準の Request と Response。フレームワークのルートから呼ぶ）
+// preview.mjs: GET /preview?token=…（Web 標準の Request と Response。フレームワークのルートから呼ぶ）
 export async function startPreview(request) {
   const token = new URL(request.url).searchParams.get("token") ?? "";
   const res = await fetch(`${process.env.YOMI_URL}/ws/${process.env.YOMI_WORKSPACE_ID}/preview`, {
@@ -194,7 +195,7 @@ export async function startPreview(request) {
 回答 API の `answerStream` のクエリ（[回答API](answer-api.md#呼び方) の `AskStream`）を `yomi/queries/askStream.graphql` として登録しておきます。CMS には `POST /ws/{ワークスペースID}/graphql` に `{ "id": "…", "variables": { … } }` を `Accept: text/event-stream` で送ります。返る SSE は、`event: next` の `data` に GraphQL の応答が入り、最後に `event: complete` が来ます。
 
 ```js
-// POST /api/answer（本文は { "question": "…", "locale": "ja" }）
+// POST /api/answer（本文は { "question": "…", "locale": "ja" }）。呼ぶ前に、訪問者ごとの回数を自分で制限する
 import { createHmac } from "node:crypto";
 import ids from "./yomi/queries.json" with { type: "json" };
 
@@ -297,6 +298,11 @@ import { yomiQuery } from "@/yomi.mjs";
 
 export const revalidate = 300; // 5分ごとに作り直す（Webhook でも作り直す）
 
+// 空でも要る。ないと ISR にならず、閲覧のたびに描く。ページは初めて開かれたときに作る
+export function generateStaticParams() {
+  return [];
+}
+
 export default async function Page({ params }: { params: Promise<{ locale: string; slug: string }> }) {
   const { locale, slug } = await params;
   const previewToken = (await draftMode()).isEnabled ? (await cookies()).get("yomi_preview")?.value : undefined;
@@ -330,7 +336,7 @@ import { verifyWebhook } from "@/verify-webhook.mjs"; // 「Webhookの受け方�
 
 export async function POST(request: Request) {
   const raw = Buffer.from(await request.arrayBuffer());
-  const id = verifyWebhook(request.headers.get("webhook-signature") ?? "", raw, (process.env.YOMI_WEBHOOK_SECRET ?? "").split(","));
+  const id = verifyWebhook(request.headers.get("webhook-signature") ?? "", raw, (process.env.YOMI_WEBHOOK_SECRET ?? "").split(",").filter(Boolean));
   if (!id) return new Response(null, { status: 401 });
   revalidatePath("/", "layout"); // すべてのページを作り直させる
   return new Response(null, { status: 204 });
@@ -348,6 +354,7 @@ export async function GET() {
 }
 ```
 
+- Next.js の Cache Components を有効にしているサイトでは、`generateStaticParams` が空の配列を返すとエラーになります。実際の記事を1件以上返してください。
 - `yomi.mjs` などは、`import "server-only"` を先頭に足すと、クライアントのコンポーネントから誤って読み込んだときにビルドが止まります。
 - `verifyWebhook` は、同じイベントの再送（同じ `id`）を断る処理を足して使ってください。作り直しは何度行っても同じなので、この例では省いています。
 
@@ -363,8 +370,11 @@ import { yomiQuery } from "../../../../yomi.mjs";
 export async function getStaticPaths() {
   const paths = [];
   for (const locale of ["ja", "en"]) {
-    const { postList } = await yomiQuery("postList", { locale });
-    paths.push(...postList.map((p) => ({ params: { locale, slug: p.slug } })));
+    for (let offset = 0; ; offset += 50) {
+      const { postList } = await yomiQuery("postList", { locale, offset });
+      paths.push(...postList.map((p) => ({ params: { locale, slug: p.slug } })));
+      if (postList.length < 50) break;
+    }
   }
   return paths;
 }
@@ -420,7 +430,10 @@ import { yomiQuery } from "../yomi.mjs";
 const posts = [];
 for (let offset = 0; ; offset += 50) {
   const { postList } = await yomiQuery("postList", { locale: "ja", offset });
-  for (const { slug } of postList) posts.push((await yomiQuery("postBySlug", { slug, locale: "ja" })).postBySlug);
+  for (const { slug } of postList) {
+    const { postBySlug: post } = await yomiQuery("postBySlug", { slug, locale: "ja" });
+    if (post) posts.push(post);
+  }
   if (postList.length < 50) break;
 }
 mkdirSync("src/content", { recursive: true });
@@ -472,7 +485,7 @@ import { yomiQuery } from "./yomi.mjs";
 const cache = new Map(); // slug → { at, post }。5分だけ覚える
 
 createServer(async (req, res) => {
-  const slug = /^\/api\/posts\/([a-z0-9-]{1,100})$/.exec(new URL(req.url, "http://localhost").pathname)?.[1];
+  const slug = /^\/api\/posts\/([a-z0-9-]{1,200})$/.exec(new URL(req.url, "http://localhost").pathname)?.[1];
   if (req.method !== "GET" || !slug) return res.writeHead(404).end();
   try {
     let hit = cache.get(slug);
