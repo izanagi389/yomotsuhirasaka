@@ -145,6 +145,8 @@ jobs:
               run: node scripts/check-bundled-templates.mjs
             - name: Check the links in the manual
               run: node scripts/check-manual-links.mjs
+            - name: Check that the English manual matches the Japanese one
+              run: node scripts/check-manual-translation.mjs
             # 管理画面はサーバーが /admin/ で配信する（INV-HDR-01 などが応答を確かめる）。v-html の禁止は eslint で検査する
             - name: Lint, type check and build the admin UI
               working-directory: admin

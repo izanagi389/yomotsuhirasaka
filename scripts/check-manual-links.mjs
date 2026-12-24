@@ -1,34 +1,17 @@
 #!/usr/bin/env node
-// マニュアル（docs/manual）の中のリンクが切れていないことを確かめる。
+// マニュアル（docs/manual）と README の中のリンクが切れていないことを確かめる。
 // 確かめるのは、リポジトリの中へのリンク（ファイルがあるか）と、`#見出し`（リンク先にその見出しがあるか）だけ。
 // 外部のサイト（https: など）は確かめない（CI がネットワークや外部のサイトの都合で止まらないように）。
 // 見出しの名前は GitHub と同じ規則で作る（小文字にし、記号を消し、空白をハイフンにし、同じ見出しの2つ目からは -1 などを付ける）。
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, relative, resolve } from "node:path";
+import { markdownFiles, parseHeading, parseMarkdown } from "./lib/markdown.mjs";
+import { MANUAL, isAwaitingTranslation } from "./lib/manual-translation.mjs";
 
-const ROOT = "docs/manual";
+const FILES = ["README.md", "README.en.md", ...markdownFiles(MANUAL)];
 
-function markdownFiles(dir) {
-  return readdirSync(dir).flatMap((name) => {
-    const path = join(dir, name);
-    if (statSync(path).isDirectory()) return markdownFiles(path);
-    return path.endsWith(".md") ? [path] : [];
-  });
-}
-
-// コードブロックの外の行を、行番号つきで返す。
 function proseLines(file) {
-  let inFence = false;
-  return readFileSync(file, "utf8")
-    .split("\n")
-    .map((text, index) => ({ text, number: index + 1 }))
-    .filter(({ text }) => {
-      if (/^\s*```/.test(text)) {
-        inFence = !inFence;
-        return false;
-      }
-      return !inFence;
-    });
+  return parseMarkdown(readFileSync(file, "utf8")).prose;
 }
 
 function headingSlug(heading) {
@@ -46,9 +29,9 @@ function anchorsOf(file) {
     const counts = new Map();
     const anchors = new Set();
     for (const { text } of proseLines(file)) {
-      const heading = /^#{1,6}\s+(.*)$/.exec(text);
+      const heading = parseHeading(text);
       if (!heading) continue;
-      const base = headingSlug(heading[1]);
+      const base = headingSlug(heading.title);
       const n = counts.get(base) ?? 0;
       counts.set(base, n + 1);
       anchors.add(n === 0 ? base : `${base}-${n}`);
@@ -59,7 +42,7 @@ function anchorsOf(file) {
 }
 
 const problems = [];
-for (const file of markdownFiles(ROOT)) {
+for (const file of FILES) {
   for (const { text, number } of proseLines(file)) {
     // `…` の中はリンクではない
     for (const [, target] of text.replace(/`[^`]*`/g, "").matchAll(/\]\(([^)\s]+)\)/g)) {
@@ -67,6 +50,7 @@ for (const file of markdownFiles(ROOT)) {
       const [path, hash] = target.split("#");
       const dest = path ? resolve(dirname(file), decodeURIComponent(path)) : resolve(file);
       const where = `${relative(".", file)}:${number}`;
+      if (isAwaitingTranslation(dest)) continue;
       if (!existsSync(dest)) {
         problems.push(`${where}: no such file: ${target}`);
       } else if (hash && dest.endsWith(".md") && !anchorsOf(dest).has(decodeURIComponent(hash).toLowerCase())) {
