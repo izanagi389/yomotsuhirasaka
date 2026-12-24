@@ -6,7 +6,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import { markdownFiles, parseHeading, parseMarkdown } from "./lib/markdown.mjs";
-import { MANUAL, isAwaitingTranslation } from "./lib/manual-translation.mjs";
+import { MANUAL } from "./lib/manual-translation.mjs";
 
 const FILES = ["README.md", "README.en.md", ...markdownFiles(MANUAL)];
 
@@ -50,7 +50,6 @@ for (const file of FILES) {
       const [path, hash] = target.split("#");
       const dest = path ? resolve(dirname(file), decodeURIComponent(path)) : resolve(file);
       const where = `${relative(".", file)}:${number}`;
-      if (isAwaitingTranslation(dest)) continue;
       if (!existsSync(dest)) {
         problems.push(`${where}: no such file: ${target}`);
       } else if (hash && dest.endsWith(".md") && !anchorsOf(dest).has(decodeURIComponent(hash).toLowerCase())) {
