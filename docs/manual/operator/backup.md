@@ -11,6 +11,7 @@
 | DB | `pg_dumpall` | **`pg_dump` だけでは足りません。** ワークスペースごとの DB のロールは DB の外にあるので、ロールも一緒に取ります |
 | メディア | `./data/yomi/media` | ファイルの実体は DB に入っていません。[S3互換の保存先](config.md#s3互換の保存先medias3) を使うときは、保存先の仕組み（バージョニングや別のバケットへの複製など）で取ります |
 | 設定 | `./data/yomi/config.toml`、`./data/postgres-password`、`.env` | 秘密の値が入っています |
+| 設定が指すファイル | `config.toml` に書いたファイル（S3 の秘密のアクセスキー、監査ログの Webhook の `secret_file`、`extra_ca_files`、`geoip_database`）と、置いていれば `docker-compose.override.yml` | 使っているものだけ。**`config.toml` に書いたファイルが欠けていると、復旧した後にサーバーが起動しません** |
 | **暗号化の鍵** | `./data/yomi/encryption.key` | **DB のバックアップとは別の場所に保管します** |
 
 **鍵がないと、サーバーは起動せず、保存した秘密の値（TOTP の秘密、Webhook の秘密、LLM の API キーなど）も読めません。** 鍵と DB のバックアップを同じ場所に置くと、バックアップが漏れたときに暗号化の意味がなくなります。鍵を入れ替えたら、保管している鍵も新しくしてください。
@@ -38,6 +39,8 @@ tar -czf backup/media.tar.gz -C data/yomi media
 ```bash
 cp data/yomi/config.toml data/postgres-password .env backup/
 ```
+
+上の表の「設定が指すファイル」を使っているなら、それも `backup` にコピーします。
 
 鍵は別の場所へコピーします。
 
@@ -76,6 +79,8 @@ DB を先に、メディアを後に取ってください。記事が指すフ�
    ```bash
    tar -xzf backup/media.tar.gz -C data/yomi
    ```
+
+   「設定が指すファイル」も、元の場所に戻します。
 
    `.env` はコンテナを動かす利用者の番号です。別の利用者で動かすなら、`YOMI_UID` と `YOMI_GID` を変えて、`data/yomi` の持ち主も合わせてください。
 
