@@ -2,7 +2,7 @@
 
 `yomi-server init` が作る TOML のファイルです（公式の Docker Compose では `./data/yomi/config.toml`）。知らない項目があると起動しません。変えたらサーバーを再起動してください。
 
-相対パスは、設定ファイルのあるディレクトリを基準にします。
+相対パスは、設定ファイルのあるディレクトリを基準にします。ただし `login_history.geoip_database`、`audit_export.file`、`audit_export.webhooks` の `secret_file` は基準にしないので、絶対パスで書いてください。
 
 **このファイルには DB のパスワードなどの秘密の値が入ります。** ほかの人が読めないようにしてください。
 
@@ -23,15 +23,16 @@
 
 本番の設定では、次のどれかに当てはまると、理由を表示して起動を止めます。
 
-- 秘密の値（DB のパスワード、S3 の秘密のアクセスキー）が空、16文字より短い、既知の初期値、同じ文字の繰り返し
+- 秘密の値（DB と SMTP のパスワード、OIDC のクライアントの秘密の値、S3 の秘密のアクセスキー、監査ログの書き出し先の署名の秘密）が空、16文字より短い、既知の初期値、同じ文字の繰り返し
 - DB の接続に使うユーザーがスーパーユーザー
+- `[database]` のユーザーに `CREATEROLE` がある、または `[migration_database]` のユーザーに `CREATEROLE` がない
 - `dev_mode` が有効
 - `public_url` が https でない
-- メディアの S3互換の保存先（`media.s3.endpoint`）が https でない（`egress.internal_destination_exceptions` に入れた宛先を除く）
+- LLM の接続先、監査ログの書き出し先の Webhook、メディアの S3互換の保存先（`media.s3.endpoint`）のどれかが https でない（`egress.internal_destination_exceptions` に入れた宛先を除く）
 - 暗号化されない SMTP を、ループバック以外の宛先に指定している
 - ループバック以外の DB の URL に、`sslmode` を書いていない（または `prefer`、`allow`）
 
-次は本番でなくても起動を止めます: 暗号化の鍵がない、PostgreSQL が16より古い、接続先の URL にパスワードが入っている、`media.transform_widths` の値が範囲の外、`[media.s3]` の接続先やバケットの名前の形が正しくない、S3 の秘密のアクセスキーのファイルが読めない。
+次のような誤りは、本番でなくても起動を止めます: 暗号化の鍵がない、PostgreSQL が16より古い、接続先の URL にパスワードが入っている、`media.transform_widths` の値が範囲の外、`[media.s3]` の接続先やバケットの名前の形が正しくない、設定に書いたファイル（S3 の秘密のアクセスキー、監査ログの書き出し先の署名の秘密、`geoip_database` など）が読めない。
 
 ## データベース（`[database]`、`[migration_database]`）
 

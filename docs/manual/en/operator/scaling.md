@@ -1,0 +1,77 @@
+<!-- source-sha256: b447857b2e1d44f7e164f60e358422c0267c1db545b016d2a2c83031f3e8430c -->
+# Running several processes
+
+One instance (one DB) can run as several CMS processes. If one process stops, the remaining ones keep the delivery API and the admin API available.
+
+## What must be the same
+
+Use the same of each of these for every process.
+
+- **Configuration file**: The same contents (including the secrets).
+- **Encryption key**: The same file. When you rotate the key, restart every process with the new key.
+- **DB**: Connect to the same PostgreSQL.
+- **Media storage**: Every process must be able to read the same files. On one host, they can share a local directory. Across several hosts, use S3-compatible storage ([Configuration file](config.md#s3-compatible-storage-medias3)).
+- **CMS version**: When updating, stop every process before starting the new version (never run the old and new versions at the same time. See [Updating](update.md)). The DB migration runs at every startup, but a DB lock lets only one run at a time, so you can start the processes together.
+
+## Two processes with the official Compose
+
+Adding `deploy/docker-compose.two.yml` starts a second CMS (`yomi2`). It uses the same configuration, key, media storage (`./data/yomi`) and DB as the first.
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.two.yml up -d
+```
+
+- `yomi2` listens only on `127.0.0.1:8081` on the host (the first listens on `127.0.0.1:8080`).
+- Neither the PostgreSQL port nor the metrics port is opened.
+- If you have a `docker-compose.override.yml` to use the released image, it is not read automatically when you list files with `-f`. Add `-f docker-compose.override.yml` too, and write the same `build: !reset null` and `image:` for `yomi2`.
+
+Check that they have started.
+
+```bash
+curl http://127.0.0.1:8080/healthz
+curl http://127.0.0.1:8081/healthz
+```
+
+## Load balancing with a reverse proxy
+
+With Caddy, it looks like this. It does not send requests to a process that does not answer `/healthz`, and waits a little while choosing another one.
+
+```
+yomi.example.com {
+    reverse_proxy 127.0.0.1:8080 127.0.0.1:8081 {
+        lb_policy round_robin
+        health_uri /healthz
+        health_interval 5s
+        lb_try_duration 5s
+    }
+}
+```
+
+- Requests are handled in the same way whichever process receives them, so you do not need to keep sending the same person to the same process (sticky sessions).
+- Set `trusted_proxies` as with one process ([Installation](install.md#3-set-up-a-reverse-proxy)). The configuration file is shared, so change it in one place and restart both.
+- With nginx, set `proxy_buffering off` as with one process (for streamed answers).
+
+## What is coordinated across processes
+
+| Item | How it works |
+|---|---|
+| Rate limits | The total of all processes is counted in the DB. If the DB cannot be reached, requests are refused with 503 rather than let through uncounted |
+| Jobs (webhooks, email, recalculation and so on) | The workers of any process can run them. Two processes never run the same job at the same time, as long as one run does not take longer than `lock_seconds` in `[jobs]` |
+| Periodic tasks (deleting old records, exporting the audit log, detecting sudden increases, scheduling the batch calculation of related entries, link and source checks) | Only one process does each round |
+| Real-time updates in the admin UI | They go through the DB and reach people connected to any process |
+
+## What is counted per process
+
+The following limits are per process. The limit for the whole instance grows with the number of processes.
+
+- The number of requests processed at the same time (`limits.max_concurrent_requests`), the number of queries run at the same time, and the numbers of media files served and images converted at the same time.
+- **DB connections**: One process uses up to 17 (16 for normal processing, 1 for migrations and creating roles). Check that `max_connections` in PostgreSQL (100 in the official image) is greater than `number of processes × 17` plus other connections such as backups.
+
+## When a process stops
+
+- Jobs that the stopped process was running are run again by the remaining processes after `lock_seconds` in `[jobs]` (300 seconds by default) has passed ([Configuration file](config.md#jobs-jobs)).
+- **If a process stops right after sending a webhook but before recording it, the same event may be sent again.** On the receiving side, remove duplicates by the event ID (which is covered by the signature).
+
+## Metrics
+
+If you use metrics, collect them from each process. For which values to add up and which to take from only one process, see [Monitoring and audit logs](monitoring.md#metrics).
