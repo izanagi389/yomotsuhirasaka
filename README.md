@@ -1,12 +1,10 @@
 # yomotsuhirasaka
 
+[English](README.en.md)
+
 ブログ向けのヘッドレスCMSです。セルフホスト型のオープンソース（Apache-2.0）で、1つのインスタンスの中に複数のワークスペースを持てます。公式のクラウドは運営しません。
 
-A headless CMS for blogs: self-hosted, open source (Apache-2.0), with several workspaces in one instance. There is no official hosted service.
-
 > **v1.0 の公開の前です。** いまは Issue での報告だけを受け付けています（コントリビューションは v1.0 の公開の後に、DCO で受け付けます）。脆弱性の報告は、公開の Issue ではなく、`SECURITY.md` の窓口へお願いします。
->
-> **Pre-v1.0.** Only issue reports are accepted for now; contributions will be accepted under the DCO after v1.0. Please report vulnerabilities privately as described in `SECURITY.md`, not in public issues.
 
 ## できること
 
