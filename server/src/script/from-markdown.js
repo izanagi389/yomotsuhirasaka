@@ -19,7 +19,7 @@ EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ----
 
-linkify-it 6.1.0
+linkify-it 6.1.2
 
 Copyright (c) 2015 Vitaly Puzrin.
 
@@ -46,7 +46,7 @@ OTHER DEALINGS IN THE SOFTWARE.
 
 ----
 
-markdown-it 15.0.3
+markdown-it 15.2.1
 
 Copyright (c) 2014 Vitaly Puzrin, Alex Kocharin.
 
@@ -734,7 +734,7 @@ var REBuilder = class {
     return this.cache.text_separators ??= /[><\uff5c]/;
   }
   get_pseudo_letter() {
-    return this.cache.src_pseudo_letter ??= new RegExp(`(?:(?!${this.get_text_separators().source}|${this.src_ZPCc})${this.src_Any})`);
+    return this.cache.src_pseudo_letter ??= new RegExp(`(?:(?!${this.get_text_separators().source}|${this.src_ZPCc})(?:${this.src_Any}))`);
   }
   get_ipv4_addr() {
     return this.cache.src_ip4 ??= /* @__PURE__ */ new RegExp("(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9][0-9]|[0-9])[.]){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9][0-9]|[0-9])");
@@ -762,7 +762,7 @@ var REBuilder = class {
     return this.cache.src_path_terminator ??= new RegExp(`${this.src_ZPCc}|${this.get_text_separators().source}`);
   }
   get_path() {
-    return this.cache.src_path ??= new RegExp(`(?:[/?#](?:${this.nestedPairRE("[", "]")}|${this.nestedPairRE("(", ")")}|${this.nestedPairRE("{", "}")}|\\"(?:(?!${this.src_ZCc}|["]).){1,100}\\"|\\'(?:(?!${this.src_ZCc}|[']).){1,100}\\'|\\'(?=${this.get_pseudo_letter().source}|[-])|\\.{2,20}[:]?[a-zA-Z0-9%/&]|\\.(?!${this.src_ZCc}|[.]|$)|` + (this.opts["---"] ? "\\-(?!--(?:[^-]|$))(?:-{0,19})|" : "\\-{1,20}|") + `,(?!${this.src_ZCc}|$)|;(?!${this.src_ZCc}|$)|\\!{1,20}(?!${this.src_ZCc}|[!]|$)|\\?(?!${this.src_ZCc}|[?]|$)|` + this.get_path_extra().source + `[\\\\/:%@#&=_~*]|(?!${this.get_path_terminator().source}).){1,${this.opts.maxLength}}|\\/)?`);
+    return this.cache.src_path ??= new RegExp(`(?:[/?#](?:${this.nestedPairRE("[", "]")}|${this.nestedPairRE("(", ")")}|${this.nestedPairRE("{", "}")}|\\"(?:(?!${this.src_ZCc}|["]).){1,100}\\"|\\'(?:(?!${this.src_ZCc}|[']).){1,100}\\'|\\'(?=${this.get_pseudo_letter().source}|[-]|:[a-zA-Z0-9])|\\.{2,20}[:]?[a-zA-Z0-9%/&]|\\.(?!${this.src_ZCc}|[.)]|$)|` + (this.opts["---"] ? "\\-(?!--(?:[^-]|$))(?:-{0,19})|" : "\\-{1,20}|") + `,(?!${this.src_ZCc}|$)|;(?!${this.src_ZCc}|$)|\\!{1,20}(?!${this.src_ZCc}|[!]|$)|\\?(?!${this.src_ZCc}|[?]|$)|` + this.get_path_extra().source + `[\\\\/:%@#&=_~*]|(?!${this.get_path_terminator().source}).){1,${this.opts.maxLength}}|\\/)?`);
   }
   get_mail_name() {
     return this.cache.src_mail_name ??= /* @__PURE__ */ new RegExp("[-!#$%&'*+/=?^_`{|}~a-zA-Z0-9](?:[-!#$%&'*+/=?^_`{|}~a-zA-Z0-9]|[.](?=[-!#$%&'*+/=?^_`{|}~a-zA-Z0-9])){0,63}");
@@ -779,13 +779,13 @@ var REBuilder = class {
     return this.cache.src_domain_root ??= new RegExp("(?:" + this.get_xn().source + `|${this.get_pseudo_letter().source}{1,63})`);
   }
   get_domain() {
-    return this.cache.src_domain ??= new RegExp("(?:" + this.get_xn().source + `|(?:${this.get_pseudo_letter().source})|(?:${this.get_pseudo_letter().source}(?:-|${this.get_pseudo_letter().source}){0,61}${this.get_pseudo_letter().source}))`);
+    return this.cache.src_domain ??= new RegExp(`(?:(?:${this.get_pseudo_letter().source})|(?:${this.get_pseudo_letter().source}(?:-|${this.get_pseudo_letter().source}){0,61}${this.get_pseudo_letter().source}))`);
   }
   get_url_host_port() {
     return this.cache.url_host_port ??= new RegExp("(?:" + this.get_ipv6_url_host().source + `|(?:(?:(?:${this.get_domain().source})\\.){0,10}${this.get_domain().source}))` + this.get_port().source + this.get_host_terminator().source);
   }
-  get_fuzzy_url_host_port() {
-    return this.cache.fuzzy_url_host_port ??= new RegExp("(?:" + (this.opts.fuzzyIP ? this.get_ipv4_addr().source + "|" : "") + `(?:(?:(?:${this.get_domain().source})\\.){1,10}(?:${this.get_tld().source})))` + this.get_host_terminator().source);
+  get_fuzzy_url_host() {
+    return this.cache.fuzzy_url_host ??= new RegExp(`(?:(?:${this.get_domain().source})\\.){1,10}(?:${this.get_tld().source})` + this.get_host_terminator().source, "i");
   }
   get_mail_host() {
     return this.cache.src_mail_host ??= new RegExp("(?:" + this.get_ipv6_mail_host().source + `|(?:(?:(?:${this.get_domain().source})\\.){0,4}${this.get_domain().source}))` + this.get_host_terminator().source);
@@ -799,8 +799,20 @@ var REBuilder = class {
   get_fuzzy_mail_host_search() {
     return this.cache.mail_fuzzy_host_search ??= new RegExp(`@${this.get_fuzzy_mail_host().source}`, "ig");
   }
-  get_fuzzy_link_search() {
-    return this.cache.link_fuzzy_search ??= new RegExp(`(^|(?![.:/\\-_@])(?:[$+<=>^\`|｜]|${this.src_ZPCc}))(?:(?![$+<=>^\`|｜])${this.get_fuzzy_url_host_port().source}${this.get_path().source})`, "ig");
+  get_tld_search() {
+    return this.cache.tld_search ??= new RegExp(`\\.(?:${this.get_tld().source})` + this.get_host_terminator().source, "ig");
+  }
+  get_fuzzy_ipv4_search() {
+    return this.cache.fuzzy_ipv4_search ??= new RegExp(`(?:^|(?![.:/\\-_@])(?:[$+<=>^\`|｜]|${this.src_ZPCc}))(${this.get_ipv4_addr().source})` + this.get_host_terminator().source, "ig");
+  }
+  get_fuzzy_link_host_validator() {
+    return this.cache.fuzzy_link_host_validator ??= new RegExp(`(?![.:/\\-_@])(?:[$+<=>^\`|｜]|${this.src_ZPCc})((?![$+<=>^\`|｜])${this.get_fuzzy_url_host().source})$`, "i");
+  }
+  get_fuzzy_link_host_at_start_validator() {
+    return this.cache.fuzzy_link_host_at_start_validator ??= new RegExp(`(?:^|(?![.:/\\-_@])(?:[$+<=>^\`|｜]|${this.src_ZPCc}))((?![$+<=>^\`|｜])${this.get_fuzzy_url_host().source})$`, "i");
+  }
+  get_path_validator() {
+    return this.cache.path_validator ??= new RegExp(this.get_path().source, "iy");
   }
   get_http_validator() {
     return this.cache.http_validator ??= new RegExp("\\/\\/" + (this.opts.urlAuth ? this.get_auth().source : "") + this.get_url_host_port().source + this.get_path().source, "iy");
@@ -837,10 +849,11 @@ var REBuilder = class {
   "ftp:": web_schema,
   "//": {
     validate: function(text2, pos, self) {
+      if (pos >= 3 && (text2[pos - 3] === ":" || text2[pos - 3] === "/")) return 0;
       let re = self.re.get_relative_proto_validator();
       re.lastIndex = pos;
       let m = re.exec(text2);
-      return m ? pos >= 3 && text2[pos - 3] === ":" || pos >= 3 && text2[pos - 3] === "/" ? 0 : m[0].length : 0;
+      return m ? m[0].length : 0;
     },
     normalize: (match, self) => self.normalize(match)
   },
@@ -981,7 +994,7 @@ var defaultOptions = {
     if (!text2.length) return !1;
     let m, re;
     for (re = this.re.get_schema_search(), re.lastIndex = 0; (m = re.exec(text2)) !== null; ) if (this.testSchemaAt(text2, m[2], re.lastIndex)) return !0;
-    if (this.__opts__.fuzzyLink && this.__schemas__["http:"] && (re = this.re.get_fuzzy_link_search(), re.lastIndex = 0, re.exec(text2) !== null))
+    if (this.__opts__.fuzzyLink && this.__schemas__["http:"] && (this.__opts__.fuzzyIP && (re = this.re.get_fuzzy_ipv4_search(), re.lastIndex = 0, re.test(text2)) || this.findFuzzyLinkHost(text2, 0)))
       return !0;
     if (this.__opts__.fuzzyEmail && this.__schemas__["mailto:"] && text2.indexOf("@") >= 0) {
       let mailHostRe = this.re.get_fuzzy_mail_host_search(), mailNameRe = this.re.get_mail_name_validator();
@@ -991,6 +1004,29 @@ var defaultOptions = {
       }
     }
     return !1;
+  }
+  findFuzzyLinkHost(text2, pos) {
+    let re = this.re.get_tld_search();
+    re.lastIndex = pos;
+    let m;
+    for (; (m = re.exec(text2)) !== null; ) {
+      let start = Math.max(0, pos - 2, m.index - 64);
+      start > 0 && text2.charCodeAt(start) >= 56320 && text2.charCodeAt(start) <= 57343 && text2.charCodeAt(start - 1) >= 55296 && text2.charCodeAt(start - 1) <= 56319 && start--;
+      let host = (start === 0 ? this.re.get_fuzzy_link_host_at_start_validator() : this.re.get_fuzzy_link_host_validator()).exec(text2.slice(start, re.lastIndex));
+      if (!host) continue;
+      let index = re.lastIndex - host[1].length;
+      if (!(index < pos)) {
+        if (this.__opts__["---"] && text2[re.lastIndex] === "-") {
+          let fullHost = this.re.get_fuzzy_url_host().exec(text2.slice(index));
+          if (fullHost && fullHost[0].length > host[1].length) continue;
+        }
+        return {
+          schema: "",
+          index,
+          lastIndex: re.lastIndex
+        };
+      }
+    }
   }
   /**
   * Similar to {@link LinkifyIt.test} but checks only specific protocol tail exactly
@@ -1010,9 +1046,9 @@ var defaultOptions = {
   * @param text Text to scan.
   */
   match(text2) {
-    let result = [], schemaRe = this.re.get_schema_search(), fuzzyLinkRe, mailHostRe, mailNameRe, fuzzyLinkCandidate, fuzzyEmailCandidate, schemaPrefix, schemaDone = !1, fuzzyLinkDone = !1, fuzzyEmailDone = !1, pos = 0;
+    let result = [], schemaRe = this.re.get_schema_search(), fuzzyIPRe, mailHostRe, mailNameRe, fuzzyDomainCandidate, fuzzyIPCandidate, fuzzyLinkCandidate, fuzzyEmailCandidate, schemaPrefix, schemaDone = !1, fuzzyDomainDone = !this.__opts__.fuzzyLink || !this.__schemas__["http:"], fuzzyIPDone = fuzzyDomainDone || !this.__opts__.fuzzyIP, fuzzyEmailDone = !1, pos = 0;
     if (!text2.length) return null;
-    for (schemaRe.lastIndex = 0, this.__opts__.fuzzyLink && this.__schemas__["http:"] && (fuzzyLinkRe = this.re.get_fuzzy_link_search(), fuzzyLinkRe.lastIndex = 0), this.__opts__.fuzzyEmail && this.__schemas__["mailto:"] && (mailHostRe = this.re.get_fuzzy_mail_host_search(), mailHostRe.lastIndex = 0, mailNameRe = this.re.get_mail_name_validator()); ; ) {
+    for (schemaRe.lastIndex = 0, fuzzyIPDone || (fuzzyIPRe = this.re.get_fuzzy_ipv4_search(), fuzzyIPRe.lastIndex = 0), this.__opts__.fuzzyEmail && this.__schemas__["mailto:"] && (mailHostRe = this.re.get_fuzzy_mail_host_search(), mailHostRe.lastIndex = 0, mailNameRe = this.re.get_mail_name_validator()); ; ) {
       let scanFrom = Math.max(pos - 1, 0);
       if (mailHostRe && mailNameRe && !fuzzyEmailDone && (!fuzzyEmailCandidate || fuzzyEmailCandidate.index < pos))
         for (mailHostRe.lastIndex < scanFrom && (mailHostRe.lastIndex = scanFrom); ; ) {
@@ -1031,22 +1067,24 @@ var defaultOptions = {
             mailHostRe.lastIndex < scanFrom && (mailHostRe.lastIndex = scanFrom);
           }
         }
-      if (fuzzyLinkRe && !fuzzyLinkDone && (!fuzzyLinkCandidate || fuzzyLinkCandidate.index < pos))
-        for (fuzzyLinkRe.lastIndex < scanFrom && (fuzzyLinkRe.lastIndex = scanFrom); ; ) {
-          let m = fuzzyLinkRe.exec(text2);
-          if (!m) {
-            fuzzyLinkDone = !0, fuzzyLinkCandidate = void 0;
-            break;
+      if ((!fuzzyDomainDone || !fuzzyIPDone) && (!fuzzyLinkCandidate || fuzzyLinkCandidate.index < pos)) {
+        if (!fuzzyDomainDone && (!fuzzyDomainCandidate || fuzzyDomainCandidate.index < pos) && (fuzzyDomainCandidate = this.findFuzzyLinkHost(text2, pos), fuzzyDomainCandidate || (fuzzyDomainDone = !0)), fuzzyIPRe && !fuzzyIPDone && (!fuzzyIPCandidate || fuzzyIPCandidate.index < pos))
+          for (fuzzyIPRe.lastIndex < pos - 2 && (fuzzyIPRe.lastIndex = pos - 2); ; ) {
+            let m = fuzzyIPRe.exec(text2);
+            if (!m) {
+              fuzzyIPDone = !0, fuzzyIPCandidate = void 0;
+              break;
+            }
+            if (fuzzyIPCandidate = {
+              schema: "",
+              index: fuzzyIPRe.lastIndex - m[1].length,
+              lastIndex: fuzzyIPRe.lastIndex
+            }, fuzzyIPCandidate.index >= pos) break;
           }
-          if (fuzzyLinkCandidate = {
-            schema: "",
-            index: m.index + m[1].length,
-            lastIndex: m.index + m[0].length
-          }, fuzzyLinkCandidate.index >= pos) break;
-          fuzzyLinkRe.lastIndex < scanFrom && (fuzzyLinkRe.lastIndex = scanFrom);
-        }
+        fuzzyLinkCandidate = fuzzyDomainCandidate, fuzzyIPCandidate && (!fuzzyLinkCandidate || fuzzyIPCandidate.index <= fuzzyLinkCandidate.index) && (fuzzyLinkCandidate = fuzzyIPCandidate);
+      }
       let fuzzyCandidate = fuzzyEmailCandidate;
-      (!fuzzyCandidate || fuzzyLinkCandidate && (fuzzyLinkCandidate.index < fuzzyCandidate.index || fuzzyLinkCandidate.index === fuzzyCandidate.index && fuzzyLinkCandidate.lastIndex > fuzzyCandidate.lastIndex)) && (fuzzyCandidate = fuzzyLinkCandidate);
+      (!fuzzyCandidate || fuzzyLinkCandidate && fuzzyLinkCandidate.index < fuzzyCandidate.index) && (fuzzyCandidate = fuzzyLinkCandidate);
       let schemaCandidate;
       if (!schemaDone) for (; ; ) {
         if (!schemaPrefix) {
@@ -1080,7 +1118,17 @@ var defaultOptions = {
         }
       }
       let candidate = schemaCandidate;
-      if ((!candidate || fuzzyEmailCandidate && (fuzzyEmailCandidate.index < candidate.index || fuzzyEmailCandidate.index === candidate.index && fuzzyEmailCandidate.lastIndex > candidate.lastIndex)) && (candidate = fuzzyEmailCandidate), (!candidate || fuzzyLinkCandidate && (fuzzyLinkCandidate.index < candidate.index || fuzzyLinkCandidate.index === candidate.index && fuzzyLinkCandidate.lastIndex > candidate.lastIndex)) && (candidate = fuzzyLinkCandidate), !candidate) break;
+      if ((!candidate || fuzzyEmailCandidate && (fuzzyEmailCandidate.index < candidate.index || fuzzyEmailCandidate.index === candidate.index && fuzzyEmailCandidate.lastIndex > candidate.lastIndex)) && (candidate = fuzzyEmailCandidate), fuzzyLinkCandidate && (!candidate || fuzzyLinkCandidate.index <= candidate.index)) {
+        let pathRe = this.re.get_path_validator();
+        pathRe.lastIndex = fuzzyLinkCandidate.lastIndex;
+        let path = pathRe.exec(text2);
+        fuzzyLinkCandidate = {
+          schema: "",
+          index: fuzzyLinkCandidate.index,
+          lastIndex: path ? pathRe.lastIndex : fuzzyLinkCandidate.lastIndex
+        };
+      }
+      if ((!candidate || fuzzyLinkCandidate && (fuzzyLinkCandidate.index < candidate.index || fuzzyLinkCandidate.index === candidate.index && fuzzyLinkCandidate.lastIndex > candidate.lastIndex)) && (candidate = fuzzyLinkCandidate), !candidate) break;
       candidate === fuzzyEmailCandidate ? fuzzyEmailCandidate = void 0 : candidate === fuzzyLinkCandidate && (fuzzyLinkCandidate = void 0);
       let match = new Match(text2, candidate.schema, candidate.index, candidate.lastIndex);
       match.schema ? this.__schemas__[match.schema].normalize(match, this) : this.normalize(match), result.push(match), pos = candidate.lastIndex;
@@ -1259,13 +1307,13 @@ var ucs2encode = (codePoints) => String.fromCodePoint(...codePoints), basicToDig
 var punycode_es6_default = punycode;
 
 // node_modules/markdown-it/dist/markdown-it.mjs
-var __defProp2 = Object.defineProperty, __exportAll = (all, no_symbols) => {
-  let target = {};
+var __defProp2 = Object.defineProperty, __exportAll = (all, flags) => {
+  let target = Object.setPrototypeOf({}, null);
   for (var name in all) __defProp2(target, name, {
     get: all[name],
     enumerable: !0
   });
-  return no_symbols || __defProp2(target, Symbol.toStringTag, { value: "Module" }), target;
+  return flags & 1 || __defProp2(target, Symbol.toStringTag, { value: "Module" }), flags & 2 ? target : Object.preventExtensions(target);
 }, utils_exports = /* @__PURE__ */ __exportAll({
   arrayReplaceAt: () => arrayReplaceAt,
   asciiTrim: () => asciiTrim,
@@ -1367,7 +1415,7 @@ function isPunctChar(ch) {
   return P.test(ch) || S.test(ch);
 }
 function isPunctCharCode(code2) {
-  return isPunctChar(fromCodePoint(code2));
+  return code2 < 128 ? isMdAsciiPunct(code2) : isPunctChar(fromCodePoint(code2));
 }
 function isMdAsciiPunct(ch) {
   switch (ch) {
@@ -1409,7 +1457,7 @@ function isMdAsciiPunct(ch) {
   }
 }
 function normalizeReference(str2) {
-  return str2 = str2.trim().replace(/\s+/g, " "), str2.toLowerCase().toUpperCase();
+  return str2 = asciiTrim(str2).replace(/[ \t\n\r]+/g, " "), str2.toLowerCase().toUpperCase();
 }
 function isAsciiTrimmable(c) {
   return c === 32 || c === 9 || c === 10 || c === 13;
@@ -1426,20 +1474,28 @@ var lib = {
   ucmicro: build_exports
 };
 function parseLinkLabel(state, start, disableNested) {
-  let level, found, marker, prevPos, max = state.posMax, oldPos = state.pos;
-  for (state.pos = start + 1, level = 1; state.pos < max; ) {
-    if (marker = state.src.charCodeAt(state.pos), marker === 93 && (level--, level === 0)) {
-      found = !0;
+  var _state$linkLabelEnds, _state$imageLabelEnds;
+  let cache = disableNested ? (_state$linkLabelEnds = state.linkLabelEnds) !== null && _state$linkLabelEnds !== void 0 ? _state$linkLabelEnds : state.linkLabelEnds = {} : (_state$imageLabelEnds = state.imageLabelEnds) !== null && _state$imageLabelEnds !== void 0 ? _state$imageLabelEnds : state.imageLabelEnds = {}, max = state.posMax, cached = cache[start];
+  if (cached !== void 0) return cached < max ? cached : -1;
+  let oldPos = state.pos, labelEnd = -1, level = 1;
+  for (state.pos = start + 1; state.pos < max; ) {
+    var _cache$prevPos, _state$linkLabelEnds2;
+    let marker = state.src.charCodeAt(state.pos);
+    if (marker === 93 && (level--, level === 0)) {
+      labelEnd = state.pos;
       break;
     }
-    if (prevPos = state.pos, state.md.inline.skipToken(state), marker === 91) {
-      if (prevPos === state.pos - 1) level++;
-      else if (disableNested)
-        return state.pos = oldPos, -1;
+    let prevPos = state.pos;
+    if (state.md.inline.skipToken(state), marker !== 91) continue;
+    if (state.pos !== prevPos + 1) {
+      if (disableNested) break;
+      continue;
     }
+    if (cache[prevPos] === -1) break;
+    let end = (_cache$prevPos = cache[prevPos]) !== null && _cache$prevPos !== void 0 ? _cache$prevPos : (_state$linkLabelEnds2 = state.linkLabelEnds) === null || _state$linkLabelEnds2 === void 0 ? void 0 : _state$linkLabelEnds2[prevPos];
+    end !== void 0 && end >= 0 && (state.pos = end), level++;
   }
-  let labelEnd = -1;
-  return found && (labelEnd = state.pos), state.pos = oldPos, labelEnd;
+  return state.pos = oldPos, (labelEnd >= 0 || max === state.src.length) && (cache[start] = labelEnd), labelEnd;
 }
 function parseLinkDestination(str2, start, max) {
   let code2, pos = start, result = {
@@ -1452,7 +1508,7 @@ function parseLinkDestination(str2, start, max) {
       if (code2 = str2.charCodeAt(pos), code2 === 10 || code2 === 60) return result;
       if (code2 === 62)
         return result.pos = pos + 1, result.str = unescapeAll(str2.slice(start + 1, pos)), result.ok = !0, result;
-      if (code2 === 92 && pos + 1 < max) {
+      if (code2 === 92 && pos + 1 < max && isMdAsciiPunct(str2.charCodeAt(pos + 1))) {
         pos += 2;
         continue;
       }
@@ -1462,11 +1518,7 @@ function parseLinkDestination(str2, start, max) {
   }
   let level = 0;
   for (; pos < max && (code2 = str2.charCodeAt(pos), !(code2 === 32 || code2 < 32 || code2 === 127)); ) {
-    if (code2 === 92 && pos + 1 < max) {
-      if (str2.charCodeAt(pos + 1) === 32) {
-        pos++;
-        continue;
-      }
+    if (code2 === 92 && pos + 1 < max && isMdAsciiPunct(str2.charCodeAt(pos + 1))) {
       pos += 2;
       continue;
     }
@@ -1508,103 +1560,9 @@ var helpers_exports = /* @__PURE__ */ __exportAll({
   parseLinkDestination: () => parseLinkDestination,
   parseLinkLabel: () => parseLinkLabel,
   parseLinkTitle: () => parseLinkTitle
-});
-function _typeof(o) {
-  "@babel/helpers - typeof";
-  return _typeof = typeof Symbol == "function" && typeof Symbol.iterator == "symbol" ? function(o2) {
-    return typeof o2;
-  } : function(o2) {
-    return o2 && typeof Symbol == "function" && o2.constructor === Symbol && o2 !== Symbol.prototype ? "symbol" : typeof o2;
-  }, _typeof(o);
-}
-function toPrimitive(t, r) {
-  if (_typeof(t) != "object" || !t) return t;
-  var e = t[Symbol.toPrimitive];
-  if (e !== void 0) {
-    var i = e.call(t, r || "default");
-    if (_typeof(i) != "object") return i;
-    throw new TypeError("@@toPrimitive must return a primitive value.");
-  }
-  return (r === "string" ? String : Number)(t);
-}
-function toPropertyKey(t) {
-  var i = toPrimitive(t, "string");
-  return _typeof(i) == "symbol" ? i : i + "";
-}
-function _defineProperty(e, r, t) {
-  return (r = toPropertyKey(r)) in e ? Object.defineProperty(e, r, {
-    value: t,
-    enumerable: !0,
-    configurable: !0,
-    writable: !0
-  }) : e[r] = t, e;
-}
-var Token = class {
+}), Token = class {
   constructor(type, tag, nesting) {
-    _defineProperty(
-      this,
-      /**
-      * Source map info. Format: `[ line_begin, line_end ]`
-      */
-      "map",
-      null
-    ), _defineProperty(
-      this,
-      /**
-      * nesting level, the same as `state.level`
-      */
-      "level",
-      0
-    ), _defineProperty(
-      this,
-      /**
-      * An array of child nodes (inline and img tokens)
-      */
-      "children",
-      null
-    ), _defineProperty(
-      this,
-      /**
-      * In a case of self-closing tag (code, html, fence, etc.),
-      * it has contents of this tag.
-      */
-      "content",
-      ""
-    ), _defineProperty(
-      this,
-      /**
-      * '*' or '_' for emphasis, fence string for fence, etc.
-      */
-      "markup",
-      ""
-    ), _defineProperty(
-      this,
-      /**
-      * Additional information:
-      *
-      * - Info string for "fence" tokens
-      * - The value "auto" for autolink "link_open" and "link_close" tokens
-      * - The string value of the item marker for ordered-list "list_item_open" tokens
-      */
-      "info",
-      ""
-    ), _defineProperty(
-      this,
-      /**
-      * True for block-level tokens, false for inline tokens.
-      * Used in renderer to calculate line breaks
-      */
-      "block",
-      !1
-    ), _defineProperty(
-      this,
-      /**
-      * If it's true, ignore this element when rendering. Used for tight lists
-      * to hide paragraphs.
-      */
-      "hidden",
-      !1
-    ), this.type = type, this.tag = tag, this.attrs = null, this.nesting = nesting, this.meta = null;
+    this.map = null, this.level = 0, this.children = null, this.content = "", this.markup = "", this.info = "", this.block = !1, this.hidden = !1, this.type = type, this.tag = tag, this.attrs = null, this.nesting = nesting, this.meta = null;
   }
   /**
   * Search attribute index by name.
@@ -1643,7 +1601,38 @@ var Token = class {
     let idx = this.attrIndex(name);
     idx < 0 ? this.attrPush([name, value]) : this.attrs[idx][1] = `${this.attrs[idx][1]} ${value}`;
   }
-}, Ruler = class {
+};
+function _typeof(o) {
+  "@babel/helpers - typeof";
+  return _typeof = typeof Symbol == "function" && typeof Symbol.iterator == "symbol" ? function(o2) {
+    return typeof o2;
+  } : function(o2) {
+    return o2 && typeof Symbol == "function" && o2.constructor === Symbol && o2 !== Symbol.prototype ? "symbol" : typeof o2;
+  }, _typeof(o);
+}
+function toPrimitive(t, e) {
+  if (_typeof(t) != "object" || !t) return t;
+  var r;
+  if (typeof Symbol < "u" && (r = t[Symbol.toPrimitive]) !== void 0) {
+    var i = r.call(t, e || "default");
+    if (_typeof(i) != "object") return i;
+    throw new TypeError("@@toPrimitive must return a primitive value.");
+  }
+  return (e === "string" ? String : Number)(t);
+}
+function toPropertyKey(t) {
+  var i = toPrimitive(t, "string");
+  return _typeof(i) == "symbol" ? i : i + "";
+}
+function _defineProperty(e, r, t) {
+  return (r = toPropertyKey(r)) in e ? Object.defineProperty(e, r, {
+    value: t,
+    enumerable: !0,
+    configurable: !0,
+    writable: !0
+  }) : e[r] = t, e;
+}
+var Ruler = class {
   constructor() {
     _defineProperty(
       this,
@@ -2000,9 +1989,9 @@ var Renderer = class {
   }
 }, UNNORMALIZED_NEWLINE_RE = /\r\n?/g, NULL_RE = /\0/g;
 function normalize(state) {
-  let str2;
-  str2 = state.src.replace(UNNORMALIZED_NEWLINE_RE, `
-`), str2 = str2.replace(NULL_RE, "�"), state.src = str2;
+  let str2 = state.src;
+  str2.indexOf("\r") >= 0 && (str2 = str2.replace(UNNORMALIZED_NEWLINE_RE, `
+`)), str2.indexOf("\0") >= 0 && (str2 = str2.replace(NULL_RE, "�")), state.src = str2;
 }
 function block(state) {
   let token;
@@ -2015,7 +2004,9 @@ function strip_references(state) {
   tokens.length !== last && (tokens.length = last);
 }
 function inline(state) {
+  var _state$env;
   let tokens = state.tokens;
+  !((_state$env = state.env) === null || _state$env === void 0) && _state$env.references && (state.env.referenceBudget = Math.max(1e5, state.src.length));
   for (let i = 0, l = tokens.length; i < l; i++) {
     let tok = tokens[i];
     tok.type === "inline" && state.md.inline.parse(tok.content, state.md, state.env, tok.children);
@@ -2165,7 +2156,7 @@ function process_inlines(tokens, state) {
           nextChar = tokens[j].content.charCodeAt(0);
           break;
         }
-      let isLastPunctChar = isMdAsciiPunct(lastChar) || isPunctCharCode(lastChar), isNextPunctChar = isMdAsciiPunct(nextChar) || isPunctCharCode(nextChar), isLastWhiteSpace = isWhiteSpace(lastChar), isNextWhiteSpace = isWhiteSpace(nextChar);
+      let isLastPunctChar = isPunctCharCode(lastChar), isNextPunctChar = isPunctCharCode(nextChar), isLastWhiteSpace = isWhiteSpace(lastChar), isNextWhiteSpace = isWhiteSpace(nextChar);
       if (isNextWhiteSpace ? canOpen = !1 : isNextPunctChar && (isLastWhiteSpace || isLastPunctChar || (canOpen = !1)), isLastWhiteSpace ? canClose = !1 : isLastPunctChar && (isNextWhiteSpace || isNextPunctChar || (canClose = !1)), nextChar === 34 && t[0] === '"' && lastChar >= 48 && lastChar <= 57 && (canClose = canOpen = !1), canOpen && canClose && (canOpen = isLastPunctChar, canClose = isNextPunctChar), !canOpen && !canClose) {
         isSingle && addReplacement(replacements, i, t.index, APOSTROPHE);
         continue;
@@ -2244,7 +2235,7 @@ var _rules$2 = [
   }
 }, StateBlock = class {
   constructor(src, md2, env, tokens) {
-    _defineProperty(this, "bMarks", []), _defineProperty(this, "eMarks", []), _defineProperty(this, "tShift", []), _defineProperty(this, "sCount", []), _defineProperty(this, "bsCount", []), _defineProperty(this, "blkIndent", 0), _defineProperty(this, "line", 0), _defineProperty(this, "lineMax", 0), _defineProperty(this, "tight", !1), _defineProperty(this, "listIndent", -1), _defineProperty(this, "parentType", "root"), _defineProperty(this, "level", 0), _defineProperty(this, "Token", Token), this.src = src, this.md = md2, this.env = env, this.tokens = tokens;
+    _defineProperty(this, "bMarks", []), _defineProperty(this, "eMarks", []), _defineProperty(this, "tShift", []), _defineProperty(this, "sCount", []), _defineProperty(this, "bsCount", []), _defineProperty(this, "blkIndent", 0), _defineProperty(this, "line", 0), _defineProperty(this, "lineMax", 0), _defineProperty(this, "tight", !1), _defineProperty(this, "listIndent", -1), _defineProperty(this, "afterReference", !1), _defineProperty(this, "parentType", "root"), _defineProperty(this, "level", 0), _defineProperty(this, "Token", Token), this.src = src, this.md = md2, this.env = env, this.tokens = tokens;
     let s = this.src;
     for (let start = 0, pos = 0, indent2 = 0, offset = 0, len = s.length, indent_found = !1; pos < len; pos++) {
       let ch = s.charCodeAt(pos);
@@ -2303,7 +2294,7 @@ var _rules$2 = [
     }
     return queue.join("");
   }
-}, MAX_AUTOCOMPLETED_CELLS = 65536;
+};
 function getLine(state, line) {
   let pos = state.bMarks[line] + state.tShift[line], max = state.eMarks[line];
   return state.src.slice(pos, max);
@@ -2315,7 +2306,8 @@ function escapedSplit(str2) {
   return result.push(current + str2.substring(lastPos)), result;
 }
 function table(state, startLine, endLine, silent) {
-  if (startLine + 2 > endLine) return !1;
+  var _state$env, _state$env2, _state$env2$tableCell;
+  if (state.afterReference && !silent || startLine + 2 > endLine) return !1;
   let nextLine = startLine + 1;
   if (state.sCount[nextLine] < state.blkIndent || state.sCount[nextLine] - state.blkIndent >= 4) return !1;
   let pos = state.bMarks[nextLine] + state.tShift[nextLine];
@@ -2344,6 +2336,7 @@ function table(state, startLine, endLine, silent) {
   let columnCount = columns.length;
   if (columnCount === 0 || columnCount !== aligns.length) return !1;
   if (silent) return !0;
+  (_state$env = state.env) !== null && _state$env !== void 0 || (state.env = {}), (_state$env2$tableCell = (_state$env2 = state.env).tableCellBudget) !== null && _state$env2$tableCell !== void 0 || (_state$env2.tableCellBudget = 1e5);
   let oldParentType = state.parentType;
   state.parentType = "table";
   let terminatorRules = state.md.block.ruler.getRules("blockquote"), token_to = state.push("table_open", "table", 1), tableLines = [startLine, 0];
@@ -2359,15 +2352,18 @@ function table(state, startLine, endLine, silent) {
     token_il.content = columns[i].trim(), token_il.children = [], state.push("th_close", "th", -1);
   }
   state.push("tr_close", "tr", -1), state.push("thead_close", "thead", -1);
-  let tbodyLines, autocompletedCells = 0;
+  let tbodyLines;
   for (nextLine = startLine + 2; nextLine < endLine && !(state.sCount[nextLine] < state.blkIndent); nextLine++) {
     let terminate = !1;
     for (let i = 0, l = terminatorRules.length; i < l; i++) if (terminatorRules[i](state, nextLine, endLine, !0)) {
       terminate = !0;
       break;
     }
-    if (terminate || (lineText = getLine(state, nextLine).trim(), !lineText) || state.sCount[nextLine] - state.blkIndent >= 4 || (columns = escapedSplit(lineText), columns.length && columns[0] === "" && columns.shift(), columns.length && columns[columns.length - 1] === "" && columns.pop(), autocompletedCells += columnCount - columns.length, autocompletedCells > MAX_AUTOCOMPLETED_CELLS)) break;
-    if (nextLine === startLine + 2) {
+    if (terminate || (lineText = getLine(state, nextLine).trim(), !lineText) || state.sCount[nextLine] - state.blkIndent >= 4) break;
+    columns = escapedSplit(lineText), columns.length && columns[0] === "" && columns.shift(), columns.length && columns[columns.length - 1] === "" && columns.pop();
+    let missingCells = Math.max(0, columnCount - columns.length);
+    if (missingCells > state.env.tableCellBudget) break;
+    if (state.env.tableCellBudget -= missingCells, nextLine === startLine + 2) {
       let token_tbo = state.push("tbody_open", "tbody", 1);
       token_tbo.map = tbodyLines = [startLine + 2, 0];
     }
@@ -2383,8 +2379,8 @@ function table(state, startLine, endLine, silent) {
   }
   return tbodyLines && (state.push("tbody_close", "tbody", -1), tbodyLines[1] = nextLine), state.push("table_close", "table", -1), tableLines[1] = nextLine, state.parentType = oldParentType, state.line = nextLine, !0;
 }
-function code(state, startLine, endLine) {
-  if (state.sCount[startLine] - state.blkIndent < 4) return !1;
+function code(state, startLine, endLine, silent) {
+  if (state.afterReference && !silent || state.sCount[startLine] - state.blkIndent < 4) return !1;
   let nextLine = startLine + 1, last = nextLine;
   for (; nextLine < endLine; ) {
     if (state.isEmpty(nextLine)) {
@@ -2403,6 +2399,7 @@ function code(state, startLine, endLine) {
 `, token.map = [startLine, state.line], !0;
 }
 function fence(state, startLine, endLine, silent) {
+  if (state.afterReference && !silent) return !1;
   let pos = state.bMarks[startLine] + state.tShift[startLine], max = state.eMarks[startLine];
   if (state.sCount[startLine] - state.blkIndent >= 4 || pos + 3 > max) return !1;
   let marker = state.src.charCodeAt(pos);
@@ -2427,15 +2424,15 @@ function fence(state, startLine, endLine, silent) {
 }
 function blockquote(state, startLine, endLine, silent) {
   let pos = state.bMarks[startLine] + state.tShift[startLine], max = state.eMarks[startLine], oldLineMax = state.lineMax;
-  if (state.sCount[startLine] - state.blkIndent >= 4 || state.src.charCodeAt(pos) !== 62) return !1;
+  if (state.sCount[startLine] < 0 || state.sCount[startLine] - state.blkIndent >= 4 || state.src.charCodeAt(pos) !== 62) return !1;
   if (silent) return !0;
   let oldBMarks = [], oldBSCount = [], oldSCount = [], oldTShift = [], terminatorRules = state.md.block.ruler.getRules("blockquote"), oldParentType = state.parentType;
   state.parentType = "blockquote";
   let lastLineEmpty = !1, nextLine;
   for (nextLine = startLine; nextLine < endLine; nextLine++) {
-    let isOutdented = state.sCount[nextLine] < state.blkIndent;
+    let indent2 = state.sCount[nextLine] - state.blkIndent;
     if (pos = state.bMarks[nextLine] + state.tShift[nextLine], max = state.eMarks[nextLine], pos >= max) break;
-    if (state.src.charCodeAt(pos++) === 62 && !isOutdented) {
+    if (state.src.charCodeAt(pos++) === 62 && indent2 >= 0 && indent2 < 4) {
       let initial = state.sCount[nextLine] + 1, spaceAfterMarker, adjustTab;
       state.src.charCodeAt(pos) === 32 ? (pos++, initial++, adjustTab = !1, spaceAfterMarker = !0) : state.src.charCodeAt(pos) === 9 ? (spaceAfterMarker = !0, (state.bsCount[nextLine] + initial) % 4 === 3 ? (pos++, initial++, adjustTab = !1) : adjustTab = !0) : spaceAfterMarker = !1;
       let offset = initial;
@@ -2474,6 +2471,7 @@ function blockquote(state, startLine, endLine, silent) {
   return state.blkIndent = oldIndent, !0;
 }
 function hr(state, startLine, endLine, silent) {
+  if (state.afterReference && !silent) return !1;
   let max = state.eMarks[startLine];
   if (state.sCount[startLine] - state.blkIndent >= 4) return !1;
   let pos = state.bMarks[startLine] + state.tShift[startLine], marker = state.src.charCodeAt(pos++);
@@ -2515,10 +2513,11 @@ function markTightParagraphs(state, idx) {
   for (let i = idx + 2, l = state.tokens.length - 2; i < l; i++) state.tokens[i].level === level && state.tokens[i].type === "paragraph_open" && (state.tokens[i + 2].hidden = !0, state.tokens[i].hidden = !0, i += 2);
 }
 function list(state, startLine, endLine, silent) {
+  if (state.afterReference && !silent) return !1;
   let max, pos, start, token, nextLine = startLine, tight = !0;
   if (state.sCount[nextLine] - state.blkIndent >= 4 || state.listIndent >= 0 && state.sCount[nextLine] - state.listIndent >= 4 && state.sCount[nextLine] < state.blkIndent) return !1;
   let isTerminatingParagraph = !1;
-  silent && state.parentType === "paragraph" && state.sCount[nextLine] >= state.blkIndent && (isTerminatingParagraph = !0);
+  silent && (state.parentType === "paragraph" || state.parentType === "reference") && state.sCount[nextLine] >= state.blkIndent && (isTerminatingParagraph = !0);
   let isOrdered, markerValue, posAfterMarker;
   if ((posAfterMarker = skipOrderedListMarker(state, nextLine)) >= 0) {
     if (isOrdered = !0, start = state.bMarks[nextLine] + state.tShift[nextLine], markerValue = Number(state.src.slice(start, posAfterMarker - 1)), isTerminatingParagraph && markerValue !== 1) return !1;
@@ -2596,7 +2595,7 @@ function getNextLinePos(state, nextLine) {
 }
 function reference(state, startLine, _endLine, silent) {
   let src = state.src, pos = state.bMarks[startLine] + state.tShift[startLine], nextLine = startLine + 1;
-  if (state.sCount[startLine] - state.blkIndent >= 4 || src.charCodeAt(pos) !== 91) return !1;
+  if (state.sCount[startLine] - state.blkIndent >= 4 && (silent || !state.afterReference) || src.charCodeAt(pos) !== 91) return !1;
   let max = lineEnd(state, startLine), rawLabel = "", labelEnd = -1, segmentStart = ++pos;
   for (; pos < max; ) {
     if (rawLabel.length + pos - segmentStart > MAX_LABEL_LENGTH * 2) return !1;
@@ -2727,11 +2726,11 @@ var html_blocks_default = [
   "tr",
   "track",
   "ul"
-], open_tag = `<[A-Za-z][A-Za-z0-9\\-]*(?:\\s+[a-zA-Z_:][a-zA-Z0-9:._-]*(?:\\s*=\\s*(?:[^"'=<>\`\\x00-\\x20]+|'[^']*'|"[^"]*"))?)*\\s*\\/?>`, close_tag = "<\\/[A-Za-z][A-Za-z0-9\\-]*\\s*>";
+], attr_name = "[a-zA-Z_:][a-zA-Z0-9:._-]*", attr_value = `(?:[^"'=<>\`\\x00-\\x20]+|'[^']*'|"[^"]*")`, ws = "[ \\t\\n\\r]", open_tag = `<[A-Za-z][A-Za-z0-9\\-]*${`(?:${ws}+${attr_name}(?:${ws}*=${ws}*${attr_value})?)`}*${ws}*\\/?>`, close_tag = `<\\/[A-Za-z][A-Za-z0-9\\-]*${ws}*>`;
 new RegExp(`^(?:${open_tag}|${close_tag}|<!---?>|<!--(?:[^-]|-[^-]|--[^>])*-->|<[?][\\s\\S]*?[?]>|<![A-Za-z][^>]*>|<!\\[CDATA\\[[\\s\\S]*?\\]\\]>)`);
 var HTML_OPEN_CLOSE_TAG_RE = new RegExp(`^(?:${open_tag}|${close_tag})`), HTML_SEQUENCES = [
   [
-    /^<(script|pre|style|textarea)(?=(\s|>|$))/i,
+    /^<(script|pre|style|textarea)(?=([ \t]|>|$))/i,
     /<\/(script|pre|style|textarea)>/i,
     !0
   ],
@@ -2756,17 +2755,18 @@ var HTML_OPEN_CLOSE_TAG_RE = new RegExp(`^(?:${open_tag}|${close_tag})`), HTML_S
     !0
   ],
   [
-    new RegExp(`^</?(${html_blocks_default.join("|")})(?=(\\s|/?>|$))`, "i"),
+    new RegExp(`^</?(${html_blocks_default.join("|")})(?=([ \\t]|/?>|$))`, "i"),
     /^$/,
     !0
   ],
   [
-    new RegExp(`${HTML_OPEN_CLOSE_TAG_RE.source}\\s*$`),
+    new RegExp(`${HTML_OPEN_CLOSE_TAG_RE.source}[ \\t]*$`),
     /^$/,
     !1
   ]
 ];
 function html_block(state, startLine, endLine, silent) {
+  if (state.afterReference && !silent) return !1;
   let pos = state.bMarks[startLine] + state.tShift[startLine], max = state.eMarks[startLine];
   if (state.sCount[startLine] - state.blkIndent >= 4 || !state.md.options.html || state.src.charCodeAt(pos) !== 60) return !1;
   let lineText = state.src.slice(pos, max), i = 0;
@@ -2786,6 +2786,7 @@ function html_block(state, startLine, endLine, silent) {
   return token.map = [startLine, nextLine], token.content = state.getLines(startLine, nextLine, state.blkIndent, !0), !0;
 }
 function heading(state, startLine, endLine, silent) {
+  if (state.afterReference && !silent) return !1;
   let pos = state.bMarks[startLine] + state.tShift[startLine], max = state.eMarks[startLine];
   if (state.sCount[startLine] - state.blkIndent >= 4) return !1;
   let ch = state.src.charCodeAt(pos);
@@ -2805,21 +2806,20 @@ function heading(state, startLine, endLine, silent) {
   let token_c = state.push("heading_close", `h${level}`, -1);
   return token_c.markup = "########".slice(0, level), !0;
 }
-function lheading(state, startLine, endLine) {
-  let terminatorRules = state.md.block.ruler.getRules("paragraph");
-  if (state.sCount[startLine] - state.blkIndent >= 4) return !1;
-  let oldParentType = state.parentType;
+function getSetextMarkerCode(state, line) {
+  if (state.sCount[line] < state.blkIndent) return 0;
+  let pos = state.bMarks[line] + state.tShift[line], marker = state.src.charCodeAt(pos);
+  return marker !== 45 && marker !== 61 ? 0 : state.skipSpaces(state.skipChars(pos, marker)) >= state.eMarks[line] ? marker : 0;
+}
+function lheading(state, startLine, endLine, silent) {
+  if (silent) return getSetextMarkerCode(state, startLine) !== 0;
+  if (state.sCount[startLine] - state.blkIndent >= 4 && !state.afterReference) return !1;
+  let terminatorRules = state.md.block.ruler.getRules("paragraph"), oldParentType = state.parentType;
   state.parentType = "paragraph";
-  let level = 0, marker, nextLine = startLine + 1;
+  let marker = 0, nextLine = startLine + 1;
   for (; nextLine < endLine && !state.isEmpty(nextLine); nextLine++) {
     if (state.sCount[nextLine] - state.blkIndent > 3) continue;
-    if (state.sCount[nextLine] >= state.blkIndent) {
-      let pos = state.bMarks[nextLine] + state.tShift[nextLine], max = state.eMarks[nextLine];
-      if (pos < max && (marker = state.src.charCodeAt(pos), (marker === 45 || marker === 61) && (pos = state.skipChars(pos, marker), pos = state.skipSpaces(pos), pos >= max))) {
-        level = marker === 61 ? 1 : 2;
-        break;
-      }
-    }
+    if (marker = getSetextMarkerCode(state, nextLine), marker) break;
     if (state.sCount[nextLine] < 0) continue;
     let terminate = !1;
     for (let i = 0, l = terminatorRules.length; i < l; i++) if (terminatorRules[i](state, nextLine, endLine, !0)) {
@@ -2828,16 +2828,16 @@ function lheading(state, startLine, endLine) {
     }
     if (terminate) break;
   }
-  if (!level)
+  if (!marker)
     return state.parentType = oldParentType, !1;
-  let content = asciiTrim(state.getLines(startLine, nextLine, state.blkIndent, !1));
+  let level = marker === 61 ? 1 : 2, content = asciiTrim(state.getLines(startLine, nextLine, state.blkIndent, !1));
   state.line = nextLine + 1;
   let token_o = state.push("heading_open", `h${level}`, 1);
   token_o.markup = String.fromCharCode(marker), token_o.map = [startLine, state.line];
   let token_i = state.push("inline", "", 0);
   token_i.content = content, token_i.map = [startLine, state.line - 1], token_i.children = [];
   let token_c = state.push("heading_close", `h${level}`, -1);
-  return token_c.markup = String.fromCharCode(marker), state.parentType = oldParentType, !0;
+  return token_c.markup = token_o.markup, state.parentType = oldParentType, !0;
 }
 function paragraph(state, startLine, endLine) {
   let terminatorRules = state.md.block.ruler.getRules("paragraph"), oldParentType = state.parentType, nextLine = startLine + 1;
@@ -2922,7 +2922,11 @@ var _rules$1 = [
       "blockquote"
     ]
   ],
-  ["lheading", lheading],
+  [
+    "lheading",
+    lheading,
+    ["reference"]
+  ],
   ["paragraph", paragraph]
 ], ParserBlock = class {
   constructor() {
@@ -2937,8 +2941,20 @@ var _rules$1 = [
     for (let i = 0; i < _rules$1.length; i++) this.ruler.push(_rules$1[i][0], _rules$1[i][1], { alt: (_rules$1[i][2] || []).slice() });
   }
   tokenize(state, startLine, endLine) {
-    let rules = this.ruler.getRules(""), len = rules.length, maxNesting = state.md.options.maxNesting, line = startLine, hasEmptyLines = !1;
-    for (; line < endLine && (state.line = line = state.skipEmptyLines(line), !(line >= endLine || state.sCount[line] < state.blkIndent)); ) {
+    let rules = this.ruler.getRules(""), len = rules.length, maxNesting = state.md.options.maxNesting, oldAfterReference = state.afterReference;
+    state.afterReference = !1;
+    let line = startLine, hasEmptyLines = !1;
+    for (; line < endLine && (state.line = line = state.skipEmptyLines(line), !(line >= endLine)); ) {
+      if (state.afterReference && state.sCount[line] >= 0 && state.sCount[line] - state.blkIndent < 4) {
+        let terminatorRules = this.ruler.getRules("paragraph"), oldParentType = state.parentType;
+        state.parentType = "paragraph";
+        for (let i = 0; i < terminatorRules.length; i++) if (terminatorRules[i](state, line, endLine, !0)) {
+          state.afterReference = !1;
+          break;
+        }
+        state.parentType = oldParentType;
+      }
+      if (state.sCount[line] < state.blkIndent && !state.afterReference) break;
       if (state.level >= maxNesting) {
         state.line = endLine;
         break;
@@ -2947,11 +2963,13 @@ var _rules$1 = [
       for (let i = 0; i < len; i++)
         if (ok = rules[i](state, line, endLine, !1), ok) {
           if (prevLine >= state.line) throw new Error("block rule didn't increment state.line");
+          state.afterReference = rules[i] === reference && state.line < endLine && !state.isEmpty(state.line);
           break;
         }
       if (!ok) throw new Error("none of the block rules matched");
       state.tight = !hasEmptyLines, state.isEmpty(state.line - 1) && (hasEmptyLines = !0), line = state.line, line < endLine && state.isEmpty(line) && (hasEmptyLines = !0, line++, state.line = line);
     }
+    state.afterReference = oldAfterReference;
   }
   /**
   * Process input string and push block tokens into `outTokens`
@@ -2963,7 +2981,7 @@ var _rules$1 = [
   }
 }, StateInline = class {
   constructor(src, md2, env, outTokens) {
-    _defineProperty(this, "pos", 0), _defineProperty(this, "level", 0), _defineProperty(this, "pending", ""), _defineProperty(this, "pendingLevel", 0), _defineProperty(this, "cache", {}), _defineProperty(this, "backticks", {}), _defineProperty(this, "backticksScanned", !1), _defineProperty(this, "skipHtmlSpecial", !1), _defineProperty(this, "linkLevel", 0), _defineProperty(this, "delimiters", []), _defineProperty(this, "_prev_delimiters", []), _defineProperty(this, "Token", Token), this.src = src, this.env = env, this.md = md2, this.tokens = outTokens, this.tokens_meta = Array(outTokens.length), this.posMax = this.src.length;
+    _defineProperty(this, "pos", 0), _defineProperty(this, "level", 0), _defineProperty(this, "pending", ""), _defineProperty(this, "pendingLevel", 0), _defineProperty(this, "cache", {}), _defineProperty(this, "linkLabelEnds", void 0), _defineProperty(this, "imageLabelEnds", void 0), _defineProperty(this, "backticks", {}), _defineProperty(this, "backticksScanned", !1), _defineProperty(this, "linkLevel", 0), _defineProperty(this, "delimiters", []), _defineProperty(this, "_prev_delimiters", []), _defineProperty(this, "Token", Token), this.src = src, this.env = env, this.md = md2, this.tokens = outTokens, this.tokens_meta = Array(outTokens.length), this.posMax = src.length, this.htmlCommentEnd = src.length, this.htmlCdataEnd = src.length, this.htmlPiEnd = src.length, this.htmlDeclarationEnd = src.length;
   }
   pushPending() {
     let token = new Token("text", "", 0);
@@ -2990,7 +3008,7 @@ var _rules$1 = [
       let lowSurr = this.src.charCodeAt(pos + 1);
       nextChar = (lowSurr & 64512) === 56320 ? 65536 + (nextChar - 55296 << 10) + (lowSurr - 56320) : 65533;
     } else (nextChar & 64512) === 56320 && (nextChar = 65533);
-    let isLastPunctChar = isMdAsciiPunct(lastChar) || isPunctCharCode(lastChar), isNextPunctChar = isMdAsciiPunct(nextChar) || isPunctCharCode(nextChar), isLastWhiteSpace = isWhiteSpace(lastChar), isNextWhiteSpace = isWhiteSpace(nextChar), left_flanking = !isNextWhiteSpace && (!isNextPunctChar || isLastWhiteSpace || isLastPunctChar), right_flanking = !isLastWhiteSpace && (!isLastPunctChar || isNextWhiteSpace || isNextPunctChar);
+    let isLastPunctChar = isPunctCharCode(lastChar), isNextPunctChar = isPunctCharCode(nextChar), isLastWhiteSpace = isWhiteSpace(lastChar), isNextWhiteSpace = isWhiteSpace(nextChar), left_flanking = !isNextWhiteSpace && (!isNextPunctChar || isLastWhiteSpace || isLastPunctChar), right_flanking = !isLastWhiteSpace && (!isLastPunctChar || isNextWhiteSpace || isNextPunctChar);
     return {
       can_open: left_flanking && (canSplitWord || !right_flanking || isLastPunctChar),
       can_close: right_flanking && (canSplitWord || !left_flanking || isNextPunctChar),
@@ -3040,13 +3058,13 @@ function isSchemeChar(code2) {
   return code2 >= 65 && code2 <= 90 || code2 >= 97 && code2 <= 122 || code2 >= 48 && code2 <= 57 || code2 === 43 || code2 === 45 || code2 === 46;
 }
 function linkify(state, silent) {
-  if (!state.md.options.linkify || state.linkLevel > 0) return !1;
+  if (silent || !state.md.options.linkify || state.linkLevel > 0) return !1;
   let pos = state.pos, max = state.posMax;
   if (pos + 3 > max || state.src.charCodeAt(pos) !== 58 || state.src.charCodeAt(pos + 1) !== 47 || state.src.charCodeAt(pos + 2) !== 47) return !1;
   let protoMin = pos - Math.min(10, state.pending.length, pos), protoStart = pos;
   for (; protoStart > protoMin && isSchemeChar(state.src.charCodeAt(protoStart - 1)); ) protoStart--;
   if (protoStart === pos || !isAsciiAlpha(state.src.charCodeAt(protoStart))) return !1;
-  let protoLength = pos - protoStart, link2 = state.md.linkify.matchAtStart(state.src.slice(protoStart));
+  let protoLength = pos - protoStart, link2 = state.md.linkify.matchAtStart(state.src.slice(protoStart, max));
   if (!link2) return !1;
   let url = link2.url;
   if (url.length <= protoLength) return !1;
@@ -3055,16 +3073,13 @@ function linkify(state, silent) {
   urlEnd !== url.length && (url = url.slice(0, urlEnd));
   let fullUrl = state.md.normalizeLink(url);
   if (!state.md.validateLink(fullUrl)) return !1;
-  if (!silent) {
-    state.pending = state.pending.slice(0, -protoLength);
-    let token_o = state.push("link_open", "a", 1);
-    token_o.attrs = [["href", fullUrl]], token_o.markup = "linkify", token_o.info = "auto";
-    let token_t = state.push("text", "", 0);
-    token_t.content = state.md.normalizeLinkText(url);
-    let token_c = state.push("link_close", "a", -1);
-    token_c.markup = "linkify", token_c.info = "auto";
-  }
-  return state.pos += url.length - protoLength, !0;
+  state.pending = state.pending.slice(0, -protoLength);
+  let token_o = state.push("link_open", "a", 1);
+  token_o.attrs = [["href", fullUrl]], token_o.markup = "linkify", token_o.info = "auto";
+  let token_t = state.push("text", "", 0);
+  token_t.content = state.md.normalizeLinkText(url);
+  let token_c = state.push("link_close", "a", -1);
+  return token_c.markup = "linkify", token_c.info = "auto", state.pos += url.length - protoLength, !0;
 }
 function newline(state, silent) {
   let pos = state.pos;
@@ -3073,9 +3088,9 @@ function newline(state, silent) {
   if (!silent)
     if (pmax >= 0 && state.pending.charCodeAt(pmax) === 32)
       if (pmax >= 1 && state.pending.charCodeAt(pmax - 1) === 32) {
-        let ws = pmax - 1;
-        for (; ws >= 1 && state.pending.charCodeAt(ws - 1) === 32; ) ws--;
-        state.pending = state.pending.slice(0, ws), state.push("hardbreak", "br", 0);
+        let ws2 = pmax - 1;
+        for (; ws2 >= 1 && state.pending.charCodeAt(ws2 - 1) === 32; ) ws2--;
+        state.pending = state.pending.slice(0, ws2), state.push("hardbreak", "br", 0);
       } else
         state.pending = state.pending.slice(0, -1), state.push("softbreak", "br", 0);
     else state.push("softbreak", "br", 0);
@@ -3242,9 +3257,8 @@ function link(state, silent) {
   if (labelEnd < 0) return !1;
   let pos = labelEnd + 1;
   if (pos < max && state.src.charCodeAt(pos) === 40) {
-    for (parseReference = !1, pos++; pos < max && (code2 = state.src.charCodeAt(pos), !(!isSpace(code2) && code2 !== 10)); pos++)
+    for (pos++; pos < max && (code2 = state.src.charCodeAt(pos), !(!isSpace(code2) && code2 !== 10)); pos++)
       ;
-    if (pos >= max) return !1;
     if (start = pos, res = state.md.helpers.parseLinkDestination(state.src, pos, state.posMax), res.ok) {
       for (href = state.md.normalizeLink(res.str), state.md.validateLink(href) ? pos = res.pos : href = "", start = pos; pos < max && (code2 = state.src.charCodeAt(pos), !(!isSpace(code2) && code2 !== 10)); pos++)
         ;
@@ -3252,13 +3266,43 @@ function link(state, silent) {
         for (title = res.str, pos = res.pos; pos < max && (code2 = state.src.charCodeAt(pos), !(!isSpace(code2) && code2 !== 10)); pos++)
           ;
     }
-    (pos >= max || state.src.charCodeAt(pos) !== 41) && (parseReference = !0), pos++;
+    pos < max && state.src.charCodeAt(pos) === 41 ? (pos++, parseReference = !1) : pos = labelEnd + 1;
   }
   if (parseReference) {
     if (typeof state.env.references > "u") return !1;
-    if (pos < max && state.src.charCodeAt(pos) === 91 ? (start = pos + 1, pos = state.md.helpers.parseLinkLabel(state, pos), pos >= 0 ? label = state.src.slice(start, pos++) : pos = labelEnd + 1) : pos = labelEnd + 1, label || (label = state.src.slice(labelStart, labelEnd)), label = normalizeReference(label), ref = state.env.references[label], !ref)
+    if (pos < max && state.src.charCodeAt(pos) === 91) {
+      let end = pos + 1, escaped = !1;
+      for (let length = 0; end < max && length <= 999 && (code2 = state.src.charCodeAt(end), !(!escaped && code2 === 91)); length++) {
+        if (!escaped && code2 === 93) {
+          label = state.src.slice(pos + 1, end), pos = end + 1;
+          break;
+        }
+        if (escaped = !escaped && code2 === 92, end++, code2 >= 55296 && code2 <= 56319 && end < max) {
+          let low = state.src.charCodeAt(end);
+          low >= 56320 && low <= 57343 && end++;
+        }
+      }
+    }
+    if (!label) {
+      if (labelEnd - labelStart > 1998) return !1;
+      if (labelEnd - labelStart > 999) {
+        let length = 0;
+        for (let i = labelStart; i < labelEnd; i++) {
+          if (++length > 999) return !1;
+          state.src.codePointAt(i) > 65535 && i++;
+        }
+      }
+      label = state.src.slice(labelStart, labelEnd);
+    }
+    if (label = normalizeReference(label), ref = state.env.references[label], !ref)
       return state.pos = oldPos, !1;
-    href = ref.href, title = ref.title;
+    if (href = ref.href, title = ref.title, state.env.referenceBudget !== void 0) {
+      var _title$length;
+      let cost = href.length + ((_title$length = title?.length) !== null && _title$length !== void 0 ? _title$length : 0);
+      if (cost > state.env.referenceBudget)
+        return state.pos = oldPos, !1;
+      silent || (state.env.referenceBudget -= cost);
+    }
   }
   if (!silent) {
     state.pos = labelStart, state.posMax = labelEnd;
@@ -3272,35 +3316,68 @@ function link(state, silent) {
   return state.pos = pos, state.posMax = max, !0;
 }
 function image(state, silent) {
-  let code2, content, label, pos, ref, res, title, start, href = "", oldPos = state.pos, max = state.posMax;
+  let code2, label, res, ref, href = "", title = "", start = state.pos, parseReference = !0;
   if (state.src.charCodeAt(state.pos) !== 33 || state.src.charCodeAt(state.pos + 1) !== 91) return !1;
-  let labelStart = state.pos + 2, labelEnd = state.md.helpers.parseLinkLabel(state, state.pos + 1, !1);
+  let oldPos = state.pos, max = state.posMax, labelStart = state.pos + 2, labelEnd = state.md.helpers.parseLinkLabel(state, state.pos + 1, !1);
   if (labelEnd < 0) return !1;
-  if (pos = labelEnd + 1, pos < max && state.src.charCodeAt(pos) === 40) {
+  let pos = labelEnd + 1;
+  if (pos < max && state.src.charCodeAt(pos) === 40) {
     for (pos++; pos < max && (code2 = state.src.charCodeAt(pos), !(!isSpace(code2) && code2 !== 10)); pos++)
       ;
-    if (pos >= max) return !1;
-    for (start = pos, res = state.md.helpers.parseLinkDestination(state.src, pos, state.posMax), res.ok && (href = state.md.normalizeLink(res.str), state.md.validateLink(href) ? pos = res.pos : href = ""), start = pos; pos < max && (code2 = state.src.charCodeAt(pos), !(!isSpace(code2) && code2 !== 10)); pos++)
-      ;
-    if (res = state.md.helpers.parseLinkTitle(state.src, pos, state.posMax), pos < max && start !== pos && res.ok)
-      for (title = res.str, pos = res.pos; pos < max && (code2 = state.src.charCodeAt(pos), !(!isSpace(code2) && code2 !== 10)); pos++)
+    if (start = pos, res = state.md.helpers.parseLinkDestination(state.src, pos, state.posMax), res.ok) {
+      for (href = state.md.normalizeLink(res.str), state.md.validateLink(href) ? pos = res.pos : href = "", start = pos; pos < max && (code2 = state.src.charCodeAt(pos), !(!isSpace(code2) && code2 !== 10)); pos++)
         ;
-    else title = "";
-    if (pos >= max || state.src.charCodeAt(pos) !== 41)
-      return state.pos = oldPos, !1;
-    pos++;
-  } else {
+      if (res = state.md.helpers.parseLinkTitle(state.src, pos, state.posMax), pos < max && start !== pos && res.ok)
+        for (title = res.str, pos = res.pos; pos < max && (code2 = state.src.charCodeAt(pos), !(!isSpace(code2) && code2 !== 10)); pos++)
+          ;
+    }
+    pos < max && state.src.charCodeAt(pos) === 41 ? (pos++, parseReference = !1) : pos = labelEnd + 1;
+  }
+  if (parseReference) {
     if (typeof state.env.references > "u") return !1;
-    if (pos < max && state.src.charCodeAt(pos) === 91 ? (start = pos + 1, pos = state.md.helpers.parseLinkLabel(state, pos), pos >= 0 ? label = state.src.slice(start, pos++) : pos = labelEnd + 1) : pos = labelEnd + 1, label || (label = state.src.slice(labelStart, labelEnd)), label = normalizeReference(label), ref = state.env.references[label], !ref)
+    if (pos < max && state.src.charCodeAt(pos) === 91) {
+      let end = pos + 1, escaped = !1;
+      for (let length = 0; end < max && length <= 999 && (code2 = state.src.charCodeAt(end), !(!escaped && code2 === 91)); length++) {
+        if (!escaped && code2 === 93) {
+          label = state.src.slice(pos + 1, end), pos = end + 1;
+          break;
+        }
+        if (escaped = !escaped && code2 === 92, end++, code2 >= 55296 && code2 <= 56319 && end < max) {
+          let low = state.src.charCodeAt(end);
+          low >= 56320 && low <= 57343 && end++;
+        }
+      }
+    }
+    if (!label) {
+      if (labelEnd - labelStart > 1998) return !1;
+      if (labelEnd - labelStart > 999) {
+        let length = 0;
+        for (let i = labelStart; i < labelEnd; i++) {
+          if (++length > 999) return !1;
+          state.src.codePointAt(i) > 65535 && i++;
+        }
+      }
+      label = state.src.slice(labelStart, labelEnd);
+    }
+    if (label = normalizeReference(label), ref = state.env.references[label], !ref)
       return state.pos = oldPos, !1;
-    href = ref.href, title = ref.title;
+    if (href = ref.href, title = ref.title, state.env.referenceBudget !== void 0) {
+      var _title$length;
+      let cost = href.length + ((_title$length = title?.length) !== null && _title$length !== void 0 ? _title$length : 0);
+      if (cost > state.env.referenceBudget)
+        return state.pos = oldPos, !1;
+      silent || (state.env.referenceBudget -= cost);
+    }
   }
   if (!silent) {
-    content = state.src.slice(labelStart, labelEnd);
-    let tokens = [];
-    state.md.inline.parse(content, state.md, state.env, tokens);
     let token = state.push("image", "img", 0), attrs = [["src", href], ["alt", ""]];
-    if (token.attrs = attrs, token.children = tokens, token.content = content, title && attrs.push(["title", title]), label) {
+    if (token.attrs = attrs, token.children = [], token.content = state.src.slice(labelStart, labelEnd), labelStart < labelEnd) {
+      let { tokens, tokens_meta, delimiters: delimiters2, _prev_delimiters, level, linkLevel } = state;
+      state.pos = labelStart, state.posMax = labelEnd, state.tokens = token.children, state.tokens_meta = [], state.delimiters = [], state._prev_delimiters = [], state.level = state.pendingLevel = 0, state.linkLevel = 0, state.md.inline.tokenize(state);
+      for (let rule of state.md.inline.ruler2.getRules("")) rule(state);
+      state.tokens = tokens, state.tokens_meta = tokens_meta, state.delimiters = delimiters2, state._prev_delimiters = _prev_delimiters, state.level = state.pendingLevel = level, state.linkLevel = linkLevel;
+    }
+    if (title && attrs.push(["title", title]), label) {
       let meta = /* @__PURE__ */ Object.create(null);
       meta.label = label, token.meta = meta;
     }
@@ -3358,21 +3435,35 @@ function isLetter(ch) {
   return lc >= 97 && lc <= 122;
 }
 function scanSpecial(state, pos) {
-  let src = state.src, start, terminator;
+  let src = state.src;
   if (src.startsWith("<!--", pos)) {
-    if (src.startsWith(">", pos + 4)) return pos + 5;
-    if (src.startsWith("->", pos + 4)) return pos + 6;
-    start = pos + 4, terminator = "-->";
-  } else if (src.startsWith("<![CDATA[", pos))
-    start = pos + 9, terminator = "]]>";
-  else if (src.charCodeAt(pos + 1) === 63)
-    start = pos + 2, terminator = "?>";
-  else if (isLetter(src.charCodeAt(pos + 2)))
-    start = pos + 3, terminator = ">";
-  else return -1;
-  if (state.skipHtmlSpecial) return -1;
-  let end = src.indexOf(terminator, start);
-  return end < 0 ? (state.skipHtmlSpecial = !0, -1) : end + terminator.length;
+    let start = pos + 4;
+    if (src.startsWith(">", start)) return start + 1;
+    if (src.startsWith("->", start)) return start + 2;
+    if (start > state.htmlCommentEnd) return -1;
+    let end = src.indexOf("-->", start);
+    if (end >= 0) return end + 3;
+    state.htmlCommentEnd = src.lastIndexOf("-->", start - 1);
+  } else if (src.startsWith("<![CDATA[", pos)) {
+    let start = pos + 9;
+    if (start > state.htmlCdataEnd) return -1;
+    let end = src.indexOf("]]>", start);
+    if (end >= 0) return end + 3;
+    state.htmlCdataEnd = src.lastIndexOf("]]>", start - 1);
+  } else if (src.charCodeAt(pos + 1) === 63) {
+    let start = pos + 2;
+    if (start > state.htmlPiEnd) return -1;
+    let end = src.indexOf("?>", start);
+    if (end >= 0) return end + 2;
+    state.htmlPiEnd = src.lastIndexOf("?>", start - 1);
+  } else if (isLetter(src.charCodeAt(pos + 2))) {
+    let start = pos + 3;
+    if (start > state.htmlDeclarationEnd) return -1;
+    let end = src.indexOf(">", start);
+    if (end >= 0) return end + 1;
+    state.htmlDeclarationEnd = src.lastIndexOf(">", start - 1);
+  }
+  return -1;
 }
 function html_inline(state, silent) {
   if (!state.md.options.html) return !1;
@@ -3542,6 +3633,7 @@ var _rules = [
   * Process input string and push inline tokens into `outTokens`
   */
   parse(str2, md2, env, outTokens) {
+    if (!str2) return;
     let state = new this.State(str2, md2, env, outTokens);
     this.tokenize(state);
     let rules = this.ruler2.getRules(""), len = rules.length;
