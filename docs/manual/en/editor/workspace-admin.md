@@ -1,4 +1,4 @@
-<!-- source-sha256: 9a6418427af36ca150bc8a60a64c7ee02e5780441d58bb42355cfdd2f4aa8faa -->
+<!-- source-sha256: bbb9cb99d34e2647cb541e8fd7a486cb1a8183d92ac64688d61e157fd664db1e -->
 # For workspace administrators
 
 Admins cannot do administrative operations until they set up multi-factor authentication. Before sensitive operations, you are asked to "Confirm it's you".
@@ -68,7 +68,7 @@ Under "Administration" → "Template", you switch the workspace's template to an
 
 - **Past versions are also converted to the structure of the new template.** The values of fields that are not carried over are deleted from past versions too, and this cannot be undone. The version numbers, dates and correction records remain.
 - **Versions waiting for scheduled publication are converted too, and are published at the scheduled time.** The values of fields that are not carried over are deleted, and the public URL is decided again by the new template. An entry that does not pass the checks of the new template (required fields and the hook before publishing) is not published.
-- Entries of content types that are not carried over are deleted, and their schedules are cancelled.
+- Entries of content types that are not carried over are deleted together with their content, including past versions, and cannot be restored (this includes entries that were deleted earlier and could still be restored). Their schedules are cancelled.
 - The switch is recorded in the audit log, and administrators are notified.
 - If registered queries would stop working, a list of them appears. Fix your site's queries before switching, or confirm and switch anyway.
 - After the switch, the converted output, search data and public URLs of published entries are created again. For entries whose URL changed, the change history and redirects are kept.

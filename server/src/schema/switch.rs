@@ -4,10 +4,12 @@
 //! 古いコンテンツタイプとフィールドを、新しいテンプレートのどれに引き継ぐかを対応づける（既定は名前の同じもの）。
 //!
 //! 手順（呼ぶ側のトランザクションの中で、デプロイのロックを持って行う）:
-//! 1. 対応づけのないコンテンツタイプの記事を削除済みにし、その表を消す。対応づけたタイプの、対応づけのない列を消す
+//! 1. 対応づけのないコンテンツタイプの記事を、中身ごと消して（復元できない）、その表を消す。対応づけたタイプの、対応づけのない列を消す
 //! 2. 対応づけた表と列の名前を、新しい名前にする（入れ替えで名前がぶつからないよう、一度仮の名前を通す）
 //! 3. 記事のコンテンツタイプの名前と、版の本文の JSON（過去の版と、予約公開を待っている版を含む）を、対応づけに従って書き換える
 //! 4. 名前を変えた古いマニフェストから新しいマニフェストへ、ふつうの移行（[`super::migrate::apply`]）を行う
+
+mod forget;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -539,18 +541,14 @@ pub async fn apply(
     let Some(old) = old else {
         return migrate::apply(conn, db, None, new).await;
     };
+    forget::invalidate_derived(conn, db, plan).await?;
     // 1. 消すもの
     for tp in &plan.content_types {
         let table = table_name(&tp.from)?;
         match &tp.to {
             None => {
-                sqlx::query(crate::sql!(
-                    "UPDATE {schema}.entries SET deleted_at = now() WHERE content_type = $1 AND deleted_at IS NULL"
-                ))
-                .bind(&tp.from)
-                .execute(&mut *conn)
-                .await?;
                 cancel_scheduled(conn, db, &tp.from).await?;
+                forget::purge_entries(conn, db, &tp.from).await?;
                 exec(conn, crate::sql!("DROP TABLE {schema}.{table}")).await?;
             }
             Some(_) => {
