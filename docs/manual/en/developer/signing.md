@@ -1,4 +1,4 @@
-<!-- source-sha256: f07980c421e0233876f9f2d716ce6ae0c09a9670a5b2824ff174bbf2fa5c7eda -->
+<!-- source-sha256: 26b91befbdc728dd21346445517f9cb6e21e9b0f8dadeea82b10907c6ba12acb -->
 # Signatures on published versions (detecting tampering)
 
 Each time an entry is published, the CMS signs that version. Your site, readers and AI can use a public key to verify that an entry returned by the delivery API is "exactly as it was when published in the CMS".
@@ -184,7 +184,7 @@ Every entry in the response that has `versionSignature` is verified.
 | Images, rich text, references, groups | A warning says that they were not compared |
 
 - `id`, `locale` and `publishedAt` are always compared so that you notice if the signature of another entry or of an old version has been attached instead.
-- Do not select reference fields in the query you verify with. If none of the referenced entries is published, even a genuine entry fails because its values "differ".
+- If the signed value consists only of IDs (UUIDs) and the delivered value is empty, this is also a "not compared" warning, not a failure. This happens even with a genuine entry when none of the referenced entries is published. If a field such as `text` holds only a UUID and that value was removed from the response, you also get only a warning.
 - Fields are compared by their names in the delivery API. **Do not use aliases (such as `headline: title`).** A field with an alias either cannot be compared or is compared with the wrong field.
 - An entry that has `id`, `locale` and `publishedAt` but no `versionSignature` field at all is also counted as an entry without a signature.
 

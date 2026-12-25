@@ -102,6 +102,21 @@ test("every entry in lists and references is checked, unsigned ones are reported
   assert.deepEqual(verifyResponse({ data: { post: stripped } }, [pair.key], WS).map((r) => r.outcome), ["unsigned"]);
 });
 
+test("a reference whose entries are not published is not compared, but other values that disappeared still fail", () => {
+  const pair = keyPair("k1");
+  const target = "44444444-4444-4444-8444-444444444444";
+  const sig = signed(pair, { fields: { title: "Hello", tags: ["a"], author: target, related: [target] } });
+  const [r] = verifyResponse({ data: { post: entry(sig, { author: null, related: [] }) } }, [pair.key], WS);
+  assert.equal(r!.outcome, "verified", r!.problems.join("; "));
+  assert.ok(r!.warnings.some((w) => w.startsWith("author: not compared")));
+  assert.ok(r!.warnings.some((w) => w.startsWith("related: not compared")));
+  // 参照の形でない値が消えたとき、参照の形の値が別の値に変わったときは、失敗のまま
+  for (const changed of [{ title: null }, { tags: [] }, { author: "55555555-5555-4555-8555-555555555555" }]) {
+    const [removed] = verifyResponse({ data: { post: entry(sig, changed) } }, [pair.key], WS);
+    assert.equal(removed!.outcome, "failed", JSON.stringify(changed));
+  }
+});
+
 test("empty values match, GraphQL errors and malformed keys are rejected", () => {
   const pair = keyPair("k1");
   const sig = signed(pair, { fields: { title: "Hello", tags: [] } });

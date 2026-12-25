@@ -169,6 +169,10 @@ function compareSigned(entry: Record<string, unknown>, signed: Signed, key: Sign
     // 配信の名前（別名を付けたときは別名）と、署名したフィールドの名前が同じものだけを比べる
     if (COMMON_FIELDS.has(name) || !Object.hasOwn(fields, name)) continue;
     const value = fields[name];
+    if (isEmpty(delivered) && isReferenceIds(value)) {
+      report.warnings.push(`${name}: not compared (nothing was delivered for a signed ID; expected if this is a reference and none of its entries is published)`);
+      continue;
+    }
     if (!isSimple(value) || !isSimple(delivered)) {
       report.warnings.push(`${name}: not compared (only text, number, boolean, date and select values are compared)`);
       continue;
@@ -185,9 +189,24 @@ function isSimple(v: unknown): v is Simple {
   return v === null || v === undefined || primitive(v) || (Array.isArray(v) && v.every(primitive));
 }
 
+/** 値がない。値のないフィールドは、配信では null（複数選べる選択肢や参照は空の配列）になる。 */
+function isEmpty(v: unknown): boolean {
+  return v === null || v === undefined || (Array.isArray(v) && v.length === 0);
+}
+
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+/**
+ * 参照のフィールドの保存した形（翻訳グループの ID か、その配列）に見える。
+ * 参照先がどれも公開されていないと配信は空になるので、値が消えたのか、参照先が非公開なのかを応答からは区別できない。
+ * 署名した JSON にフィールドの種類は入っていないので、値の形で見分ける。
+ */
+function isReferenceIds(signed: unknown): boolean {
+  const ids = Array.isArray(signed) ? signed : [signed];
+  return ids.length > 0 && ids.every((id) => typeof id === "string" && UUID.test(id));
+}
+
 function sameSimple(delivered: Simple | undefined, signed: Simple | undefined): boolean {
-  // 値のないフィールドは、配信では null（複数選べる選択肢は空の配列）になる
-  const empty = (v: Simple | undefined) => v === null || v === undefined || (Array.isArray(v) && v.length === 0);
-  if (empty(delivered) && empty(signed)) return true;
+  if (isEmpty(delivered) && isEmpty(signed)) return true;
   return JSON.stringify(delivered) === JSON.stringify(signed);
 }
