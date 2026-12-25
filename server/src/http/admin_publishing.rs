@@ -4,7 +4,7 @@
 //! |---|---|---|
 //! | POST | /api/admin/workspaces/{ws}/entries/{id}/publish | 公開する（`{revision, correction?, correctionNote?, unpublishAt?}`） |
 //! | GET | /api/admin/workspaces/{ws}/entries/{id}/publish-check | 公開の確認画面の情報（変わったセクション、代替テキストのない画像など） |
-//! | POST | /api/admin/workspaces/{ws}/entries/{id}/unpublish | 非公開にする |
+//! | POST | /api/admin/workspaces/{ws}/entries/{id}/unpublish | 非公開にする（予約公開も取り消す） |
 //! | DELETE | /api/admin/workspaces/{ws}/entries/{id} | 削除する（一定の期間は復元できる。`admin_restore.rs`） |
 //! | GET | /api/admin/workspaces/{ws}/entries/{id}/publish-settings | 公開設定のスイッチ |
 //! | PATCH | /api/admin/workspaces/{ws}/entries/{id}/publish-settings | 公開設定のスイッチを変える（送った項目だけ） |
@@ -404,8 +404,16 @@ pub async fn unpublish(
     let was_published = publishing::unpublish(&mut tx, id)
         .await?
         .ok_or_else(ApiError::not_found)?;
+    // 取り下げた記事が、残った予約でまた公開されないようにする
+    let reason = crate::content::scheduling::Reason::Unpublished;
+    let cancelled_schedule =
+        super::admin_scheduling::cancel_in(&mut tx, id, reason, &current).await?;
     admin_unpublish_schedule::cancel_if_idle(&mut tx, &db, id, Some(current.user_id)).await?;
     let entry = webhooks::entry_ref(&mut tx, id).await?;
+    if let Some(s) = &cancelled_schedule {
+        super::admin_scheduling::audit_cancel(&mut tx, &db, ws, id, reason, current.user_id, s.id)
+            .await?;
+    }
     audit_if(
         &mut tx,
         &db,
@@ -418,6 +426,9 @@ pub async fn unpublish(
     )
     .await?;
     tx.commit().await.map_err(anyhow::Error::from)?;
+    if cancelled_schedule.is_some() {
+        super::admin_scheduling::after_cancel(&state, ws, id, entry.clone(), reason).await;
+    }
     if was_published {
         notify_webhooks(&state, ws, &[EntryEvent::Unpublished], entry).await;
         schedule_hooks(&state, ws, id, EntryEvent::Unpublished, None).await;

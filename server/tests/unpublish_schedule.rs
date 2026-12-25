@@ -570,6 +570,18 @@ async fn ending_and_scheduled_publication_together() {
         site.ok("DELETE", &format!("{id}/schedule"), None, 204).await;
         assert!(site.unpublish_at(id).await.is_string());
 
+        // --- 記事を非公開にしたら、公開の予約も終了の予約も取り消し、予約の時刻が来ても公開しない ---
+        assert_eq!(schedule(id, 2, Some(4)).await.status, 200);
+        site.ok("POST", &format!("{id}/unpublish"), None, 204).await;
+        let after = parse(&site.ok("GET", &format!("{id}/schedule"), None, 200).await);
+        assert_eq!(after["open"], Value::Null, "非公開にしても予約が残った");
+        assert_eq!((&after["latest"]["state"], &after["latest"]["reason"]), (&json!("cancelled"), &json!("unpublished")));
+        assert_eq!(site.unpublish_at(id).await, Value::Null);
+        assert_eq!(site.audit(id).await.iter().filter(|a| *a == "entry.schedule_cancelled").count(), 3);
+        assert_eq!(site.events(id).await.iter().rev().take(2).collect::<Vec<_>>(), ["entry.unpublished", "entry.schedule_cancelled"]);
+        site.run_jobs().await;
+        assert!(!site.published(id).await, "非公開にした記事が、予約でまた公開された");
+
         // --- 公開できないまま終了の日時を過ぎたら、公開せずに失敗にする（どちらのジョブが先でも） ---
         for (slug, first) in [("b", "scheduled_publish"), ("c", "scheduled_unpublish")] {
             let (id, _) = site.create(slug, "本文", &[]).await;

@@ -30,7 +30,7 @@ Nuxt モジュールを使うなら、受け口は [モジュールが持って�
 | `entry.settings_changed` | 公開設定を変えたとき |
 | `entry.url_changed` | 公開 URL が変わったとき |
 | `entry.scheduled` | 予約したとき（`scheduledAt` が付く） |
-| `entry.schedule_cancelled` | 予約がなくなったとき。`reason` は `cancelled`（取り消した）、`corrected`（訂正として公開した）、`published`（その場で公開した）、`deleted`（記事を削除した）、`failed`（予約の実行に失敗した） |
+| `entry.schedule_cancelled` | 予約がなくなったとき。`reason` は `cancelled`（取り消した）、`corrected`（訂正として公開した）、`published`（その場で公開した）、`deleted`（記事を削除した）、`unpublished`（記事を非公開にした）、`failed`（予約の実行に失敗した） |
 | `entries.related_changed` | 関連記事の一覧が変わったとき（記事の参照のまとまり。1通に100件まで） |
 | `webhook.test` | 管理画面の「テスト送信」 |
 
