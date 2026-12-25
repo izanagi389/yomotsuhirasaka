@@ -516,7 +516,7 @@ pub(super) async fn fail_publish_schedule(
     Ok(true)
 }
 
-/// その場の公開・訂正としての公開・削除で、開いている予約を取り消す（呼び出し側のトランザクションの中で）。
+/// その場の公開・訂正としての公開・非公開・削除で、開いている予約を取り消す（呼び出し側のトランザクションの中で）。
 pub(super) async fn cancel_in(
     tx: &mut sqlx::PgConnection,
     id: Uuid,

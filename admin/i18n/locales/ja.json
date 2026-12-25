@@ -359,7 +359,7 @@
     "leaveUnsaved": "保存していない変更があります。このページを離れますか？",
     "updated": "最終更新: {at}",
     "unpublishTitle": "記事を非公開にします",
-    "unpublishDescription": "公開サイトから記事を取り下げます。下書きと版の履歴は残ります。",
+    "unpublishDescription": "公開サイトから記事を取り下げます。予約公開があれば、それも取り消します。下書きと版の履歴は残ります。",
     "deleteTitle": "記事を削除します",
     "deleteDescription": "記事を削除し、公開も止めます。削除してから一定の期間は、記事の一覧の「削除した記事」から下書きとして戻せます。",
     "backToList": "記事の一覧",

@@ -31,6 +31,8 @@ pub enum Reason {
     Published,
     /// 記事を削除した（テンプレートの切り替えで、記事の種類を引き継がなかったときを含む）。
     Deleted,
+    /// 記事を非公開にした。
+    Unpublished,
 }
 
 impl Reason {
@@ -41,6 +43,7 @@ impl Reason {
             Reason::Corrected => "corrected",
             Reason::Published => "published",
             Reason::Deleted => "deleted",
+            Reason::Unpublished => "unpublished",
         }
     }
 }

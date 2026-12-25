@@ -1,4 +1,4 @@
-<!-- source-sha256: 188179ee4bdbae8b04810322e48ccfbb4c1e40191bfedcfbe3c9343f7428f98f -->
+<!-- source-sha256: d59ef2bb433be4f7d9aaf9f2b52d7f5041b83f6777b161b248bd86522b2fa207 -->
 # For editors
 
 ## Logging in for the first time
@@ -130,7 +130,7 @@ The scheduled time is shown at the top of the entry's screen and in the "Entries
 
 - Enter the time in your browser's time zone. It can be up to 5 years ahead. If publication is scheduled, the end must be later than that time.
 - The scheduled end stays when you change and publish the entry, and also when you publish it as a correction.
-- If you unpublish or delete the entry yourself before the end, the scheduled end is also canceled (when you unpublish an entry that still has a scheduled publication, the scheduled end stays too). The same happens when you cancel the scheduled publication of an entry that is not published.
+- If you unpublish or delete the entry yourself before the end, the scheduled end is also canceled. The same happens when you cancel the scheduled publication of an entry that is not published.
 - If the end passes while a scheduled publication still cannot be published, the entry is not published, and you are told that it failed.
 - **If the site stores its pages (a static site, or a site that uses a cache), the old page may remain until the site rebuilds it.** If a page must disappear at the exact time, check with the site's developer.
 
@@ -138,7 +138,7 @@ The scheduled time is shown at the top of the entry's screen and in the "Entries
 
 For both, open "Danger zone" at the very bottom of the edit screen. You are asked to confirm. "Unpublish" takes the entry off the public site. The draft and the version history are kept. "Delete" also stops publication (admins and editors only). Either way, the entry is removed from delivery, search and answers immediately. On the site, the URL of a deleted entry becomes "gone (410)".
 
-**If an entry still has a scheduled publication, it is published again at the scheduled time, even if you unpublish it.** If you do not want that, cancel the schedule too. When you delete an entry, its schedule is canceled as well.
+When you unpublish or delete an entry that is waiting for a scheduled publication, the schedule is canceled too. If you want to publish it later, schedule it again.
 
 ### Restoring a deleted entry
 
