@@ -136,7 +136,8 @@ pub async fn refresh(
     .await?;
     tx.commit().await?;
 
-    // ベクトルを作る記事（公開中の版のチャンクがあり、どれにも今のモデルの埋め込みがあって、ベクトルがまだないもの）
+    // ベクトルを作る記事（公開中の版のチャンクがあり、どれにも今のモデルの埋め込みがあって、ベクトルがまだないもの。
+    // テンプレートの切り替えが無効にしたチャンクは、作り直されるまで使わない）
     let mut changed: Vec<Uuid> = Vec::new();
     loop {
         let mut tx = workspace_db::begin(pool, db).await?;
@@ -147,7 +148,8 @@ pub async fn refresh(
                                WHERE v.entry_id = c.entry_id AND v.version_id = c.version_id
                                  AND v.model = $1 AND v.dimensions = $2)
              GROUP BY c.entry_id, c.version_id
-             HAVING bool_and(EXISTS (SELECT 1 FROM search_embeddings x
+             HAVING bool_and(c.fields_key <> '' AND EXISTS (
+                                     SELECT 1 FROM search_embeddings x
                                      WHERE x.content_hash = c.content_hash AND x.model = $1 AND x.dimensions = $2))
              ORDER BY c.entry_id
              LIMIT $3",
@@ -161,10 +163,16 @@ pub async fn refresh(
             tx.commit().await?;
             break;
         }
+        // 切り替えの途中で読んだ古いチャンクからベクトルを作らないように、記事をロックしてから読み直す
+        let ids: Vec<Uuid> = rows.iter().map(|(entry, _)| *entry).collect();
+        sqlx::query("SELECT 1 FROM entries WHERE id = ANY($1) ORDER BY id FOR SHARE")
+            .bind(&ids)
+            .execute(&mut *tx)
+            .await?;
         for (entry_id, version_id) in rows {
-            let vectors: Vec<Vec<f32>> = sqlx::query_scalar(
-                "SELECT x.embedding FROM search_chunks c
-                 JOIN search_embeddings x ON x.content_hash = c.content_hash AND x.model = $3 AND x.dimensions = $4
+            let vectors: Vec<Option<Vec<f32>>> = sqlx::query_scalar(
+                "SELECT CASE WHEN c.fields_key <> '' THEN x.embedding END FROM search_chunks c
+                 LEFT JOIN search_embeddings x ON x.content_hash = c.content_hash AND x.model = $3 AND x.dimensions = $4
                  WHERE c.entry_id = $1 AND c.version_id = $2",
             )
             .bind(entry_id)
@@ -173,7 +181,9 @@ pub async fn refresh(
             .bind(d)
             .fetch_all(&mut *tx)
             .await?;
-            let Some(vector) = mean_normalized(&vectors) else {
+            // 無効になったか、作り直されて埋め込みがまだないチャンクがあれば、次の実行で作る
+            let vectors: Option<Vec<Vec<f32>>> = vectors.into_iter().collect();
+            let Some(vector) = vectors.as_deref().and_then(mean_normalized) else {
                 continue;
             };
             sqlx::query(

@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 use super::entries;
 use crate::audit::action;
+use crate::db::Ident;
 use crate::schema::manifest::Manifest;
 use crate::schema::migrate::table_name;
 use crate::workspace_db;
@@ -188,7 +189,11 @@ pub async fn restore(
 
 /// 復元できる期間を過ぎた記事の中身を、最大 [`PURGE_BATCH`] 件消す。消した記事の ID を返す。
 /// コンテンツタイプがなくなった記事の下書きは、テンプレートの切り替えのときに表ごと消えている。
-pub async fn purge_expired(conn: &mut PgConnection, manifest: &Manifest) -> Result<Vec<Uuid>> {
+pub async fn purge_expired(
+    conn: &mut PgConnection,
+    schema: &Ident,
+    manifest: &Manifest,
+) -> Result<Vec<Uuid>> {
     let expired: Vec<Uuid> = sqlx::query_scalar(
         "SELECT id FROM entries
          WHERE purged_at IS NULL
@@ -201,13 +206,18 @@ pub async fn purge_expired(conn: &mut PgConnection, manifest: &Manifest) -> Resu
     .fetch_all(&mut *conn)
     .await?;
     for id in &expired {
-        purge(conn, manifest, *id).await?;
+        purge(conn, schema, manifest, *id).await?;
     }
     Ok(expired)
 }
 
 /// 1件の記事の中身を消す。記事の行・URLの変更履歴・版の番号とURL・訂正の記録は残す。
-async fn purge(conn: &mut PgConnection, manifest: &Manifest, entry_id: Uuid) -> Result<()> {
+async fn purge(
+    conn: &mut PgConnection,
+    schema: &Ident,
+    manifest: &Manifest,
+    entry_id: Uuid,
+) -> Result<()> {
     // 版の本文（抹消と同じ。版の番号・URL・アンカーID・訂正の記録は残す）
     super::erase::scrub_versions(conn, entry_id, None).await?;
     // 下書き（entry_id はどの表でも主キーなので、すべてのコンテンツタイプの表から消す。種類の名前が変わっても取り残さない）
@@ -218,28 +228,41 @@ async fn purge(conn: &mut PgConnection, manifest: &Manifest, entry_id: Uuid) -> 
             .execute(&mut *conn)
             .await?;
     }
-    // 本文から作ったもの・本文を含みうるもの
-    for statement in [
-        "DELETE FROM search_chunks WHERE entry_id = $1",
-        "DELETE FROM search_entry_vectors WHERE entry_id = $1",
-        "DELETE FROM related_entries WHERE entry_id = $1",
-        "DELETE FROM related_settings WHERE entry_id = $1",
-        "DELETE FROM url_dependencies WHERE entry_id = $1",
-        "DELETE FROM preview_tokens WHERE entry_id = $1",
-        "DELETE FROM edit_locks WHERE entry_id = $1",
-        "DELETE FROM assist_conflicts WHERE entry_id = $1",
-        // 記事ごとの支援の結果（対象のIDの先頭が記事のID。`assist::tasks`）
-        "DELETE FROM assist_tasks WHERE kind <> 'outline' AND split_part(subject, ':', 1) = $1::text",
-    ] {
-        sqlx::query(statement)
-            .bind(entry_id)
-            .execute(&mut *conn)
-            .await?;
-    }
+    delete_derived(conn, schema, &[entry_id]).await?;
     sqlx::query("UPDATE entries SET purged_at = now() WHERE id = $1")
         .bind(entry_id)
         .execute(&mut *conn)
         .await?;
+    Ok(())
+}
+
+/// 記事の本文から作ったもの・本文を含みうるものを消す。テンプレートの切り替え（`schema::switch`）は、ワークスペースの
+/// スキーマに切り替えずに呼ぶので、スキーマの名前を付ける。
+pub(crate) async fn delete_derived(
+    conn: &mut PgConnection,
+    schema: &Ident,
+    entries: &[Uuid],
+) -> Result<()> {
+    for statement in [
+        crate::sql!("DELETE FROM {schema}.search_chunks WHERE entry_id = ANY($1)"),
+        crate::sql!("DELETE FROM {schema}.search_entry_vectors WHERE entry_id = ANY($1)"),
+        crate::sql!("DELETE FROM {schema}.related_entries WHERE entry_id = ANY($1)"),
+        crate::sql!("DELETE FROM {schema}.related_settings WHERE entry_id = ANY($1)"),
+        crate::sql!("DELETE FROM {schema}.url_dependencies WHERE entry_id = ANY($1)"),
+        crate::sql!("DELETE FROM {schema}.preview_tokens WHERE entry_id = ANY($1)"),
+        crate::sql!("DELETE FROM {schema}.edit_locks WHERE entry_id = ANY($1)"),
+        crate::sql!("DELETE FROM {schema}.assist_conflicts WHERE entry_id = ANY($1)"),
+        // 記事ごとの支援の結果（対象のIDの先頭が記事のID。`assist::tasks`）
+        crate::sql!(
+            "DELETE FROM {schema}.assist_tasks
+             WHERE kind <> 'outline' AND split_part(subject, ':', 1) = ANY($1::text[])"
+        ),
+    ] {
+        sqlx::query(statement)
+            .bind(entries)
+            .execute(&mut *conn)
+            .await?;
+    }
     Ok(())
 }
 
@@ -258,7 +281,7 @@ pub async fn sweep(pool: &PgPool) -> Result<u64> {
             continue;
         };
         let mut tx = workspace_db::begin(pool, &db).await?;
-        let purged_ids = purge_expired(&mut tx, &applied.manifest).await?;
+        let purged_ids = purge_expired(&mut tx, &db.schema, &applied.manifest).await?;
         for id in &purged_ids {
             workspace_db::audit(&mut tx, &db, Some(ws), None, action::ENTRY_PURGED, &[*id]).await?;
         }

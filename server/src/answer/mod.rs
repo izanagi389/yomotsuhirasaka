@@ -260,6 +260,8 @@ impl Grounds {
                     entry_id: f.entry_id,
                     version_id: *version_id,
                     locale: f.locale.clone(),
+                    breadcrumb: f.breadcrumb.clone(),
+                    content: f.content.clone(),
                 })
             })
             .collect()
@@ -677,6 +679,9 @@ async fn remember(
     grounds: &[cache::Ground],
 ) -> Result<()> {
     let mut tx = workspace_db::begin_owned(&app.pool, &req.db).await?;
+    if !cache::grounds_usable(&mut tx, grounds).await? {
+        return Ok(());
+    }
     cache::store(
         &mut tx,
         key,
