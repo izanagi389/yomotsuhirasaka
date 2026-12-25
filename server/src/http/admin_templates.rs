@@ -545,6 +545,10 @@ pub async fn switch_template(
         depth: state.config.delivery.max_depth,
         complexity: state.config.delivery.max_complexity,
     };
+    if !req.dry_run {
+        // 切り替えの間、公開を待たせるロックに使う（`signing::block_publishing`）
+        crate::signing::ensure(&state.pool, &state.keys, id).await?;
+    }
     let outcome = crate::schema::switch::switch(
         &state.migration,
         id,

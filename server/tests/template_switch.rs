@@ -485,3 +485,214 @@ async fn signatures_do_not_keep_the_values_removed_by_a_switch() {
     })
     .await;
 }
+
+/// 下書きを予約し、予約版を作る。
+async fn schedule(server: &Server, root: &Login, path: &str) {
+    let at: String = sqlx::query_scalar(
+        r#"SELECT to_char((now() + interval '1 hour') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')"#,
+    )
+    .fetch_one(&server.pool)
+    .await
+    .unwrap();
+    let body = json!({"revision": revision(server, path, root).await, "publishAt": at}).to_string();
+    let res = send(
+        server,
+        "PUT",
+        &format!("{path}/schedule"),
+        root,
+        Some(&body),
+    )
+    .await;
+    assert!(res.status < 300, "{}", res.body);
+}
+
+/// 予約の時刻を過去にして、公開のジョブを動かす。
+async fn run_schedules(server: &Server, ws: Uuid) {
+    let wdb = workspace_db::lookup(&server.pool, ws)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut tx = workspace_db::begin(&server.pool, &wdb).await.unwrap();
+    sqlx::query(
+        "UPDATE schedules SET publish_at = now() - interval '1 minute' WHERE state = 'pending'",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    sqlx::query("UPDATE yomi.jobs SET run_at = now() WHERE kind = 'scheduled_publish'")
+        .execute(&server.pool)
+        .await
+        .unwrap();
+    while yomi_server::worker::run_once(&server.state).await.unwrap() {}
+}
+
+/// 予約公開を待っている版も、切り替えで新しい形になる。消える値は書き出しに入り、後で公開しても戻らない。
+/// URL と本文の変換結果は、公開のときに新しいテンプレートで計算し直す。引き継がない種類の記事の予約は取り消す。
+#[tokio::test]
+async fn scheduled_versions_follow_the_new_template() {
+    with_scratch(|app, migration| async move {
+        let server = start(config(&app, &migration)).await;
+        create_user(&server.pool, "root@example.test", true).await;
+        let root = login(&server, "root@example.test", PASSWORD).await;
+        enroll(&server, &root).await;
+        let res = send(&server, "POST", "/api/admin/me/tokens", &root, Some(r#"{"name":"deploy","scopes":["deploy"],"workspaceIds":[]}"#)).await;
+        let token = res.json_str("token").unwrap();
+        let old = manifest(
+            r#"{"name":"post","urlTemplate":"https://site.example.test/blog/{slug}","listLimit":5,"fields":[
+                 {"name":"title","type":"text","required":true},{"name":"slug","type":"slug","required":true},
+                 {"name":"summary","type":"text"},{"name":"body","type":"richtext"},
+                 {"name":"faq","type":"group","fields":[{"name":"q","type":"text"},{"name":"note","type":"text"}]}]},
+               {"name":"page","urlTemplate":"https://site.example.test/{slug}","listLimit":5,"fields":[
+                 {"name":"title","type":"text","required":true},{"name":"slug","type":"slug","required":true}]}"#,
+        );
+        let new = manifest(
+            r#"{"name":"article","urlTemplate":"https://site.example.test/articles/{slug}","listLimit":5,"fields":[
+                 {"name":"headline","type":"text","required":true},{"name":"slug","type":"slug","required":true},
+                 {"name":"text","type":"richtext"},
+                 {"name":"faq","type":"group","fields":[{"name":"q","type":"text"}]}]}"#,
+        );
+        assert_eq!(deploy(&server, &token, "tpl-old", &old, "").await.status, 200);
+        assert_eq!(deploy(&server, &token, "tpl-new", &new, "").await.status, 200);
+        let ws = workspace_with_template(&server, &root, "A", "tpl-old").await;
+        let entries = format!("/api/admin/workspaces/{ws}/entries");
+
+        let body = json!({"type": "doc", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "BODY-1"}]}]});
+        let fields = json!({"title": "TITLE-1", "slug": "s1", "summary": "SUMMARY-1", "body": body, "faq": [{"q": "KEPT-1", "note": "NOTE-1"}]});
+        let mut paths = Vec::new();
+        for create in [
+            json!({"contentType": "post", "fields": fields}),
+            json!({"contentType": "page", "fields": {"title": "PAGE-1", "slug": "about"}}),
+        ] {
+            let res = send(&server, "POST", &entries, &root, Some(&create.to_string())).await;
+            assert_eq!(res.status, 201, "{}", res.body);
+            let path = format!("{entries}/{}", parse(&res)["id"].as_str().unwrap());
+            schedule(&server, &root, &path).await;
+            paths.push(path);
+        }
+        // 予約した後に下書きを変える。消える値は、予約版にだけ残る
+        let save = json!({"revision": revision(&server, &paths[0], &root).await, "fields": {"summary": "", "faq": []}}).to_string();
+        let res = send(&server, "PUT", &format!("{}/draft", paths[0]), &root, Some(&save)).await;
+        assert_eq!(res.status, 200, "{}", res.body);
+
+        let switch = format!("/api/admin/workspaces/{ws}/template");
+        let mapping = r#""template":"tpl-new","mapping":{"contentTypes":{"post":"article"},"fields":{"post.title":"headline","post.body":"text"}}"#;
+        let res = send(&server, "POST", &format!("{switch}/export"), &root, Some(&format!("{{{mapping}}}"))).await;
+        assert_eq!(res.status, 200, "{}", res.body);
+        let data = parse(&res);
+        let scheduled = &data["removedFields"][0]["entries"][0]["scheduled"];
+        assert_eq!((&scheduled["summary"], &scheduled["faq"][0]["note"]), (&json!("SUMMARY-1"), &json!("NOTE-1")), "{data}");
+        assert_eq!(data["removedContentTypes"][0]["entries"][0]["scheduled"]["title"], "PAGE-1", "{data}");
+        assert!(!res.body.contains("TITLE-1") && !res.body.contains("KEPT-1"), "引き継ぐ値は書き出さない: {}", res.body);
+
+        let res = send(&server, "POST", &switch, &root, Some(&format!(r#"{{{mapping},"allowDestructive":true}}"#))).await;
+        assert_eq!(res.status, 200, "{}", res.body);
+        let wdb = workspace_db::lookup(&server.pool, ws).await.unwrap().unwrap();
+        let mut tx = workspace_db::begin(&server.pool, &wdb).await.unwrap();
+        let rows: Vec<(String, Option<String>, Option<String>)> =
+            sqlx::query_as("SELECT state, reason, prepared::text FROM schedules ORDER BY state DESC").fetch_all(&mut *tx).await.unwrap();
+        drop(tx);
+        assert_eq!((rows[0].0.as_str(), rows[1].0.as_str(), rows[1].1.as_deref()), ("pending", "cancelled", Some("deleted")), "{rows:?}");
+        for gone in ["SUMMARY-1", "NOTE-1", "PAGE-1", "/blog/"] {
+            assert!(!format!("{rows:?}").contains(gone), "{gone}: {rows:?}");
+        }
+
+        run_schedules(&server, ws).await;
+        let mut tx = workspace_db::begin(&server.pool, &wdb).await.unwrap();
+        let (url, fields, rendered, signed): (String, String, String, String) = sqlx::query_as(
+            "SELECT e.url, v.fields::text, v.rendered::text, v.signed_content FROM entries e JOIN versions v ON v.id = e.published_version_id",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(url, "https://site.example.test/articles/s1");
+        let fields: Value = serde_json::from_str(&fields).unwrap();
+        assert_eq!((&fields["headline"], &fields["faq"][0]["q"]), (&json!("TITLE-1"), &json!("KEPT-1")), "{fields}");
+        let rendered: Value = serde_json::from_str(&rendered).unwrap();
+        assert!(rendered["text"].to_string().contains("BODY-1") && rendered.get("body").is_none(), "{rendered}");
+        for gone in ["SUMMARY-1", "NOTE-1"] {
+            assert!(!signed.contains(gone) && !fields.to_string().contains(gone), "{gone}: {signed}");
+        }
+    })
+    .await;
+}
+
+/// 切り替えでスラッグを引き継がなかった予約版は、空の URL で公開せず、公開できない理由を残す。
+#[tokio::test]
+async fn a_scheduled_version_without_its_slug_is_not_published() {
+    with_scratch(|app, migration| async move {
+        let server = start(config(&app, &migration)).await;
+        create_user(&server.pool, "root@example.test", true).await;
+        let root = login(&server, "root@example.test", PASSWORD).await;
+        enroll(&server, &root).await;
+        let res = send(&server, "POST", "/api/admin/me/tokens", &root, Some(r#"{"name":"deploy","scopes":["deploy"],"workspaceIds":[]}"#)).await;
+        let token = res.json_str("token").unwrap();
+        let optional_slug = template_a().replace(r#""type":"slug","required":true"#, r#""type":"slug""#);
+        assert_eq!(deploy(&server, &token, "tpl-a", &template_a(), "").await.status, 200);
+        let res = deploy(&server, &token, "tpl-optional", &optional_slug, "").await;
+        assert_eq!(res.status, 200, "{}", res.body);
+        let ws = workspace_with_template(&server, &root, "A", "tpl-a").await;
+        let entries = format!("/api/admin/workspaces/{ws}/entries");
+        let res = send(&server, "POST", &entries, &root, Some(r#"{"contentType":"post","fields":{"title":"TITLE-1","slug":"s1"}}"#)).await;
+        assert_eq!(res.status, 201, "{}", res.body);
+        let path = format!("{entries}/{}", parse(&res)["id"].as_str().unwrap());
+        schedule(&server, &root, &path).await;
+        let body = r#"{"template":"tpl-optional","mapping":{"fields":{"post.slug":null}},"allowDestructive":true}"#;
+        let res = send(&server, "POST", &format!("/api/admin/workspaces/{ws}/template"), &root, Some(body)).await;
+        assert_eq!(res.status, 200, "{}", res.body);
+
+        run_schedules(&server, ws).await;
+        let entry = parse(&get(&server, &path, &root).await);
+        assert_eq!(entry["publishedVersionId"], Value::Null, "{entry}");
+        let open = parse(&get(&server, &format!("{path}/schedule"), &root).await);
+        assert!(open.to_string().contains(r#""lastError":"cannot_publish""#), "{open}");
+    })
+    .await;
+}
+
+/// 切り替えた予約版は、公開のときに新しいテンプレートの公開前のフックを通す。フックには、今の下書きではなく予約した内容を渡す。
+#[tokio::test]
+async fn a_scheduled_version_passes_the_publish_hook_of_the_new_template() {
+    with_scratch(|app, migration| async move {
+        let server = start(config(&app, &migration)).await;
+        create_user(&server.pool, "root@example.test", true).await;
+        let root = login(&server, "root@example.test", PASSWORD).await;
+        enroll(&server, &root).await;
+        let res = send(&server, "POST", "/api/admin/me/tokens", &root, Some(r#"{"name":"deploy","scopes":["deploy"],"workspaceIds":[]}"#)).await;
+        let token = res.json_str("token").unwrap();
+        let mut hooked: Value = serde_json::from_str(&template_a()).unwrap();
+        hooked["contentTypes"][0]["hooks"] = json!({"beforePublish": {"source":
+            "export default (input) => ({ errors: input.entry.fields.title === 'BLOCKED' ? [{ field: 'title', message: 'blocked' }] : [] });"}});
+        assert_eq!(deploy(&server, &token, "tpl-a", &template_a(), "").await.status, 200);
+        let res = deploy(&server, &token, "tpl-hooked", &hooked.to_string(), "").await;
+        assert_eq!(res.status, 200, "{}", res.body);
+        let ws = workspace_with_template(&server, &root, "A", "tpl-a").await;
+        let entries = format!("/api/admin/workspaces/{ws}/entries");
+        let mut paths = Vec::new();
+        // (予約した題名, 予約の後の下書きの題名)
+        for (slug, scheduled, draft) in [("s1", "BLOCKED", "ALLOWED"), ("s2", "ALLOWED", "BLOCKED")] {
+            let body = json!({"contentType": "post", "fields": {"title": scheduled, "slug": slug}}).to_string();
+            let res = send(&server, "POST", &entries, &root, Some(&body)).await;
+            assert_eq!(res.status, 201, "{}", res.body);
+            let entry = parse(&res);
+            let path = format!("{entries}/{}", entry["id"].as_str().unwrap());
+            schedule(&server, &root, &path).await;
+            let body = json!({"revision": entry["revision"], "fields": {"title": draft, "slug": slug}}).to_string();
+            let res = send(&server, "PUT", &format!("{path}/draft"), &root, Some(&body)).await;
+            assert_eq!(res.status, 200, "{}", res.body);
+            paths.push(path);
+        }
+        let body = r#"{"template":"tpl-hooked","allowDestructive":true}"#;
+        let res = send(&server, "POST", &format!("/api/admin/workspaces/{ws}/template"), &root, Some(body)).await;
+        assert_eq!(res.status, 200, "{}", res.body);
+
+        run_schedules(&server, ws).await;
+        let blocked = parse(&get(&server, &paths[0], &root).await);
+        assert_eq!(blocked["publishedVersionId"], Value::Null, "{blocked}");
+        let open = parse(&get(&server, &format!("{}/schedule", paths[0]), &root).await);
+        assert!(open.to_string().contains(r#""lastError":"cannot_publish""#), "{open}");
+        let allowed = parse(&get(&server, &paths[1], &root).await);
+        assert_ne!(allowed["publishedVersionId"], Value::Null, "{allowed}");
+    })
+    .await;
+}

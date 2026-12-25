@@ -1,4 +1,4 @@
-<!-- source-sha256: 2b151f006fb9db08edcd66f440d29680725512f1b5bee03cd62956397c7006bf -->
+<!-- source-sha256: 9a6418427af36ca150bc8a60a64c7ee02e5780441d58bb42355cfdd2f4aa8faa -->
 # For workspace administrators
 
 Admins cannot do administrative operations until they set up multi-factor authentication. Before sensitive operations, you are asked to "Confirm it's you".
@@ -63,11 +63,12 @@ Under "Administration" → "Template", you switch the workspace's template to an
 
 1. Choose the "Template to switch to". You see a proposal for which content types and fields of the new template the current ones carry over to (at first, those with the same name and type are chosen). Nothing changes at this point.
 2. Correct where things carry over to. A field cannot carry over to a field of a different type. Anything set to "(Do not carry over; remove)" is deleted. Anything that exists only in the new template starts empty.
-3. If any data will be deleted, a list of it appears. Items deleted inside a repeating field are shown like `post.faq.note`. With "Export the data to be removed (JSON)", you can export the values that will be deleted (from drafts and past versions) and the entries of the content types that will be deleted. You are asked to confirm your identity. The export contains the text of entries, so you need a role in this workspace (except for server administrators).
+3. If any data will be deleted, a list of it appears. Items deleted inside a repeating field are shown like `post.faq.note`. With "Export the data to be removed (JSON)", you can export the values that will be deleted (from drafts, past versions and versions waiting for scheduled publication) and the entries of the content types that will be deleted. You are asked to confirm your identity. The export contains the text of entries, so you need a role in this workspace (except for server administrators).
 4. Select "I understand that data will be removed", press "Switch", and confirm your identity.
 
 - **Past versions are also converted to the structure of the new template.** The values of fields that are not carried over are deleted from past versions too, and this cannot be undone. The version numbers, dates and correction records remain.
-- Entries of content types that are not carried over are deleted.
+- **Versions waiting for scheduled publication are converted too, and are published at the scheduled time.** The values of fields that are not carried over are deleted, and the public URL is decided again by the new template. An entry that does not pass the checks of the new template (required fields and the hook before publishing) is not published.
+- Entries of content types that are not carried over are deleted, and their schedules are cancelled.
 - The switch is recorded in the audit log, and administrators are notified.
 - If registered queries would stop working, a list of them appears. Fix your site's queries before switching, or confirm and switch anyway.
 - After the switch, the converted output, search data and public URLs of published entries are created again. For entries whose URL changed, the change history and redirects are kept.

@@ -29,7 +29,7 @@ pub enum Reason {
     Corrected,
     /// その場で公開した。
     Published,
-    /// 記事を削除した。
+    /// 記事を削除した（テンプレートの切り替えで、記事の種類を引き継がなかったときを含む）。
     Deleted,
 }
 
@@ -328,6 +328,17 @@ pub async fn take_due(
         serde_json::from_str(&prepared)?,
         elapsed,
     )))
+}
+
+/// 予約版が、公開のときに計算し直すもの（[`Prepared::recompute`]）か。ロックは掛けない。
+pub async fn needs_recompute(conn: &mut PgConnection, id: Uuid) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM schedules
+           WHERE id = $1 AND state = 'pending' AND prepared -> 'recompute' = 'true'::jsonb)",
+    )
+    .bind(id)
+    .fetch_one(conn)
+    .await?)
 }
 
 /// 予約版を公開した。

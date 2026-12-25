@@ -173,6 +173,28 @@ pub async fn locked(
     signer(row, keys, workspace_id)
 }
 
+/// トランザクションの終わりまで、ワークスペースの公開と予約（[`locked`]）を待たせ、動いているものが終わるのを待つ。
+/// 版を書き換えるテンプレートの切り替え（`schema::switch`）が、書き換えの後に古い形の版を確定させないように、
+/// ほかのロックより先に呼ぶ。鍵は、先に [`ensure`] で作っておく。鍵の値は読まない。
+pub(crate) async fn block_publishing(
+    conn: &mut sqlx::PgConnection,
+    workspace_id: Uuid,
+) -> Result<()> {
+    // ロックを待つ間に入れ替えが終わったときは、文をやり直す（[`read_locked`] と同じ）
+    for _ in 0..2 {
+        let locked: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM yomi.signing_keys WHERE workspace_id = $1 AND retired_at IS NULL FOR UPDATE",
+        )
+        .bind(workspace_id)
+        .fetch_optional(&mut *conn)
+        .await?;
+        if locked.is_some() {
+            return Ok(());
+        }
+    }
+    bail!("the active signing key changed or is missing")
+}
+
 /// 使っている鍵の行を、共有のロックを掛けて読む。
 async fn read_locked(
     tx: &mut Transaction<'_, Postgres>,

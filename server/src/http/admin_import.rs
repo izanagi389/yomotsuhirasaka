@@ -53,6 +53,14 @@ pub async fn import(
     if !(access.server_admin || matches!(access.role, Some(Role::Admin | Role::Editor))) {
         return Err(access::Denied::Forbidden.into());
     }
+    let db = db(&state, ws).await?;
+    // 署名の鍵がなければ作る（公開のトランザクションの中では作らない）
+    crate::signing::ensure(&state.pool, &state.keys, ws).await?;
+    let _hook_slot = state.hook_slot().await?;
+    let mut tx = workspace_db::begin(&state.pool, &db).await?;
+    // 使っている鍵を読んで共有のロックを掛ける（公開の途中で入れ替えさせない）
+    let signer = crate::signing::locked(&mut tx, &db, &state.keys, ws).await?;
+    // ロックを待つ間にテンプレートが切り替わっていることがあるので、スキーマはロックの後に読む（`schema::switch`）
     let applied = writable(&state, ws).await?;
     let manifest = &applied.manifest;
     let ct = match req.content_type.as_deref() {
@@ -66,14 +74,6 @@ pub async fn import(
     }
     .ok_or_else(|| invalid(vec!["contentType: unknown content type".to_owned()]))?;
     let plan = import::plan(manifest, ct, &req.entries).map_err(invalid)?;
-
-    let db = db(&state, ws).await?;
-    // 署名の鍵がなければ作る（公開のトランザクションの中では作らない）
-    crate::signing::ensure(&state.pool, &state.keys, ws).await?;
-    let _hook_slot = state.hook_slot().await?;
-    let mut tx = workspace_db::begin(&state.pool, &db).await?;
-    // 使っている鍵を読んで共有のロックを掛ける（公開の途中で入れ替えさせない）
-    let signer = crate::signing::locked(&mut tx, &db, &state.keys, ws).await?;
     let limit = state.config.limits.max_entries_per_workspace;
     if !entries::room_for(&mut tx, limit, req.entries.len()).await? {
         return Err(super::admin_entries::entry_limit_reached());
