@@ -30,7 +30,7 @@ folder, referred to as { "file": "./functions/x.ts" }; only relative imports ins
 are allowed.
 
 Environment:
-  YOMI_TOKEN     personal token: "deploy" scope for deploy (server administrator), "read" and "write" scopes for import
+  YOMI_TOKEN     personal token: "deploy" scope for deploy (server or organization administrator), "read" and "write" scopes for import
   YOMI_READ_KEY  delivery API key with the "read" scope, for verify (not needed with --file)
 
 verify checks every versionSignature in the response of a registered query (or a saved response)

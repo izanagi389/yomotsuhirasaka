@@ -379,7 +379,7 @@ onBeforeUnmount(() => {
           </DropdownMenu>
         </template>
       </div>
-      <input ref="fileInput" type="file" accept="image/*" class="hidden" @change="upload" />
+      <input ref="fileInput" type="file" :accept="UPLOAD_IMAGE_TYPES" class="hidden" @change="upload" />
       <div v-if="blockMode" ref="blockRoot" class="relative">
         <template v-if="canEdit && editor">
           <BlockHandle :editor="editor" :container="blockRoot" />

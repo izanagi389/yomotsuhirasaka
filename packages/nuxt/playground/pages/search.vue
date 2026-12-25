@@ -18,7 +18,7 @@ const { text, result, status } = useYomiSearch({ locale: "ja", first: 5 });
     <p>{{ status }}</p>
     <ol v-if="result">
       <li v-for="hit in result.hits" :key="hit.entryId">
-        <a :href="`${hit.url}#${hit.anchor}`">{{ hit.breadcrumb.join(" › ") || hit.url }}</a>
+        <a :href="hit.anchor ? `${hit.url}#${hit.anchor}` : hit.url">{{ hit.breadcrumb.join(" › ") || hit.url }}</a>
         <p>
           <template v-for="(s, i) in yomiHighlight(hit.excerpt, hit.matches)" :key="i"><mark v-if="s.match">{{ s.text }}</mark><template v-else>{{ s.text }}</template></template>
         </p>

@@ -60,6 +60,8 @@ export type AfterHook = (input: { event: HookEvent; entry: Entry | null }) => vo
 export interface Yomi {
   /** "content.read": 同じワークスペースの公開中の記事。なければ null。 */
   content?: { get(id: string): Entry | null };
+  /** "secrets.read"（非同期のフックだけ）: secrets に宣言した名前の秘密の値。登録がなければ null。 */
+  secrets?: { get(name: string): string | null };
   /** "http.fetch"（非同期のフックだけ）: allowedHosts の宛先に送る。失敗は例外。 */
   http?: {
     fetch(

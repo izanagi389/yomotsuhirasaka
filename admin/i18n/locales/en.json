@@ -51,7 +51,7 @@
     "mfaDone": "Multi-factor authentication was removed. Sign in and set it up again."
   },
   "invite": {
-    "title": "Workspace invitation",
+    "title": "Accept invitation",
     "asMember": "Accept the invitation as {email}.",
     "asNew": "Choose a password to create your account.",
     "accept": "Accept",
@@ -872,7 +872,7 @@
     "users": "Users",
     "disabled": "Disabled",
     "cliOnly": "Server administrators are recovered with the server CLI",
-    "workspacesHelp": "Every workspace on this server. Only server administrators can delete them.",
+    "workspacesHelp": "Every workspace on this server. Only server administrators and the administrators of their organization can delete them.",
     "workspacesEmpty": "No workspaces yet.",
     "workspacesEmptyHelp": "Create one from the Workspaces page.",
     "openWorkspaces": "Open the workspace list",
@@ -974,7 +974,7 @@
   },
   "corrections": {
     "note": "Correction note",
-    "noteHelp": "Tell readers what was corrected (optional). You can rewrite it later in the Versions tab. Without a note, the workspace fallback text is shown.",
+    "noteHelp": "Tell readers what was corrected (optional). You can rewrite it later in “History” in the side panel. Without a note, the workspace fallback text is shown.",
     "template": "Template",
     "noTemplate": "None",
     "freeText": "Your text",
@@ -1155,7 +1155,7 @@
     }
   },
   "todo": {
-    "help": "Things you can act on, most urgent first. Opening one takes you to the matching panel of the entry.",
+    "help": "Things you can act on, most urgent first. Opening an item about an entry takes you to its edit screen.",
     "none": "Nothing to do right now.",
     "sourcePublishedAt": "Source published: {at}",
     "kind": {
@@ -1179,7 +1179,7 @@
       "openLinks": "Open link checks",
       "openFreshness": "Open freshness",
       "unwritten": "{n} correction(s) have no note.",
-      "openVersions": "Open versions"
+      "openVersions": "Open history"
     },
     "scheduledAt": "Scheduled: {at}",
     "correctedAt": "Corrected: {at}",
@@ -1271,7 +1271,7 @@
       "output": "Output (answer)"
     },
     "assistTitle": "Editor assist budget",
-    "assistHelp": "Used for conflict detection, review hints and article outlines. Input and output are counted separately, in tokens. When it runs out, only the assist stops; publishing is never blocked.",
+    "assistHelp": "Used for AI assist for editors: structure checks, proofreading, summary, title and alt text suggestions, review hints, conflict detection, article outlines and more. Input and output are counted separately, in tokens. When it runs out, only the assist stops; publishing is never blocked.",
     "assistExhaustedHelp": "Since {at}, assist has been stopped because the budget is used up. It resumes when you raise the limit or the next period (UTC) starts. Publishing still works.",
     "assistDirection": {
       "input": "Input (drafts, article fragments, questions)",

@@ -5,6 +5,7 @@
 // - プレビュー（03「プレビュー（Q72）」）: プレビューを許すサイトのオリジン（1行に1つ、最大10件）と、サイトのプレビュー用ルートのパス。
 //   形の検査と正規化はサーバーが行う（ここでは空行を除くだけ）。
 // - MCP での下書き（07-ai-delivery.md「MCP」）: 範囲 mcp-draft の個人トークンで下書きを読み書きできるか。既定は無効。
+//   変えられるのは、管理者のロールを持つ人とサーバー管理者だけなので、ロールのない組織の管理者には出さない。
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -18,6 +19,7 @@ const toast = useToast();
 const { data: workspace, error, refresh } = useAsyncData(`workspace-settings:${props.workspaceId}`, () =>
   api.get<WorkspaceInfo>(`/workspaces/${props.workspaceId}`),
 );
+const { administersByRole } = useWorkspaceAccess(workspace);
 const saving = ref(false);
 const saveError = ref<unknown>(null);
 async function save(changes: Record<string, unknown>): Promise<boolean> {
@@ -77,7 +79,7 @@ async function savePreview() {
       </label>
     </fieldset>
 
-    <fieldset v-if="workspace" class="grid gap-2" :disabled="saving" data-testid="mcp-drafts">
+    <fieldset v-if="workspace && administersByRole" class="grid gap-2" :disabled="saving" data-testid="mcp-drafts">
       <legend class="mb-1 font-medium">{{ t("workspaceSettings.mcpDrafts") }}</legend>
       <p class="text-muted-foreground">{{ t("workspaceSettings.mcpDraftsHelp") }}</p>
       <label class="flex items-center gap-2">

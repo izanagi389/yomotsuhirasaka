@@ -65,6 +65,8 @@ const autosave = useAutosave(async (revision, fields) => {
   writtenByMcp.value = saved.writtenByMcp;
   return saved;
 }, draft.value?.revision ?? 0);
+// 本文の画像の中（NodeView）で使う部品には props で渡せないので、provide で渡す
+provide(FLUSH_DRAFT, autosave.flush);
 const editable = computed(
   () =>
     canEdit(workspace.value) &&

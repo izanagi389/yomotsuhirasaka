@@ -1,16 +1,15 @@
 <script setup lang="ts">
-// ワークスペースの「…」メニュー（開く・設定・削除）。設定はそのワークスペースの管理者とサーバー管理者、
-// 削除はサーバー管理者だけに出す（権限の判断はサーバー）。
+// ワークスペースの「…」メニュー（開く・設定・削除）。設定はそのワークスペースの管理者・サーバー管理者・その組織の管理者、
+// 削除はサーバー管理者とその組織の管理者だけに出す（権限の判断はサーバー）。
 import { Ellipsis, ExternalLink, Settings, Trash2 } from "@lucide/vue";
 
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 
-const props = defineProps<{ workspace: { id: string; name: string; role: string | null } }>();
+const props = defineProps<{ workspace: { id: string; name: string; role: string | null; organizationId: string } }>();
 const { t } = useI18n();
-const { me } = useAuth();
 const deleting = ref(false);
-const canDelete = computed(() => !!me.value?.isServerAdmin);
+const { administers, canDelete } = useWorkspaceAccess(toRef(props, "workspace"));
 </script>
 
 <template>
@@ -22,7 +21,7 @@ const canDelete = computed(() => !!me.value?.isServerAdmin);
     </DropdownMenuTrigger>
     <DropdownMenuContent align="end" class="w-52">
       <DropdownMenuItem @select="navigateTo(`/w/${workspace.id}`)"><ExternalLink aria-hidden="true" />{{ t("workspaces.open") }}</DropdownMenuItem>
-      <DropdownMenuItem v-if="isWorkspaceAdmin(workspace)" @select="navigateTo(`/w/${workspace.id}/admin/settings`)">
+      <DropdownMenuItem v-if="administers" @select="navigateTo(`/w/${workspace.id}/admin/settings`)">
         <Settings aria-hidden="true" />{{ t("workspaces.settings") }}
       </DropdownMenuItem>
       <template v-if="canDelete">
