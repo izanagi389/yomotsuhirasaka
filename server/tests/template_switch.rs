@@ -696,3 +696,158 @@ async fn a_scheduled_version_passes_the_publish_hook_of_the_new_template() {
     })
     .await;
 }
+
+/// 待っているジョブ（検索用データの作り直しなど）を、すべていま動かす。
+async fn run_all_jobs(server: &Server) {
+    sqlx::query("UPDATE yomi.jobs SET run_at = now()")
+        .execute(&server.pool)
+        .await
+        .unwrap();
+    while yomi_server::worker::run_once(&server.state).await.unwrap() {}
+}
+
+/// 検索のチャンクのうち、今のスキーマで使えるもの（`search::access`）の文字列。
+async fn usable_chunks(server: &Server, ws: Uuid, manifest: &str) -> Vec<String> {
+    let wdb = workspace_db::lookup(&server.pool, ws)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut tx = workspace_db::begin(&server.pool, &wdb).await.unwrap();
+    let (types, keys) =
+        yomi_server::search::access::current_keys(&serde_json::from_str(manifest).unwrap());
+    sqlx::query_scalar(yomi_server::db::trusted(format!(
+        "SELECT c.content FROM search_chunks c, entries e WHERE {}",
+        yomi_server::search::access::visible(1, 2, 3)
+    )))
+    .bind(types)
+    .bind(keys)
+    .bind("ja")
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap()
+}
+
+/// 切り替えで消した値は、同じ名前のフィールドが新しいテンプレートにあっても、検索と回答キャッシュから出ない。
+#[tokio::test]
+async fn search_and_cached_answers_forget_the_values_removed_by_a_switch() {
+    with_scratch(|app, migration| async move {
+        let server = start(config(&app, &migration)).await;
+        create_user(&server.pool, "root@example.test", true).await;
+        let root = login(&server, "root@example.test", PASSWORD).await;
+        enroll(&server, &root).await;
+        let res = send(&server, "POST", "/api/admin/me/tokens", &root, Some(r#"{"name":"deploy","scopes":["deploy"],"workspaceIds":[]}"#)).await;
+        let token = res.json_str("token").unwrap();
+        let template = manifest(
+            r#"{"name":"post","urlTemplate":"https://site.example.test/blog/{slug}","listLimit":5,"fields":[
+                 {"name":"title","type":"text","required":true,"searchable":true},{"name":"slug","type":"slug","required":true},
+                 {"name":"summary","type":"text","searchable":true},{"name":"notes","type":"text"},{"name":"score","type":"number"}]}"#,
+        );
+        assert_eq!(deploy(&server, &token, "tpl-a", &template, "").await.status, 200);
+        assert_eq!(deploy(&server, &token, "tpl-b", &template, "").await.status, 200);
+        let ws = workspace_with_template(&server, &root, "A", "tpl-a").await;
+        let id = publish_new(&server, &root, ws, json!({"title": "TITLE-1", "slug": "s1", "summary": "SUMMARY-1", "score": 9.940_281_060_685_585})).await;
+        run_all_jobs(&server).await;
+        let chunks = usable_chunks(&server, ws, &template).await.join("\n");
+        assert!(chunks.contains("SUMMARY-1"), "{chunks}");
+        let wdb = workspace_db::lookup(&server.pool, ws).await.unwrap().unwrap();
+        let mut tx = workspace_db::begin(&server.pool, &wdb).await.unwrap();
+        sqlx::query(
+            "INSERT INTO answer_cache (key, text, truncated, sources, expires_at)
+             SELECT 'k', 'ANSWER-1', false, jsonb_build_array(jsonb_build_object('entryId', id, 'versionId', published_version_id)), now() + interval '1 day'
+             FROM entries WHERE id = $1",
+        )
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+
+        let body = r#"{"template":"tpl-b","mapping":{"fields":{"post.summary":null}},"allowDestructive":true}"#;
+        let res = send(&server, "POST", &format!("/api/admin/workspaces/{ws}/template"), &root, Some(body)).await;
+        assert_eq!(res.status, 200, "{}", res.body);
+        // 作り直しのジョブが動く前から出さない
+        let chunks = usable_chunks(&server, ws, &template).await.join("\n");
+        assert!(!chunks.contains("SUMMARY-1"), "{chunks}");
+        let mut tx = workspace_db::begin(&server.pool, &wdb).await.unwrap();
+        let cached: i64 = sqlx::query_scalar("SELECT count(*) FROM answer_cache").fetch_one(&mut *tx).await.unwrap();
+        drop(tx);
+        assert_eq!(cached, 0);
+
+        // 作り直した後は、残した値だけで検索できる
+        run_all_jobs(&server).await;
+        let chunks = usable_chunks(&server, ws, &template).await.join("\n");
+        assert!(chunks.contains("TITLE-1") && !chunks.contains("SUMMARY-1"), "{chunks}");
+
+        // 値が消えなくても、検索の対象でないフィールドに引き継いだ値は、検索から出ない（INV-SRC-03）
+        publish_new(&server, &root, ws, json!({"title": "TITLE-2", "slug": "s2", "summary": "SUMMARY-2", "notes": "NOTES-2"})).await;
+        run_all_jobs(&server).await;
+        let body = r#"{"template":"tpl-a","mapping":{"fields":{"post.summary":"notes","post.notes":"summary"}}}"#;
+        let res = send(&server, "POST", &format!("/api/admin/workspaces/{ws}/template"), &root, Some(body)).await;
+        assert_eq!(res.status, 200, "{}", res.body);
+        let chunks = usable_chunks(&server, ws, &template).await.join("\n");
+        assert!(!chunks.contains("SUMMARY-2"), "{chunks}");
+        run_all_jobs(&server).await;
+        let chunks = usable_chunks(&server, ws, &template).await.join("\n");
+        assert!(chunks.contains("NOTES-2") && !chunks.contains("SUMMARY-2"), "{chunks}");
+    })
+    .await;
+}
+
+/// 切り替えで消えた種類の記事は中身ごと消え、その種類のあるテンプレートに戻しても復元できない。
+#[tokio::test]
+async fn entries_of_a_removed_type_cannot_be_restored() {
+    with_scratch(|app, migration| async move {
+        let server = start(config(&app, &migration)).await;
+        create_user(&server.pool, "root@example.test", true).await;
+        let root = login(&server, "root@example.test", PASSWORD).await;
+        enroll(&server, &root).await;
+        let res = send(
+            &server,
+            "POST",
+            "/api/admin/me/tokens",
+            &root,
+            Some(r#"{"name":"deploy","scopes":["deploy"],"workspaceIds":[]}"#),
+        )
+        .await;
+        let token = res.json_str("token").unwrap();
+        assert_eq!(
+            deploy(&server, &token, "tpl-a", &template_a(), "")
+                .await
+                .status,
+            200
+        );
+        assert_eq!(
+            deploy(&server, &token, "tpl-b", &template_b(), "")
+                .await
+                .status,
+            200
+        );
+        let ws = workspace_with_template(&server, &root, "A", "tpl-a").await;
+        let id = publish_new(
+            &server,
+            &root,
+            ws,
+            json!({"title": "TITLE-1", "slug": "s1"}),
+        )
+        .await;
+
+        let switch = format!("/api/admin/workspaces/{ws}/template");
+        for template in ["tpl-b", "tpl-a"] {
+            let body = json!({"template": template, "allowDestructive": true}).to_string();
+            let res = send(&server, "POST", &switch, &root, Some(&body)).await;
+            assert_eq!(res.status, 200, "{}", res.body);
+        }
+        let entries = format!("/api/admin/workspaces/{ws}/entries");
+        let res = send(&server, "POST", &format!("{entries}/{id}/restore"), &root, None).await;
+        assert_eq!((res.status, res.json_str("error").as_deref()), (409, Some("restore_period_over")));
+        let deleted = get(&server, &format!("/api/admin/workspaces/{ws}/deleted-entries"), &root).await;
+        assert_eq!(deleted.status, 200, "{}", deleted.body);
+        assert!(!deleted.body.contains(&id.to_string()), "{}", deleted.body);
+        let wdb = workspace_db::lookup(&server.pool, ws).await.unwrap().unwrap();
+        let mut tx = workspace_db::begin(&server.pool, &wdb).await.unwrap();
+        let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM versions WHERE entry_id = $1 AND url IS NOT NULL").bind(id).fetch_one(&mut *tx).await.unwrap();
+        let contents: i64 = sqlx::query_scalar("SELECT count(*) FROM versions WHERE num_nonnulls(fields, rendered, signed_content) > 0").fetch_one(&mut *tx).await.unwrap();
+        assert_eq!((kept, contents), (1, 0));
+    })
+    .await;
+}

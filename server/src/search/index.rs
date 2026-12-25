@@ -102,6 +102,8 @@ struct Candidate {
     locale: String,
     version_id: Uuid,
     fields: Value,
+    /// DB から読んだままの `fields`（書く前に、変わっていないかを確かめる。解釈し直すと小数の端が変わりうる）。
+    fields_json: String,
     rendered: Option<Value>,
     rendered_with: Option<String>,
 }
@@ -180,7 +182,7 @@ pub async fn run(
     // 決め方が変わっていれば、すべての記事を見直す
     let full = stored.as_deref() != Some(plan_key.as_str());
 
-    // 2. チャンクがない・古い記事を作り直す
+    // 2. チャンクがない・古い記事を作り直す（テンプレートの切り替えが無効にしたチャンクは、要約が空。`schema::switch`）
     let mut after = Uuid::nil();
     let mut waiting_for_render = false;
     loop {
@@ -191,7 +193,8 @@ pub async fn run(
                  FROM entries e JOIN versions v ON v.id = e.published_version_id
                  WHERE {eligible} AND e.id > $2
                    AND ($3 OR NOT EXISTS (
-                     SELECT 1 FROM search_chunks c WHERE c.entry_id = e.id AND c.version_id = v.id))
+                     SELECT 1 FROM search_chunks c
+                     WHERE c.entry_id = e.id AND c.version_id = v.id AND c.fields_key <> ''))
                  ORDER BY e.id
                  LIMIT $4"
             ))
@@ -212,6 +215,7 @@ pub async fn run(
                 locale,
                 version_id,
                 fields: serde_json::from_str(&fields)?,
+                fields_json: fields,
                 rendered: rendered.as_deref().map(serde_json::from_str).transpose()?,
                 rendered_with,
             };
@@ -413,6 +417,18 @@ async fn index_entry(
     if still != Some(c.version_id) {
         return Ok(true);
     }
+    // テンプレートの切り替えは、版の ID を変えずに中身を書き換える（`schema::switch`）。ロックを待つ間に確定した
+    // 切り替えも見えるように、記事をロックした後の、別の文で確かめる
+    let unchanged: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM versions WHERE id = $1 AND fields = $2::jsonb)",
+    )
+    .bind(c.version_id)
+    .bind(&c.fields_json)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !unchanged {
+        return Ok(true);
+    }
     sqlx::query("DELETE FROM search_chunks WHERE entry_id = $1")
         .bind(c.entry_id)
         .execute(&mut *tx)
@@ -529,7 +545,7 @@ async fn embed_chunks(
         let rows: Vec<UnembeddedRow> = sqlx::query_as(
             "SELECT DISTINCT ON (c.content_hash) c.content_hash, c.anchor, c.breadcrumb, c.content
              FROM search_chunks c
-             WHERE c.content_hash > $1
+             WHERE c.content_hash > $1 AND c.fields_key <> ''
                AND NOT EXISTS (SELECT 1 FROM search_embeddings x
                                WHERE x.content_hash = c.content_hash AND x.model = $2 AND x.dimensions = $3)
              ORDER BY c.content_hash

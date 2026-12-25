@@ -124,6 +124,9 @@ pub struct Ground {
     pub entry_id: Uuid,
     pub version_id: Uuid,
     pub locale: String,
+    /// 断片の文字列（保存する前に、今も使えるかを確かめる。保存はしない）。
+    pub breadcrumb: Vec<String>,
+    pub content: String,
 }
 
 /// キャッシュから返す回答（出典は今の状態で引いたもの）。
@@ -292,6 +295,43 @@ pub async fn store(
     .execute(&mut *conn)
     .await?;
     Ok(())
+}
+
+/// 回答の根拠にした断片が、同じ版の使えるチャンクとして今もあるか。回答を作っている間にテンプレートを切り替えると、
+/// 版の ID はそのままで中身が変わるので、保存する前に確かめる（`schema::switch`）。
+/// 記事をロックし、確かめてから保存するまでの間に切り替えが入らないようにする。ほかの処理が記事をロックしていれば、
+/// 回答を待たせずに「使えない」とする（保存しないだけで、回答は返る）。
+pub async fn grounds_usable(conn: &mut PgConnection, grounds: &[Ground]) -> Result<bool> {
+    let mut entries: Vec<Uuid> = grounds.iter().map(|g| g.entry_id).collect();
+    entries.sort_unstable();
+    entries.dedup();
+    let locked: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM entries WHERE id = ANY($1) ORDER BY id FOR SHARE SKIP LOCKED",
+    )
+    .bind(&entries)
+    .fetch_all(&mut *conn)
+    .await?;
+    if locked != entries {
+        return Ok(false);
+    }
+    // 根拠の断片は数件（`answer::FRAGMENTS` まで）なので、1件ずつ確かめる
+    for g in grounds {
+        let usable: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM search_chunks
+                            WHERE entry_id = $1 AND version_id = $2 AND fields_key <> ''
+                              AND breadcrumb = $3 AND content = $4)",
+        )
+        .bind(g.entry_id)
+        .bind(g.version_id)
+        .bind(&g.breadcrumb)
+        .bind(&g.content)
+        .fetch_one(&mut *conn)
+        .await?;
+        if !usable {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// 版を引用した、または根拠にしたキャッシュを消す（版の本文を抹消したとき。Q134）。
