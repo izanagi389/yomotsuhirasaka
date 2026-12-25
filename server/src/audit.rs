@@ -39,7 +39,7 @@ pub mod action {
     /// 本人が表示名を変えた（名前そのものは書かない）。
     pub const DISPLAY_NAME_CHANGED: &str = "user.display_name_changed";
     pub const WORKSPACE_CREATED: &str = "workspace.created";
-    /// ワークスペースの削除（サーバー管理者。インスタンス全体の記録で、対象は削除したワークスペースのID。管理者に知らせる）。
+    /// ワークスペースの削除（サーバー管理者か、その組織の管理者。インスタンス全体の記録で、対象は削除したワークスペースのID。管理者に知らせる）。
     pub const WORKSPACE_DELETED: &str = "workspace.deleted";
     pub const MEMBER_ROLE_CHANGED: &str = "member.role_changed";
     pub const MEMBER_REMOVED: &str = "member.removed";

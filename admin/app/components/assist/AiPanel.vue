@@ -36,7 +36,7 @@ const { t } = useI18n();
       <DraftingPanel v-if="summaryField" :workspace-id="workspaceId" :entry-id="entryId" kind="summary" :field="summaryField" :can-apply="canApply" :flush="flush" @apply="(f, v) => emit('applyField', f, v)" />
       <DraftingPanel v-if="titleField" :workspace-id="workspaceId" :entry-id="entryId" kind="title" :field="titleField" :can-apply="canApply" :flush="flush" @apply="(f, v) => emit('applyField', f, v)" />
       <AltTextList :docs="docs" :can-apply="canApply" />
-      <StaleHintsPanel :workspace-id="workspaceId" :entry-id="entryId" />
+      <StaleHintsPanel :workspace-id="workspaceId" :entry-id="entryId" :flush="flush" />
     </template>
   </div>
 </template>

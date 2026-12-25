@@ -40,7 +40,7 @@ pub struct Version<'a> {
     pub published_at: &'a str,
     /// 署名した日時（公開日時と同じ書式）
     pub signed_at: &'a str,
-    /// 版のフィールドの値（保存した形のまま。画像やメディアは `yomi-media:<ID>` のまま）
+    /// 版のフィールドの値（保存した形のまま。画像は `mediaId` を持つオブジェクトのまま）
     pub fields: &'a Map<String, Value>,
 }
 

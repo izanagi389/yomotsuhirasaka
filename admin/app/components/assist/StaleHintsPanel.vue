@@ -6,10 +6,15 @@ import { Button } from "@/components/ui/button";
 import type { AssistTask } from "~/utils/content";
 import AssistStateNote from "~/components/assist/AssistStateNote.vue";
 
-const props = defineProps<{ workspaceId: string; entryId: string }>();
+const props = defineProps<{ workspaceId: string; entryId: string; flush?: () => Promise<unknown> }>();
 const { t } = useI18n();
 const { result, error, start, load } = useAssistTask<AssistTask>(() => `/workspaces/${props.workspaceId}/entries/${props.entryId}/assist/stale`);
 onMounted(load);
+/** 書きかけの下書きを保存してから始める（保存済みの下書きが対象）。 */
+async function run() {
+  await props.flush?.();
+  await start();
+}
 </script>
 
 <template>
@@ -17,7 +22,7 @@ onMounted(load);
     <h3 class="font-medium">{{ t("assist.staleTitle") }}</h3>
     <p class="text-muted-foreground">{{ t("assist.staleHelp") }}</p>
     <div>
-      <Button size="sm" variant="outline" :disabled="result?.state === 'running'" data-testid="stale-start" @click="start">{{ t("assist.staleStart") }}</Button>
+      <Button size="sm" variant="outline" :disabled="result?.state === 'running'" data-testid="stale-start" @click="run">{{ t("assist.staleStart") }}</Button>
     </div>
     <p v-if="result?.state === 'disabled'" class="text-muted-foreground">{{ t("assist.disabled") }}</p>
     <AssistStateNote v-if="result" :state="result.state" :period="result.period" />

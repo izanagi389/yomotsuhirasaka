@@ -19,6 +19,12 @@ const { result, error, start, load } = useAssistTask<AltTextSuggestions>(
   () => `/workspaces/${ws.value}/entries/${entry.value}/assist/alt-text/${encodeURIComponent(props.mediaId)}`,
 );
 const applied = ref<string | null>(null);
+const flush = inject(FLUSH_DRAFT, null);
+/** 書きかけの下書きを保存してから始める（前後の段落は、保存済みの下書きから読む）。 */
+async function run() {
+  await flush?.();
+  await start();
+}
 const number = (n: number) => n.toLocaleString(locale.value);
 
 watch(
@@ -42,7 +48,7 @@ function apply(text: string) {
     <p v-if="result.reason === 'noVisionModel'" class="text-xs text-muted-foreground">{{ t("assist.altNoVision") }}</p>
     <p v-else-if="result.reason === 'notSendable'" class="text-xs text-muted-foreground">{{ t("assist.altNotSendable") }}</p>
     <div v-else-if="result.available" class="flex flex-wrap items-center gap-2">
-      <Button size="sm" variant="outline" :disabled="result.state === 'running'" data-testid="alt-suggest-start" @click="start">{{ t("assist.altSuggest") }}</Button>
+      <Button size="sm" variant="outline" :disabled="result.state === 'running'" data-testid="alt-suggest-start" @click="run">{{ t("assist.altSuggest") }}</Button>
       <span class="text-xs text-muted-foreground">
         {{ t("assist.estimate", { input: number(result.estimate.inputTokens), output: number(result.estimate.outputTokens) }) }}
       </span>

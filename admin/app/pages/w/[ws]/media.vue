@@ -85,7 +85,7 @@ async function remove(force: boolean) {
       </span>
       <template v-if="canEdit(workspace)">
         <Button class="ml-auto" :disabled="uploading" @click="fileInput?.click()"><Upload class="size-4" />{{ t("media.upload") }}</Button>
-        <input ref="fileInput" type="file" accept="image/*" multiple class="hidden" @change="upload" />
+        <input ref="fileInput" type="file" :accept="UPLOAD_IMAGE_TYPES" multiple class="hidden" @change="upload" />
       </template>
     </div>
     <FormError :error="wsError ?? error ?? (detail ? null : actionError)" />
