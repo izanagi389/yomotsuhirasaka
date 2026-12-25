@@ -1,4 +1,4 @@
-<!-- source-sha256: 67ff682580a4e66eaa838d8f0ae49038ff9fb6240901446eb2c8f2928f3ad352 -->
+<!-- source-sha256: dd780ce585cef56d4688da0b3a724e8e77d1d70d6230722b9b60a614fdeacf12 -->
 # Receiving webhooks and the signature format
 
 When the state of an entry changes, the CMS sends a signed POST to the registered destinations. Register destinations under "Administration" → "Webhooks" (only https URLs that resolve to a public address. Internal destinations are allowed only if the server administrator permits them in the [configuration](../operator/config.md)).
@@ -31,7 +31,7 @@ It is `Content-Type: application/json`. **The body of the entry and the contents
 | `entry.settings_changed` | The publish settings were changed |
 | `entry.url_changed` | The public URL changed |
 | `entry.scheduled` | The entry was scheduled (with `scheduledAt`) |
-| `entry.schedule_cancelled` | A schedule no longer exists. `reason` is `cancelled` (it was canceled), `corrected` (the entry was published as a correction), `published` (the entry was published right away), `deleted` (the entry was deleted) or `failed` (running the schedule failed) |
+| `entry.schedule_cancelled` | A schedule no longer exists. `reason` is `cancelled` (it was canceled), `corrected` (the entry was published as a correction), `published` (the entry was published right away), `deleted` (the entry was deleted), `unpublished` (the entry was unpublished) or `failed` (running the schedule failed) |
 | `entries.related_changed` | The list of related entries changed (a set of references to entries, up to 100 in one message) |
 | `webhook.test` | "Send test" in the admin UI |
 

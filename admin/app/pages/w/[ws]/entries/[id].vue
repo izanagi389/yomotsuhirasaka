@@ -209,7 +209,8 @@ async function unpublish() {
     await api.post(`${base}/unpublish`);
     lastPublished.value = null;
     published.value++;
-    await Promise.all([refreshDraft(), refreshNuxtData(`entry-link-checks:${id}`)]);
+    // 非公開にすると、予約も取り消される
+    await Promise.all([refreshDraft(), refreshNuxtData([`schedule:${id}`, `entry-link-checks:${id}`])]);
   });
 }
 async function remove() {

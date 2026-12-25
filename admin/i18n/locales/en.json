@@ -359,7 +359,7 @@
     "leaveUnsaved": "You have unsaved changes. Leave this page?",
     "updated": "Last updated: {at}",
     "unpublishTitle": "Unpublish this entry",
-    "unpublishDescription": "Removes the entry from the public site. The draft and version history are kept.",
+    "unpublishDescription": "Removes the entry from the public site. If the entry has a scheduled publication, it is cancelled too. The draft and version history are kept.",
     "deleteTitle": "Delete this entry",
     "deleteDescription": "Deletes the entry and stops publishing it. For a while after deleting, you can restore it as a draft from “Deleted entries” in the entry list.",
     "backToList": "Entries",
