@@ -21,10 +21,13 @@ use crate::content::datetime;
 use crate::content::unpublish_schedule::not_ended;
 
 /// 引数 `where`・`orderBy` を読む。条件の数・キーの数・値の書式が合わなければ、理由を返す。
+/// `placeholder` は、登録の検査で変数に入れた仮の文字列（実行のときは None）。どの書式の値が来るかわからないので、
+/// これと同じ値は日付・日時の書式を確かめない。
 pub fn read(
     spec: &ListSpec,
     filter: Option<ObjectAccessor<'_>>,
     order: Option<ObjectAccessor<'_>>,
+    placeholder: Option<&str>,
 ) -> Result<ListQuery, String> {
     let mut query = ListQuery::default();
     if let Some(filter) = filter {
@@ -36,7 +39,7 @@ pub fn read(
                 return Err(format!("`{name}` cannot be used in `where`"));
             };
             let ops = value.object().map_err(|e| e.message)?;
-            if let Some(c) = condition(name.as_str(), kind, target, &ops)? {
+            if let Some(c) = condition(name.as_str(), kind, target, &ops, placeholder)? {
                 query.conditions.push(c);
             }
         }
@@ -127,6 +130,7 @@ fn condition(
     kind: FilterKind,
     target: Option<&str>,
     ops: &ObjectAccessor<'_>,
+    placeholder: Option<&str>,
 ) -> Result<Option<Condition>, String> {
     let op = |name: &str| ops.get(name).filter(|v| !v.is_null());
     let text = |name: &str| -> Result<Option<String>, String> {
@@ -175,6 +179,12 @@ fn condition(
                 Ok(Some(match kind {
                     FilterKind::Int => Param::Int(v.i64().map_err(|e| e.message)?),
                     FilterKind::Float => Param::Float(v.f64().map_err(|e| e.message)?),
+                    FilterKind::Date | FilterKind::DateTime
+                        if placeholder.is_some() && v.string().ok() == placeholder =>
+                    {
+                        // 条件の数には数える。検査だけなので、SQL には渡らない
+                        Param::Text(v.string().map_err(|e| e.message)?.to_owned())
+                    }
                     FilterKind::Date => {
                         let s = v.string().map_err(|e| e.message)?;
                         if !datetime::valid_date(s) {

@@ -352,11 +352,16 @@ fn list(ct: &ContentType, spec: Option<&ListSpec>) -> FieldResolver {
                     .map(|v| v.object())
                     .transpose()
             };
-            let conditions = list_filter::read(&spec, object(WHERE_ARG)?, object(ORDER_BY_ARG)?)
-                .map_err(async_graphql::Error::new)?;
+            let req = request(&ctx)?;
+            let conditions = list_filter::read(
+                &spec,
+                object(WHERE_ARG)?,
+                object(ORDER_BY_ARG)?,
+                req.placeholder_text(),
+            )
+            .map_err(async_graphql::Error::new)?;
             let limit = clamped(&ctx.args, LIMIT_ARG, max, max);
             let offset = clamped(&ctx.args, OFFSET_ARG, 0, MAX_OFFSET);
-            let req = request(&ctx)?;
             let mut guard = req.tx.lock().await;
             let Some(tx) = guard.as_mut() else {
                 return Ok(Some(empty_list()));
