@@ -531,50 +531,29 @@ async fn prepare(
         Ok(reasons) => return Ok(Err(Refused::HookRejected(reasons))),
         Err(f) => return Ok(Err(Refused::HookFailed(f))),
     }
-    compute(
-        conn,
-        manifest,
-        scripts,
-        ct,
-        entry_id,
-        &draft.locale,
-        &draft.fields,
-    )
-    .await
-}
-
-/// 検査の済んだフィールドから、公開に要るもの（URL、本文の変換結果、アンカー）を計算する。
-async fn compute(
-    conn: &mut PgConnection,
-    manifest: &Manifest,
-    scripts: &Scripts<'_>,
-    ct: &ContentType,
-    entry_id: Uuid,
-    locale: &str,
-    fields: &Map<String, Value>,
-) -> Result<Result<Prepared, Refused>> {
     // スラッグは公開に必須なので、下書きの検査を通っていれば空でない。切り替えでスラッグを引き継がなかった予約版は、
     // ここで断る（空のURLで公開しない）
-    let (url, dependencies) = match compute_url(scripts, ct, entry_id, locale, fields).await {
-        Ok(Some(url)) => url,
-        Ok(None) => return Ok(Err(Refused::Invalid(vec!["the slug is empty".to_owned()]))),
-        Err(f) => return Ok(Err(Refused::UrlFunctionFailed(f))),
-    };
+    let (url, dependencies) =
+        match compute_url(scripts, ct, draft.id, &draft.locale, &draft.fields).await {
+            Ok(Some(url)) => url,
+            Ok(None) => return Ok(Err(Refused::Invalid(vec!["the slug is empty".to_owned()]))),
+            Err(f) => return Ok(Err(Refused::UrlFunctionFailed(f))),
+        };
     if url_taken(conn, &url, entry_id).await? {
         return Ok(Err(Refused::UrlTaken));
     }
-    let rendered = match render(scripts, manifest, ct, fields).await {
+    let rendered = match render(scripts, manifest, ct, &draft.fields).await {
         Ok(r) => r,
         Err(f) => return Ok(Err(Refused::ConversionFailed(f))),
     };
     // 見出しのアンカーと、グループの各件のID（Q12）
-    let mut anchors: Vec<String> = rich_texts(ct, fields)
+    let mut anchors: Vec<String> = rich_texts(ct, &draft.fields)
         .into_iter()
         .flat_map(sections::anchors)
         .collect();
-    anchors.extend(groups::item_ids(&ct.fields, fields));
+    anchors.extend(groups::item_ids(&ct.fields, &draft.fields));
     Ok(Ok(Prepared {
-        fields: fields.clone(),
+        fields: draft.fields.clone(),
         url,
         dependencies,
         rendered,
@@ -673,7 +652,7 @@ pub async fn prepare_scheduled(
 
 /// 準備済みの予約版を公開する（予約の時刻に）。公開日時は実際に公開した日時。URLの重なりと、`acyclic` の参照の
 /// 親（予約してから変わりうる。INV-SCH-11）は、この時点でも確かめる。予約の後でテンプレートを切り替えた予約版は、
-/// URLと変換結果を今のテンプレートで計算し直す（[`Prepared::recompute`]）。
+/// 今のテンプレートで、公開と同じ検査（公開前のフックを含む）と計算をやり直す（[`Prepared::recompute`]）。
 #[allow(clippy::too_many_arguments)]
 pub async fn publish_prepared(
     conn: &mut PgConnection,
@@ -699,17 +678,15 @@ pub async fn publish_prepared(
     };
     let recomputed;
     let prepared = if prepared.recompute {
-        match compute(
-            conn,
-            manifest,
-            scripts,
-            ct,
-            entry_id,
-            &locale,
-            &prepared.fields,
-        )
-        .await?
-        {
+        let Some(draft) = entries::draft(conn, manifest, entry_id).await? else {
+            return Ok(Err(Refused::NotFound));
+        };
+        // 今の下書きではなく、予約したフィールドを公開する
+        let scheduled = Draft {
+            fields: prepared.fields.clone(),
+            ..draft
+        };
+        match prepare(conn, manifest, scripts, entry_id, &scheduled).await? {
             Ok(p) => {
                 recomputed = p;
                 &recomputed

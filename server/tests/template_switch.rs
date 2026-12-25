@@ -649,3 +649,50 @@ async fn a_scheduled_version_without_its_slug_is_not_published() {
     })
     .await;
 }
+
+/// 切り替えた予約版は、公開のときに新しいテンプレートの公開前のフックを通す。フックには、今の下書きではなく予約した内容を渡す。
+#[tokio::test]
+async fn a_scheduled_version_passes_the_publish_hook_of_the_new_template() {
+    with_scratch(|app, migration| async move {
+        let server = start(config(&app, &migration)).await;
+        create_user(&server.pool, "root@example.test", true).await;
+        let root = login(&server, "root@example.test", PASSWORD).await;
+        enroll(&server, &root).await;
+        let res = send(&server, "POST", "/api/admin/me/tokens", &root, Some(r#"{"name":"deploy","scopes":["deploy"],"workspaceIds":[]}"#)).await;
+        let token = res.json_str("token").unwrap();
+        let mut hooked: Value = serde_json::from_str(&template_a()).unwrap();
+        hooked["contentTypes"][0]["hooks"] = json!({"beforePublish": {"source":
+            "export default (input) => ({ errors: input.entry.fields.title === 'BLOCKED' ? [{ field: 'title', message: 'blocked' }] : [] });"}});
+        assert_eq!(deploy(&server, &token, "tpl-a", &template_a(), "").await.status, 200);
+        let res = deploy(&server, &token, "tpl-hooked", &hooked.to_string(), "").await;
+        assert_eq!(res.status, 200, "{}", res.body);
+        let ws = workspace_with_template(&server, &root, "A", "tpl-a").await;
+        let entries = format!("/api/admin/workspaces/{ws}/entries");
+        let mut paths = Vec::new();
+        // (予約した題名, 予約の後の下書きの題名)
+        for (slug, scheduled, draft) in [("s1", "BLOCKED", "ALLOWED"), ("s2", "ALLOWED", "BLOCKED")] {
+            let body = json!({"contentType": "post", "fields": {"title": scheduled, "slug": slug}}).to_string();
+            let res = send(&server, "POST", &entries, &root, Some(&body)).await;
+            assert_eq!(res.status, 201, "{}", res.body);
+            let entry = parse(&res);
+            let path = format!("{entries}/{}", entry["id"].as_str().unwrap());
+            schedule(&server, &root, &path).await;
+            let body = json!({"revision": entry["revision"], "fields": {"title": draft, "slug": slug}}).to_string();
+            let res = send(&server, "PUT", &format!("{path}/draft"), &root, Some(&body)).await;
+            assert_eq!(res.status, 200, "{}", res.body);
+            paths.push(path);
+        }
+        let body = r#"{"template":"tpl-hooked","allowDestructive":true}"#;
+        let res = send(&server, "POST", &format!("/api/admin/workspaces/{ws}/template"), &root, Some(body)).await;
+        assert_eq!(res.status, 200, "{}", res.body);
+
+        run_schedules(&server, ws).await;
+        let blocked = parse(&get(&server, &paths[0], &root).await);
+        assert_eq!(blocked["publishedVersionId"], Value::Null, "{blocked}");
+        let open = parse(&get(&server, &format!("{}/schedule", paths[0]), &root).await);
+        assert!(open.to_string().contains(r#""lastError":"cannot_publish""#), "{open}");
+        let allowed = parse(&get(&server, &paths[1], &root).await);
+        assert_ne!(allowed["publishedVersionId"], Value::Null, "{allowed}");
+    })
+    .await;
+}

@@ -1,4 +1,4 @@
-<!-- source-sha256: 9920d4da835393dfdd785ef6afac8357585286b4654c16f60bde32ae556e24ac -->
+<!-- source-sha256: 9a6418427af36ca150bc8a60a64c7ee02e5780441d58bb42355cfdd2f4aa8faa -->
 # For workspace administrators
 
 Admins cannot do administrative operations until they set up multi-factor authentication. Before sensitive operations, you are asked to "Confirm it's you".
@@ -67,7 +67,7 @@ Under "Administration" → "Template", you switch the workspace's template to an
 4. Select "I understand that data will be removed", press "Switch", and confirm your identity.
 
 - **Past versions are also converted to the structure of the new template.** The values of fields that are not carried over are deleted from past versions too, and this cannot be undone. The version numbers, dates and correction records remain.
-- **Versions waiting for scheduled publication are converted too, and are published at the scheduled time.** The values of fields that are not carried over are deleted, and the public URL is decided again by the new template.
+- **Versions waiting for scheduled publication are converted too, and are published at the scheduled time.** The values of fields that are not carried over are deleted, and the public URL is decided again by the new template. An entry that does not pass the checks of the new template (required fields and the hook before publishing) is not published.
 - Entries of content types that are not carried over are deleted, and their schedules are cancelled.
 - The switch is recorded in the audit log, and administrators are notified.
 - If registered queries would stop working, a list of them appears. Fix your site's queries before switching, or confirm and switch anyway.
