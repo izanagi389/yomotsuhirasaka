@@ -3,12 +3,14 @@
 //! - 1つの問い合わせ（query）か、回答のストリーミングの購読（subscription。M4）だけを含むこと。ミューテーションなどは受け付けない。
 //! - スキーマに対する検証と、深さ・複雑さの上限。仮の変数で実行するが、データは読まない（[`RequestData::tx`] を None にする）。
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use async_graphql::dynamic::Schema;
 use async_graphql::futures_util::StreamExt as _;
 use async_graphql::parser::types::{
     BaseType, DocumentOperations, ExecutableDocument, OperationType, Selection, SelectionSet, Type,
+    TypeKind, TypeSystemDefinition,
 };
 use serde_json::{Map, Value};
 use tokio::sync::Mutex;
@@ -18,8 +20,12 @@ use super::names::{ANSWER_FIELD, ANSWER_STREAM_FIELD, VISITOR_ID_ARG};
 use super::queries::MAX_QUERY_BYTES;
 use super::schema::RequestData;
 
+/// 文字列の変数の仮の値。日付のように書式を確かめる引数にも渡るので、検証だけのときは、この値の書式を確かめない
+/// （[`RequestData::placeholder_text`]）。文に直接書いた値と区別するため、空の文字列にはしない。
+pub(super) const PLACEHOLDER_TEXT: &str = "yomi:placeholder";
+
 /// 検証のための仮の変数の値（型に合う最小の値）。
-fn placeholder(ty: &Type) -> Value {
+fn placeholder(ty: &Type, inputs: &InputTypes) -> Value {
     if ty.nullable {
         return Value::Null;
     }
@@ -31,8 +37,52 @@ fn placeholder(ty: &Type) -> Value {
             "Boolean" => Value::Bool(false),
             // 形を確かめる引数（`sitemap` の `after`、参照での絞り込み）があるので、どの記事でもない ID にする
             "ID" => Value::String(Uuid::nil().to_string()),
-            _ => Value::String(String::new()),
+            // 入力の型のフィールドは、どれも省ける
+            other if inputs.objects.contains(other) => Value::Object(Map::new()),
+            other => Value::String(
+                inputs
+                    .enums
+                    .get(other)
+                    .cloned()
+                    .unwrap_or_else(|| PLACEHOLDER_TEXT.to_owned()),
+            ),
         },
+    }
+}
+
+/// スキーマの入力の型のうち、仮の値を作るのに要るもの。
+#[derive(Default)]
+struct InputTypes {
+    /// 列挙型の名前と、最初の値。
+    enums: HashMap<String, String>,
+    /// 入力オブジェクトの名前。
+    objects: HashSet<String>,
+}
+
+impl InputTypes {
+    /// スキーマの SDL から読む（組み立てた後の動的スキーマからは、型の一覧を取れないため）。
+    fn of(schema: &Schema) -> Result<Self, Vec<String>> {
+        let doc = async_graphql::parser::parse_schema(schema.sdl())
+            .map_err(|e| vec![format!("the delivery schema could not be read: {e}")])?;
+        let mut types = Self::default();
+        for definition in doc.definitions {
+            let TypeSystemDefinition::Type(ty) = definition else {
+                continue;
+            };
+            let name = ty.node.name.node.to_string();
+            match ty.node.kind {
+                TypeKind::Enum(e) => {
+                    if let Some(first) = e.values.first() {
+                        types.enums.insert(name, first.node.value.node.to_string());
+                    }
+                }
+                TypeKind::InputObject(_) => {
+                    types.objects.insert(name);
+                }
+                _ => {}
+            }
+        }
+        Ok(types)
     }
 }
 
@@ -242,6 +292,12 @@ pub async fn check(schema: &Schema, query: &str) -> Result<(), Vec<String>> {
             ]);
         }
     };
+    // 変数のない文では、SDL を組み立てない
+    let inputs = if op.node.variable_definitions.is_empty() {
+        InputTypes::default()
+    } else {
+        InputTypes::of(schema)?
+    };
     let variables: Map<String, Value> = op
         .node
         .variable_definitions
@@ -249,7 +305,7 @@ pub async fn check(schema: &Schema, query: &str) -> Result<(), Vec<String>> {
         .map(|v| {
             (
                 v.node.name.node.to_string(),
-                placeholder(&v.node.var_type.node),
+                placeholder(&v.node.var_type.node, &inputs),
             )
         })
         .collect();
@@ -289,7 +345,74 @@ pub async fn check(schema: &Schema, query: &str) -> Result<(), Vec<String>> {
 mod tests {
     use std::fmt::Write as _;
 
+    use serde_json::json;
+
     use super::*;
+    use crate::delivery::schema;
+    use yomi_schema::delivery::QueryLimits;
+    use yomi_schema::manifest::{ContentType, Field};
+
+    /// 日付（`day`）、日時（`moment`）、選択肢（`kind`）、数値（`rating`）、真偽値（`featured`）を持つ `post` のスキーマ。
+    fn filterable_schema() -> Schema {
+        let field = |v: Value| serde_json::from_value::<Field>(v).expect("field");
+        let mut manifest = yomi_schema::testing::sample();
+        let post: &mut ContentType = &mut manifest.content_types[0];
+        post.name = "post".to_owned();
+        for f in [
+            json!({ "name": "day", "type": "date" }),
+            json!({ "name": "moment", "type": "datetime" }),
+            json!({ "name": "rating", "type": "number" }),
+            json!({ "name": "featured", "type": "boolean" }),
+            json!({ "name": "kind", "type": "select",
+                    "options": [{ "value": "a", "label": { "ja": "A", "en": "A" } }] }),
+        ] {
+            post.fields.push(field(f));
+        }
+        let limits = QueryLimits {
+            depth: 10,
+            complexity: 1000,
+        };
+        schema::build(&manifest, false, limits).expect("schema")
+    }
+
+    /// 必須で宣言した変数は、型の合う値を渡せば実行できるので、登録の検査で断らない。
+    #[tokio::test]
+    async fn required_variables_in_conditions_are_accepted() {
+        let schema = filterable_schema();
+        let mut refused = Vec::new();
+        for query in [
+            r#"query ($v: String!) { postList(locale: "ja", where: { day: { gte: $v } }) { id } }"#,
+            r#"query ($v: String!) { postList(locale: "ja", where: { moment: { lte: $v } }) { id } }"#,
+            r#"query ($v: String!) { postList(locale: "ja", where: { kind: { eq: $v } }) { id } }"#,
+            r#"query ($v: Float!) { postList(locale: "ja", where: { rating: { gte: $v } }) { id } }"#,
+            r#"query ($v: YomiDateRange!) { postList(locale: "ja", where: { day: $v }) { id } }"#,
+            r#"query ($v: PostWhere!) { postList(locale: "ja", where: $v) { id } }"#,
+            r#"query ($v: PostOrderBy!) { postList(locale: "ja", orderBy: $v) { id } }"#,
+            r#"query ($v: YomiSortDirection!) { postList(locale: "ja", orderBy: { day: $v }) { id } }"#,
+        ] {
+            if let Err(problems) = check(&schema, query).await {
+                refused.push((query, problems));
+            }
+        }
+        assert!(refused.is_empty(), "{refused:#?}");
+    }
+
+    /// 文に直接書いた値と、型の合わない変数は、これまでどおり登録の検査で断る。
+    #[tokio::test]
+    async fn wrong_literals_and_variable_types_are_refused() {
+        let schema = filterable_schema();
+        for query in [
+            r#"query { postList(locale: "ja", where: { day: { gte: "2026-02-30" } }) { id } }"#,
+            r#"query { postList(locale: "ja", where: { day: { gte: "" } }) { id } }"#,
+            r#"query { postList(locale: "ja", where: { moment: { gte: "2026-02-01" } }) { id } }"#,
+            r#"query ($v: Int!) { postList(locale: "ja", where: { day: { gte: $v } }) { id } }"#,
+            // 必須の変数を使う条件も、条件の数の上限（5つ）に数える
+            r#"query ($v: String!, $r: ID!) { postList(locale: "ja", where: { day: { gte: $v }, moment: { gte: $v }, kind: { eq: "a" }, rating: { gte: 1 }, featured: { eq: true }, related: { contains: $r } }) { id } }"#,
+            r#"query ($v: Missing!) { postList(locale: "ja", where: $v) { id } }"#,
+        ] {
+            assert!(check(&schema, query).await.is_err(), "{query}");
+        }
+    }
 
     #[test]
     fn answer_fields_are_counted_through_aliases_and_fragments() {

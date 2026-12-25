@@ -55,6 +55,13 @@ impl RequestData {
         Ok(())
     }
 
+    /// 検証だけのとき（登録）に、文字列の変数へ入れた仮の値。実際に実行するときは None。
+    pub(super) fn placeholder_text(&self) -> Option<&'static str> {
+        self.app
+            .is_none()
+            .then_some(super::validate::PLACEHOLDER_TEXT)
+    }
+
     /// 解決した記事の数が上限を超えたか。
     pub fn over_limit(&self) -> bool {
         self.resolved.load(Ordering::Relaxed) > self.max_resolved

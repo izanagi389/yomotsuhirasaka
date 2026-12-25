@@ -1,4 +1,4 @@
-<!-- source-sha256: 4cfd82b01fec09693ca98a7727d2f5480282b37fc3d2103e9c042bed59df3257 -->
+<!-- source-sha256: 6490b87c89568ce046e87e74b5f8c67dca34231e6d7450b55700c9da6babc9b4 -->
 # Delivery API
 
 This is a GraphQL API. Call it from your site's server. **Do not let browsers call it directly.** There are no public keys.
@@ -297,7 +297,7 @@ query ($category: String) {
 - You can sort by only one key. The keys are `number`, `date` and `datetime` fields and `publishedAt`, and the direction is `ASC` or `DESC`. Entries without a value come last in either direction. Without `orderBy`, entries are in order of first publication, newest first.
 - The query is refused if it has too many conditions or keys, if it uses a field that is not available, or if the format of a value is wrong (a date that is not `YYYY-MM-DD`, a date and time without a time zone offset, and so on). Conditions written directly in the query are checked when it is registered, and conditions passed in variables are checked each time it runs.
 - A condition whose value is `null`, or whose variable is not passed, is ignored. In the example above, if you do not pass `$category`, entries of all categories are returned.
-- Declare variables for conditions on `date` and `datetime` as `String`, not `String!`. With `String!`, the query is refused by the check on registration (which uses an empty string as a placeholder value).
+- If you declare the variable for a condition as required (such as `String!` or `BlogPostWhere!`), you must pass a value every time you run the query. The format of `date` and `datetime` values is checked when the query runs, not when it is registered.
 - Both the default and the maximum of `limit` are the content type's `listLimit`. A larger value is not an error. It is lowered to the maximum.
 - Conditions apply to the values of the published version. You cannot filter by the values of drafts.
 - A condition on a reference matches only if the referenced entry has a published entry in the same locale as the list (the same check as when references are returned).
