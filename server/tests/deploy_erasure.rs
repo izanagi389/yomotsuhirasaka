@@ -294,3 +294,64 @@ async fn entries_of_a_removed_type_are_purged() {
     })
     .await;
 }
+
+/// ワークスペースのロールで、文を実行する。
+async fn write(server: &Server, ws: Uuid, sql: &'static str) {
+    let db = workspace_db::lookup(&server.pool, ws)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut tx = workspace_db::begin(&server.pool, &db).await.unwrap();
+    sqlx::query(sql).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+}
+
+/// 前のデプロイが版に残した値（消したフィールド、グループの中、消したコンテンツタイプ）は、起動のときに一度だけ消える。
+#[tokio::test]
+async fn values_left_by_earlier_deployments_are_erased_once() {
+    with_scratch(|app, migration| async move {
+        let server = start(config(&app, &migration)).await;
+        let (root, token) = root_with_deploy_token(&server).await;
+        let faq = json!([{"name": "faq", "type": "group", "fields": [{"name": "q", "type": "text"}]}]);
+        assert_eq!(deploy(&server, &token, "blog", &template(&faq, &json!([])), "").await.status, 200);
+        let ws = workspace_with_template(&server, &root, "A", "blog").await;
+        let fields = |slug: &str| json!({"title": "KEPT", "slug": slug, "faq": [{"q": "KEPT-Q"}]});
+        let (_, dirty) = draft(&server, &root, ws, "post", fields("dirty")).await;
+        publish(&server, &root, &dirty).await;
+        let (_, clean) = draft(&server, &root, ws, "post", fields("clean")).await;
+        publish(&server, &root, &clean).await;
+        let (_, scheduled) = draft(&server, &root, ws, "post", fields("scheduled")).await;
+        schedule(&server, &root, &scheduled).await;
+        let (_, typed) = draft(&server, &root, ws, "post", fields("typed")).await;
+        publish(&server, &root, &typed).await;
+
+        // 前のデプロイが残した形にする
+        write(&server, ws, r#"UPDATE versions SET fields = jsonb_set(fields || '{"secret": "GONE-1"}', '{faq,0,note}', '"GONE-2"')
+            WHERE fields ->> 'slug' = 'dirty'"#).await;
+        write(&server, ws, r#"UPDATE schedules SET prepared = jsonb_set(prepared, '{fields,secret}', '"GONE-3"')"#).await;
+        write(&server, ws, r#"UPDATE versions SET fields = fields || '{"title": "GONE-4"}' WHERE fields ->> 'slug' = 'typed'"#).await;
+        write(&server, ws, "UPDATE entries SET content_type = 'note'
+            WHERE id IN (SELECT entry_id FROM versions WHERE fields ->> 'slug' = 'typed')").await;
+
+        // 新しく作ったワークスペースは対象でない
+        yomi_server::schema::leftovers::erase_all(&server.state).await;
+        assert!(stored(&server, ws).await.contains("GONE-1"));
+
+        sqlx::query("UPDATE yomi.workspaces SET leftover_values = true").execute(&server.state.migration).await.unwrap();
+        yomi_server::schema::leftovers::erase_all(&server.state).await;
+        let found = stored(&server, ws).await;
+        assert!(!found.contains("GONE"), "{found}");
+        assert!(found.matches("KEPT-Q").count() >= 3, "{found}");
+        // 値の残っていなかった版の署名は変わらず、消したコンテンツタイプの記事は公開中でなくなる
+        let signed = "SELECT count(*) FROM versions WHERE signature IS NOT NULL AND fields ->> 'slug' = 'clean'";
+        assert_eq!(read::<i64>(&server, ws, signed).await, 1);
+        assert_eq!(read::<i64>(&server, ws, "SELECT count(*) FROM entries WHERE published_version_id IS NOT NULL").await, 2);
+        assert_eq!(read::<i64>(&server, ws, "SELECT count(*) FROM schedules WHERE state = 'pending'").await, 1);
+        // 前の切り替えが、今の名前の表に残した下書きも消える
+        assert_eq!(read::<i64>(&server, ws, "SELECT count(*) FROM ct_post").await, 3);
+        let waiting: i64 = sqlx::query_scalar("SELECT count(*) FROM yomi.workspaces WHERE leftover_values")
+            .fetch_one(&server.pool).await.unwrap();
+        assert_eq!(waiting, 0, "二度目は行わない");
+    })
+    .await;
+}

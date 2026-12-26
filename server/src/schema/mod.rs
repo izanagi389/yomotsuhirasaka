@@ -5,6 +5,7 @@ pub mod deploy;
 pub mod diff;
 pub mod erasure;
 mod forget;
+pub mod leftovers;
 pub use yomi_schema::manifest;
 pub mod migrate;
 pub mod narrowing;

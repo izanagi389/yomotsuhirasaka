@@ -1062,6 +1062,8 @@ async fn serve(config: Config) -> Result<()> {
         media_storage,
         egress,
     );
+    // 前の版のデプロイで消したフィールドの、版に残った値を消す（作り直しと検索用データの処理より先に）
+    yomi_server::schema::leftovers::erase_all(&state).await;
     // 変換結果のない・古い公開中の版を作り直す（Q58）
     if let Err(e) = yomi_server::content::rerender::schedule_all(&state.pool, &state.keys).await {
         tracing::error!("cannot queue re-rendering: {e:#}");

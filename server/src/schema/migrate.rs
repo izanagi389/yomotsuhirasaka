@@ -11,9 +11,9 @@ use anyhow::Result;
 use sqlx::PgConnection;
 
 use super::diff::{narrowed, shape_changed};
+use super::erasure;
 use super::manifest::{ContentType, Field, FieldType, Manifest, types_by_name};
 use super::narrowing;
-use super::{erasure, forget};
 use crate::db::Ident;
 use crate::workspace_db::WorkspaceDb;
 
@@ -360,23 +360,13 @@ pub async fn apply(
     }
 
     // 消える値を、版と予約版からも消す（DDLの前に）
-    let changed: Vec<&str> = old_types
-        .iter()
-        .filter(|(name, oct)| {
-            new_types
-                .get(*name)
-                .is_none_or(|nct| !erasure::lossy_fields(oct, nct).is_empty())
-        })
-        .map(|(name, _)| *name)
+    let kept: Vec<&ContentType> = old_types.values().copied().collect();
+    let removed: Vec<&str> = old_types
+        .keys()
+        .copied()
+        .filter(|name| !new_types.contains_key(name))
         .collect();
-    forget::invalidate_derived(conn, db, &changed).await?;
-    for name in &changed {
-        match (old_types.get(name), new_types.get(name)) {
-            (Some(oct), Some(nct)) => erasure::erase(conn, db, oct, nct).await?,
-            _ => forget::purge_type(conn, db, name).await?,
-        }
-    }
-    forget::forget_lost_links(conn, db, new, &changed).await?;
+    erasure::apply(conn, db, &kept, &removed, new).await?;
 
     // DDL
     for name in old_types.keys().filter(|n| !new_types.contains_key(*n)) {
