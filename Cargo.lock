@@ -4819,7 +4819,7 @@ dependencies = [
 
 [[package]]
 name = "yomi-schema"
-version = "1.0.0-rc.9"
+version = "1.0.0-rc.10"
 dependencies = [
  "async-graphql",
  "schemars",
@@ -4829,7 +4829,7 @@ dependencies = [
 
 [[package]]
 name = "yomi-schema-wasm"
-version = "1.0.0-rc.9"
+version = "1.0.0-rc.10"
 dependencies = [
  "serde_json",
  "yomi-schema",
@@ -4837,7 +4837,7 @@ dependencies = [
 
 [[package]]
 name = "yomi-server"
-version = "1.0.0-rc.9"
+version = "1.0.0-rc.10"
 dependencies = [
  "ammonia",
  "anyhow",
