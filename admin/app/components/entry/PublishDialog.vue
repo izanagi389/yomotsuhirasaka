@@ -21,7 +21,8 @@ import { Textarea } from "@/components/ui/textarea";
 import SourceDiffDialog from "~/components/entry/SourceDiffDialog.vue";
 import UnpublishTimeField from "~/components/entry/UnpublishTimeField.vue";
 import ConflictPanel from "~/components/assist/ConflictPanel.vue";
-import type { CorrectionTemplate, Draft, PublishCheck, Published } from "~/utils/content";
+import type { ContentType, CorrectionTemplate, Draft, FieldValue, PublishCheck, Published } from "~/utils/content";
+import type { FieldPlace } from "~/utils/publishCheck";
 import { browserTimeZone, fromLocalInput, toLocalInput } from "~/utils/fieldValues";
 
 const props = defineProps<{
@@ -29,6 +30,10 @@ const props = defineProps<{
   entryId: string;
   /** 記事のロケール（訂正の説明の定型文を選ぶ）。 */
   locale: string;
+  /** 記事のコンテンツタイプ（フィールドの表示名を出す）。 */
+  contentType: ContentType | undefined;
+  /** 画面のフィールドの値（代替テキストのない画像が、本文の何番目かを数える。確認の前に保存するので、下書きと同じ）。 */
+  fields: Record<string, FieldValue>;
   /** 訂正として公開するか。 */
   correction: boolean;
   /** 予約公開か（訂正とは一緒に使わない）。 */
@@ -67,7 +72,7 @@ async function loadEnd(opening: boolean) {
   currentEnd.value = unpublishAt;
   if (opening || untouched) endsAt.value = toLocalInput(unpublishAt);
 }
-const { t } = useI18n();
+const { t, locale: uiLocale } = useI18n();
 const api = useApi();
 
 const check = ref<PublishCheck | null>(null);
@@ -164,21 +169,46 @@ async function publish() {
   }
 }
 
-/** `fields.body.content[2]` を、人が読める場所にする（フィールドの名前と、何番目の画像か）。 */
-function imagePlace(path: string, index: number): string {
-  // 画像のフィールドは `fields.<名前>` だけ（1枚なので番号を付けない）
-  const imageField = /^fields\.([^.[]+)$/.exec(path)?.[1];
-  if (imageField) return t("publish.imageField", { field: imageField });
-  const field = /^fields\.([^.[]+)/.exec(path)?.[1] ?? "";
-  return t("publish.imagePlace", { field, n: index + 1 });
+/** フィールドの表示名。グループの中なら「グループ（2件目）の 項目」。 */
+function placeName({ field, group }: FieldPlace): string {
+  const name = fieldLabel(field, uiLocale.value);
+  return group ? t("publish.inGroup", { group: fieldLabel(group.field, uiLocale.value), n: group.item, field: name }) : name;
 }
-/** 公開を止める問題の文。必須の欠けは画面の言語で、それ以外はサーバーの文のまま。 */
-function problemText(p: string): string {
-  const field = /^fields\.([^:]+): required to publish$/.exec(p)?.[1];
-  return field ? t("publish.required", { field }) : p;
+/** `fields.body.content[2]` を、人が読める場所にする（フィールドの表示名と、本文の何番目の画像か）。 */
+function imagePlace(path: string): string {
+  const found = parseFieldPath(path, props.contentType);
+  if (!found) return path;
+  const field = placeName(found.place);
+  // 画像のフィールドは1枚なので番号を付けない
+  const n = found.rest ? imageNumber(props.fields[found.place.field.name], found.rest) : null;
+  return n === null ? t("publish.imageField", { field }) : t("publish.imagePlace", { field, n });
+}
+/** 公開を止める問題の文を、画面の言語で出す。フックの理由と、値の誤りの詳しい内容は、サーバーの文のまま。 */
+function problemText(text: string): string {
+  const p = parseProblem(text, props.contentType);
+  switch (p.kind) {
+    case "required":
+      return t("publish.required", { field: placeName(p.place) });
+    case "invalid":
+      return t("publish.invalid", { field: placeName(p.place), detail: p.detail });
+    case "parentCycle":
+      return t("errors.reference_cycle");
+    case "parentTooDeep":
+      return t("errors.reference_too_deep");
+    case "hookReason":
+      return p.reason;
+    case "hookFailed":
+      return t("publish.hookFailed", { detail: p.detail });
+    case "bodyFailed":
+      return t("publish.bodyFailed", { detail: p.detail });
+    case "urlFailed":
+      return t("publish.urlFailed", { detail: p.detail });
+    case "other":
+      return p.text;
+  }
 }
 function sectionName(s: { anchor: string | null; title: string | null; field: string | null }): string {
-  if (!s.anchor) return t("publish.lead", { field: s.field ?? "" });
+  if (!s.anchor) return t("publish.lead", { field: s.field ? fieldLabel(props.contentType?.fields.find((f) => f.name === s.field) ?? { name: s.field }, uiLocale.value) : "" });
   return s.title?.trim() || s.anchor;
 }
 </script>
@@ -208,7 +238,7 @@ function sectionName(s: { anchor: string | null; title: string | null; field: st
           <h3 class="font-medium text-destructive">{{ t("publish.missingAlt") }}</h3>
           <p class="text-muted-foreground">{{ t("publish.missingAltHelp") }}</p>
           <ul class="list-disc pl-5">
-            <li v-for="(p, i) in check.imagesMissingAlt" :key="p">{{ imagePlace(p, i) }}</li>
+            <li v-for="p in check.imagesMissingAlt" :key="p">{{ imagePlace(p) }}</li>
           </ul>
         </section>
 
