@@ -1,4 +1,4 @@
-<!-- source-sha256: 26b91befbdc728dd21346445517f9cb6e21e9b0f8dadeea82b10907c6ba12acb -->
+<!-- source-sha256: 7e777747d0f2d641b7b075188901cfe24e2fb735d338313b7586ae468a4f83bd -->
 # Signatures on published versions (detecting tampering)
 
 Each time an entry is published, the CMS signs that version. Your site, readers and AI can use a public key to verify that an entry returned by the delivery API is "exactly as it was when published in the CMS".
@@ -103,6 +103,8 @@ When you update the server to a release with this feature, a background process 
 ### When the template is switched
 
 When a workspace is switched to another template, the signatures of versions whose field values or names changed are removed, so that removed values do not remain in the signed JSON. A background process signs the published versions again with the new values. It normally starts within an hour, and until it finishes, `versionSignature` is `null` and `yomi verify --require-signed` fails. Signatures of versions whose values and names did not change are kept as they are.
+
+The same applies to [a deploy that removes values](templates-and-cli.md#destructive-changes), such as removing a field.
 
 ### When a URL is recalculated
 

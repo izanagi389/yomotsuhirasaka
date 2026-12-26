@@ -9,8 +9,6 @@
 //! 3. 記事のコンテンツタイプの名前と、版の本文の JSON（過去の版と、予約公開を待っている版を含む）を、対応づけに従って書き換える
 //! 4. 名前を変えた古いマニフェストから新しいマニフェストへ、ふつうの移行（[`super::migrate::apply`]）を行う
 
-mod forget;
-
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use anyhow::Result;
@@ -18,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sqlx::PgConnection;
 
+use super::forget;
 use super::manifest::{ContentType, Field, GROUP_ITEM_ID_KEY, Manifest};
 use super::migrate::{self, column_name, table_name};
 use crate::db::Ident;
@@ -489,46 +488,6 @@ async fn rewrite_scheduled(
     Ok(())
 }
 
-/// 引き継がないコンテンツタイプの記事の予約を取り消し、予約版の中身を消す（記事を削除したときと同じ）。
-async fn cancel_scheduled(
-    conn: &mut PgConnection,
-    db: &WorkspaceDb,
-    content_type: &str,
-) -> Result<()> {
-    let schema = &db.schema;
-    sqlx::query(crate::sql!(
-        "UPDATE {schema}.schedules s SET state = 'cancelled', reason = $2, prepared = NULL, closed_at = now()
-         WHERE s.state = 'pending'
-           AND s.entry_id IN (SELECT id FROM {schema}.entries WHERE content_type = $1)"
-    ))
-    .bind(content_type)
-    .bind(crate::content::scheduling::Reason::Deleted.as_str())
-    .execute(&mut *conn)
-    .await?;
-    Ok(())
-}
-
-/// 書き換えて値の変わった版の署名を消す。署名した内容（配信APIがそのまま返す）に、消した値や古い名前を残さないため。
-/// 公開中の版には、裏の処理が新しい値で署名し直す（`signing_backfill`）。値の変わらない版の署名は残す。
-/// 名前は切り替える前のもの。
-async fn clear_outdated_signatures(
-    conn: &mut PgConnection,
-    db: &WorkspaceDb,
-    content_type: &str,
-) -> Result<()> {
-    let schema = &db.schema;
-    sqlx::query(crate::sql!(
-        "UPDATE {schema}.versions v SET signing_key_id = NULL, signature = NULL, signed_content = NULL
-         WHERE v.signed_content IS NOT NULL
-           AND v.signed_content::jsonb -> 'fields' IS DISTINCT FROM v.fields
-           AND v.entry_id IN (SELECT id FROM {schema}.entries WHERE content_type = $1)"
-    ))
-    .bind(content_type)
-    .execute(&mut *conn)
-    .await?;
-    Ok(())
-}
-
 /// 切り替えを行う（呼ぶ側のトランザクションの中で。`Err(Failure)` なら巻き戻すこと）。
 pub async fn apply(
     conn: &mut PgConnection,
@@ -541,14 +500,26 @@ pub async fn apply(
     let Some(old) = old else {
         return migrate::apply(conn, db, None, new).await;
     };
-    forget::invalidate_derived(conn, db, plan).await?;
+    // 値が消えるか、フィールドの名前が変わるもの。名前だけが変わるときも含めるのは、検索の対象でなくなった値を、
+    // 前のチャンクから出さないため（INV-SRC-03）
+    let changed: Vec<&str> = plan
+        .content_types
+        .iter()
+        .filter(|t| {
+            t.to.is_none()
+                || t.fields
+                    .iter()
+                    .any(|f| f.loses_values() || f.to.as_ref() != Some(&f.from))
+        })
+        .map(|t| t.from.as_str())
+        .collect();
+    forget::invalidate_derived(conn, db, &changed).await?;
     // 1. 消すもの
     for tp in &plan.content_types {
         let table = table_name(&tp.from)?;
         match &tp.to {
             None => {
-                cancel_scheduled(conn, db, &tp.from).await?;
-                forget::purge_entries(conn, db, &tp.from).await?;
+                forget::purge_type(conn, db, &tp.from).await?;
                 exec(conn, crate::sql!("DROP TABLE {schema}.{table}")).await?;
             }
             Some(_) => {
@@ -637,7 +608,7 @@ pub async fn apply(
         .bind(&tp.from)
         .execute(&mut *conn)
         .await?;
-        clear_outdated_signatures(conn, db, &tp.from).await?;
+        forget::clear_outdated_signatures(conn, db, &tp.from).await?;
         rewrite_scheduled(conn, db, &tp.from, (&olds, &news)).await?;
     }
     let (from_names, to_names): (Vec<&str>, Vec<&str>) =
@@ -654,7 +625,18 @@ pub async fn apply(
     .execute(&mut *conn)
     .await?;
     // 4. ふつうの移行
-    migrate::apply(conn, db, Some(&renamed_old(old, plan)), new).await
+    if let Err(failure) = migrate::apply(conn, db, Some(&renamed_old(old, plan)), new).await? {
+        return Ok(Err(failure));
+    }
+    // なくなるコンテンツタイプの記事のリンクは消してある。その URL も消すため、残るものがなくても呼ぶ
+    let losing: Vec<&str> = plan
+        .content_types
+        .iter()
+        .filter(|t| t.to.is_none() || t.fields.iter().any(FieldPlan::loses_values))
+        .map(|t| t.to.as_deref().unwrap_or(&t.from))
+        .collect();
+    forget::forget_lost_links(conn, db, new, &losing).await?;
+    Ok(Ok(()))
 }
 
 /// 切り替えの指定。
@@ -802,15 +784,7 @@ async fn switch_locked(
 ) -> Result<std::result::Result<Outcome, Rejected>> {
     let mut tx = sqlx::Connection::begin(&mut *conn).await?;
     if !req.dry_run {
-        // 動いている公開（予約の時刻の公開を含む）が終わるのを待つ。ワークスペースの行より先に取る（公開と同じ順）
-        crate::signing::block_publishing(&mut tx, workspace_id).await?;
-        // 記事は、ほかの操作（予約の取り消し、下書きの保存など）と同じく、予約と下書きの表より先にロックする
-        let schema = WorkspaceDb::names_for(workspace_id).schema;
-        sqlx::query(crate::sql!(
-            "SELECT id FROM {schema}.entries ORDER BY id FOR UPDATE"
-        ))
-        .execute(&mut *tx)
-        .await?;
+        forget::lock_entries(&mut tx, workspace_id).await?;
     }
     let Loaded {
         from,

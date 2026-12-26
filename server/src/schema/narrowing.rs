@@ -4,7 +4,7 @@
 //!   下書き・公開中の版・予約版の値を新しい定義で確かめ、合わないものが1つでもあれば移行を止める（記事のIDを示す）。
 //!   公開中の版と予約版では、グループの中の必須のフィールドがそろっていることも確かめる（下書きは書きかけでよい）。
 //! - グループの中で外したフィールドと型を変えたフィールドの値は、直下のフィールドの列と同じく消す（下書きから取り除く）。
-//!   公開中の版と予約版には残るが、配信では新しい定義にないものとして読まない。
+//!   版と予約版からは [`super::erasure`] が消すので、消した後に残る値で確かめる。
 //! - `acyclic` を後から付ける変更では、公開中の版と予約版の親をたどり、循環か親の数の上限を超えるものがあれば止める
 //!   （02-schema-and-delivery-api.md「循環しない参照」、INV-SCH-11）。
 
@@ -16,6 +16,7 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::diff::shape_changed;
+use super::erasure;
 use super::manifest::{Field, FieldType, GROUP_ITEM_ID_KEY};
 use super::migrate::{column_name, table_name};
 use crate::content::{acyclic, fields, groups};
@@ -24,7 +25,7 @@ use crate::workspace_db::WorkspaceDb;
 /// 移行の失敗の理由に載せる記事の数の上限。
 const MAX_LISTED_ENTRIES: usize = 10;
 
-/// 古い定義の値のうち、新しい定義で残すもの。グループの中で、外れたフィールドと型が変わったフィールドの値を除く。
+/// 下書きの古い定義の値のうち、新しい定義で残すもの。グループの中で、外れたフィールドと型が変わったフィールドの値を除く。
 fn kept_value(old: &Field, new: &Field, value: &Value) -> Value {
     if new.kind != FieldType::Group {
         return value.clone();
@@ -119,7 +120,12 @@ pub async fn violations(
         .chain(published.iter().chain(&scheduled).map(|r| (r, true)));
     for ((entry_id, raw), complete) in rows {
         let value: Value = serde_json::from_str(raw)?;
-        if !fits(new, &kept_value(old, new, &value), complete) {
+        let kept = if complete {
+            erasure::remaining(old, new, &value).unwrap_or(Value::Null)
+        } else {
+            kept_value(old, new, &value)
+        };
+        if !fits(new, &kept, complete) {
             found.insert(*entry_id);
         }
     }

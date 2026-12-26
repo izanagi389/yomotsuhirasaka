@@ -186,8 +186,7 @@ pub(super) async fn run_deploy(
         return Ok(Json(DeployResponse::Checked(checked)));
     }
     match deploy::deploy(
-        &state.scripts,
-        &state.migration,
+        state,
         organization_id,
         name,
         manifest,
