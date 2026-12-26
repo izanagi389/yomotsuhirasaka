@@ -18,8 +18,9 @@ use uuid::Uuid;
 
 use super::diff::{Breaking, breaking_changes};
 use super::manifest::{self, Manifest};
-use super::migrate;
+use super::{erasure, forget, migrate};
 use crate::audit;
+use crate::http::AppState;
 use crate::workspace_db::WorkspaceDb;
 
 /// デプロイを同時に1つだけにするための、アドバイザリーロックのキー（任意の固定値）。
@@ -191,10 +192,8 @@ pub async fn check(
     Ok(out)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub async fn deploy(
-    engine: &crate::script::Engine,
-    migration: &PgPool,
+    state: &AppState,
     organization_id: Uuid,
     template: &str,
     manifest: Manifest,
@@ -202,18 +201,29 @@ pub async fn deploy(
     queries: QueryCheck,
     actor: Uuid,
 ) -> Result<Result<Outcome, Rejected>> {
-    let problems = validate(engine, &manifest).await;
+    let problems = validate(&state.scripts, &manifest).await;
     if !problems.is_empty() {
         return Ok(Err(Rejected::Invalid(problems)));
     }
     let template = template.to_owned();
-    with_deploy_lock(migration, move |conn| {
+    let migration = state.migration.clone();
+    let state = state.clone();
+    with_deploy_lock(&migration, move |conn| {
         Box::pin(async move {
             let target = Target {
                 organization_id,
                 template: &template,
             };
-            deploy_locked(conn, target, manifest, allow_destructive, queries, actor).await
+            deploy_locked(
+                conn,
+                &state,
+                target,
+                manifest,
+                allow_destructive,
+                queries,
+                actor,
+            )
+            .await
         })
     })
     .await
@@ -264,6 +274,7 @@ struct Target<'a> {
 
 async fn deploy_locked(
     conn: &mut PgConnection,
+    state: &AppState,
     Target {
         organization_id,
         template,
@@ -286,6 +297,13 @@ async fn deploy_locked(
         let broken = broken_queries(conn, &targets, &manifest, queries).await?;
         if !broken.is_empty() {
             return Ok(Err(Rejected::BrokenQueries(broken)));
+        }
+    }
+
+    if old.is_some_and(|old| erasure::erases(old, &manifest)) {
+        // 版の値を消す間、公開を待たせるロックに使う（`signing::block_publishing`）
+        for &workspace_id in &targets {
+            crate::signing::ensure(&state.pool, &state.keys, workspace_id).await?;
         }
     }
 
@@ -432,6 +450,9 @@ async fn migrate_workspace(
     old: Option<&Manifest>,
     manifest: &Manifest,
 ) -> Result<Result<(), migrate::Failure>> {
+    if old.is_some_and(|old| erasure::erases(old, manifest)) {
+        forget::lock_entries(conn, workspace_id).await?;
+    }
     let db = WorkspaceDb::names_for(workspace_id);
     let state: String =
         sqlx::query_scalar("SELECT schema_state FROM yomi.workspaces WHERE id = $1 FOR UPDATE")

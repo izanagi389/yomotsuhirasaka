@@ -1607,7 +1607,7 @@
     "checkTitle": "What deploying {name} would do",
     "unchanged": "Same as what is deployed. It is applied only to workspaces that do not have a schema yet.",
     "problems": "The template has problems and cannot be deployed.",
-    "destructive": "There are destructive changes (such as removed fields). Data may be lost.",
+    "destructive": "There are destructive changes (such as removed fields). The lost data is also removed from past versions and cannot be restored.",
     "allowDestructive": "Allow destructive changes",
     "brokenQueries": "Registered queries of these workspaces would break. Nothing is deployed to any workspace until the queries are fixed or breaking them is allowed.",
     "allowBrokenQueries": "Apply to every workspace even if queries break (those queries will fail)",

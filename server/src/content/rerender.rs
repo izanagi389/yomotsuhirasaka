@@ -95,11 +95,11 @@ pub async fn run(pool: &PgPool, engine: &Engine, payload: &[u8]) -> Result<Outco
             break;
         };
         after = last;
-        for (version_id, content_type, fields) in rows {
+        for (version_id, content_type, raw) in rows {
             let Some(ct) = applied.manifest.content_type(&content_type) else {
                 continue;
             };
-            let fields: Map<String, Value> = match serde_json::from_str(&fields)? {
+            let fields: Map<String, Value> = match serde_json::from_str(&raw)? {
                 Value::Object(m) => m,
                 _ => Map::new(),
             };
@@ -113,13 +113,14 @@ pub async fn run(pool: &PgPool, engine: &Engine, payload: &[u8]) -> Result<Outco
                 }
             };
             let mut tx = workspace_db::begin(pool, &db).await?;
-            // 待っている間に本文が抹消されていたら書かない
+            // 待っている間に本文が抹消されたか、デプロイで値が消えていたら書かない（消した値の変換結果を戻さないため）
             sqlx::query(
-                "UPDATE versions SET rendered = $2::jsonb, rendered_with = $3 WHERE id = $1 AND fields IS NOT NULL",
+                "UPDATE versions SET rendered = $2::jsonb, rendered_with = $3 WHERE id = $1 AND fields = $4::jsonb",
             )
             .bind(version_id)
             .bind(rendered.to_string())
             .bind(CONVERTER_VERSION)
+            .bind(&raw)
             .execute(&mut *tx)
             .await?;
             tx.commit().await?;

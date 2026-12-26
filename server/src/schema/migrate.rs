@@ -2,6 +2,7 @@
 //!
 //! - コンテンツタイプごとにテーブル `ct_<名前>` を作り、フィールドを1列ずつ `f_<名前>` で持つ（下書きの値）。
 //!   公開した版はJSONのスナップショット（`versions.fields`）で持つ（docs/history の Q201）。
+//! - 消した値は、版と予約版からも消す（[`super::erasure`]）。
 //! - 識別子は、検査を通ったマニフェストの名前から作り、必ず [`Ident`] を通して埋め込む。値はパラメーターで渡す。
 //! - 既存のデータが新しいスキーマを満たさない（必須になったフィールドが空の公開中の記事がある、など）ときは失敗にする。
 //!   呼び出し側はトランザクションを巻き戻し、そのワークスペースを「移行待ち」にする。
@@ -12,6 +13,7 @@ use sqlx::PgConnection;
 use super::diff::{narrowed, shape_changed};
 use super::manifest::{ContentType, Field, FieldType, Manifest, types_by_name};
 use super::narrowing;
+use super::{erasure, forget};
 use crate::db::Ident;
 use crate::workspace_db::WorkspaceDb;
 
@@ -315,13 +317,25 @@ pub async fn apply(
             if was_required {
                 continue;
             }
-            if published_value_missing(conn, db, name, &nf.name).await? {
+            // 型が変わり、新しい型で読めない値は消えるので、空と同じに扱う
+            let retyped = oct
+                .and_then(|o| o.field(&nf.name))
+                .filter(|of| shape_changed(of, nf));
+            let mut missing = published_value_missing(conn, db, name, &nf.name).await?;
+            if let (false, Some(of)) = (missing, retyped) {
+                missing = erasure::unreadable_published(conn, db, name, of, nf).await?;
+            }
+            if missing {
                 return Ok(Err(Failure::RequiredValueMissing {
                     content_type: (*name).to_owned(),
                     field: nf.name.clone(),
                 }));
             }
-            if scheduled_value_missing(conn, db, name, &nf.name).await? {
+            let mut missing = scheduled_value_missing(conn, db, name, &nf.name).await?;
+            if let (false, Some(of)) = (missing, retyped) {
+                missing = erasure::unreadable_scheduled(conn, db, name, of, nf).await?;
+            }
+            if missing {
                 return Ok(Err(Failure::ScheduledValueMissing {
                     content_type: (*name).to_owned(),
                     field: nf.name.clone(),
@@ -344,6 +358,25 @@ pub async fn apply(
             }
         }
     }
+
+    // 消える値を、版と予約版からも消す（DDLの前に）
+    let changed: Vec<&str> = old_types
+        .iter()
+        .filter(|(name, oct)| {
+            new_types
+                .get(*name)
+                .is_none_or(|nct| !erasure::lossy_fields(oct, nct).is_empty())
+        })
+        .map(|(name, _)| *name)
+        .collect();
+    forget::invalidate_derived(conn, db, &changed).await?;
+    for name in &changed {
+        match (old_types.get(name), new_types.get(name)) {
+            (Some(oct), Some(nct)) => erasure::erase(conn, db, oct, nct).await?,
+            _ => forget::purge_type(conn, db, name).await?,
+        }
+    }
+    forget::forget_lost_links(conn, db, new, &changed).await?;
 
     // DDL
     for name in old_types.keys().filter(|n| !new_types.contains_key(*n)) {

@@ -1,4 +1,4 @@
-<!-- source-sha256: 84b6d5ea61dc8efabdac0774d275d6ff59e1b7e968ea7ae14d632573627e9d6b -->
+<!-- source-sha256: d820d25d27e3924e3c0eca3c7fee68cfc544d20a9a714a10f2779af56ebf4d10 -->
 # Templates and the CLI
 
 For how to install the CLI, see [Building your first site](getting-started.md#1-build-the-cli-and-the-modules-from-source).
@@ -200,7 +200,12 @@ Narrowing the accepted values without changing the type is also a destructive ch
 
 Even with `--allow-destructive`, a deploy with a narrowing change is stopped if even one entry (its draft, published version or scheduled version) has a value that does not fit the new definition (`value_violates` below). Fix the values in the entries first. Required fields inside a group are checked only in published and scheduled versions (drafts can be unfinished).
 
-When a field is removed from a group or its type changes, its values are removed from drafts. They remain in published and scheduled versions, but are not read on delivery.
+**Removed values cannot be brought back.** A deploy with `--allow-destructive` removes values not only from drafts, but also from every version, including past ones, and from versions waiting for scheduled publication. Export the values you need first, for example through the delivery API.
+
+- **Removed fields** (including fields inside a group): all values are removed. Adding a field with the same name again does not bring them back. Values of fields removed by a deploy on a server up to 1.0.0-rc.9 are an exception: they are still in past versions and come back if you add the field again.
+- **Fields whose type changed**: values in drafts are removed. In versions, only values that the new type can read are kept (for example, the text `2026-12-26` stays as a date, while a change to a number removes the text). Changing `referenceTo` removes the previous references. If the field is required and a published or scheduled version has a value that cannot be read, the deploy is stopped (`required_value_missing` and `scheduled_value_missing` below).
+- **Removed content types**: the entries are erased with all their content, and their schedules are cancelled. The entries cannot be restored.
+- Versions whose values changed lose their signatures. A background process signs the published versions again ([Signatures](signing.md)).
 
 ### Changes that break registered queries
 
@@ -220,8 +225,8 @@ Before migrating, the server checks for data that does not fit the new template.
 
 | Code | Meaning | How to fix it |
 |---|---|---|
-| `required_value_missing:<type>.<field>` | A published entry has an empty field that is becoming required | Fill in the value and publish the entry again |
-| `scheduled_value_missing:<type>.<field>` | A scheduled version has an empty field that is becoming required (a scheduled version is published with its contents as they were when scheduled) | Cancel the schedule, or fill in the value and schedule it again |
+| `required_value_missing:<type>.<field>` | A published entry has an empty field that is becoming required, or a value that a required field can no longer read after its type changes | Fill in the value and publish the entry again |
+| `scheduled_value_missing:<type>.<field>` | A scheduled version has an empty field that is becoming required, or a value that a required field can no longer read after its type changes (a scheduled version is published with its contents as they were when scheduled) | Cancel the schedule, or fill in the value and schedule it again |
 | `locale_in_use:<locale>` | There are entries in a locale being removed | Delete those entries |
 | `body_node_in_use:<name>` | A node or mark being removed is used in the body of a published entry or a draft | Remove it from the body |
 | `scheduled_body_node_in_use:<name>` | A node or mark being removed is used in the body of a scheduled version | Cancel the schedule, or remove it from the body and schedule it again |

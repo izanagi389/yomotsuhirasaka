@@ -51,7 +51,7 @@ export async function deploy(client: Client, name: string, manifest: Manifest, o
 
   let blocked = false;
   if (check.destructive.length > 0 && !options.allowDestructive) {
-    log.error("destructive changes: add the new field, migrate the data and remove the old one in separate deployments, or pass --allow-destructive");
+    log.error("destructive changes: add the new field, migrate the data and remove the old one in separate deployments, or pass --allow-destructive (removed values are also erased from published versions and cannot be restored)");
     blocked = true;
   }
   if (check.brokenQueries.length > 0 && !options.allowBrokenQueries) {
