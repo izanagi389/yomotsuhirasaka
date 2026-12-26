@@ -1,6 +1,6 @@
 {
   "name": "@yomotsuhirasaka/cli",
-  "version": "1.0.0-rc.9",
+  "version": "1.0.0-rc.10",
   "private": true,
   "description": "CMSのCLI（スキーマのデプロイ、カスタムノードの雛形、既存のブログからの取り込み）",
   "license": "Apache-2.0",
@@ -17,8 +17,8 @@
     "test": "npm run build && node --test \"dist/**/*.test.js\""
   },
   "dependencies": {
-    "@yomotsuhirasaka/converter": "1.0.0-rc.9",
-    "@yomotsuhirasaka/editor-schema": "1.0.0-rc.9",
+    "@yomotsuhirasaka/converter": "1.0.0-rc.10",
+    "@yomotsuhirasaka/editor-schema": "1.0.0-rc.10",
     "@tiptap/core": "3.35.3",
     "@tiptap/pm": "3.35.3",
     "@tiptap/starter-kit": "3.35.3",

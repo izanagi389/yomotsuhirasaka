@@ -1,6 +1,6 @@
 [package]
 name = "yomi-schema"
-version = "1.0.0-rc.9"
+version = "1.0.0-rc.10"
 description = "テンプレートの定義と検査、配信APIの名前とスキーマの形（サーバーと、CLI の WebAssembly で共有する。02-schema-and-delivery-api.md）"
 edition.workspace = true
 license.workspace = true
