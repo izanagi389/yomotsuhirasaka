@@ -48,6 +48,7 @@ services:
 - 約束のテストの規則は `CLAUDE.md` の「約束のテスト」を参照。
 - 約束のテストはTypeScriptとVitestで書き、`tests/invariants/` に置く。サーバーと別の言語にするのは、持ち主がRustを細かく読まなくてもテストをレビューできるようにするため。実装の細部はドライバー（`tests/invariants/support/driver.ts`）に閉じ込める（Q182）。
 - 実装前のテストは `tests/invariants/pending.txt` に載せて実行を保留し、実装したら外す。一覧が空になればそのマイルストーンは完了（Q183）。
+- 外から確かめる方法がなく、約束のテストにDBを直接見せない約束は、持ち主の承認を受けて `tests/invariants/server-tests.txt` に載せ、サーバー側の Rust のテストで満たしたとみなす（2026-12-26、持ち主の判断）。
 - テスト環境（本番の設定で起動したCMS、DBの接続先、PostgreSQL 15など）の詳細は `tests/invariants/README.md`。
 - テスト用のDB（PostgreSQL 16と15のロールとDB）、設定ファイル、暗号化の鍵、テストに渡す環境変数は `scripts/test-env/setup.sh` で作る。CIもこのスクリプトを使う。
 - LLMが関わるテストには、本物のLLMではなく擬似LLMを使う。
