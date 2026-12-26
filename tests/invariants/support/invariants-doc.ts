@@ -53,6 +53,27 @@ export function loadPending(): string[] {
     .filter((line) => line.length > 0);
 }
 
+/** サーバー側の Rust のテストで確かめる約束。 */
+export interface ServerTest {
+  testName: string; // 約束のテスト名（例: inv_log_04）
+  file: string; // リポジトリからのパス
+  fn: string; // Rust のテストの関数の名前
+}
+
+/** server-tests.txt に載っている約束（`#` 以降と空行は無視）。 */
+export function loadServerTests(): ServerTest[] {
+  const text = readFileSync(resolve(testsDir, "server-tests.txt"), "utf8");
+  return text
+    .split("\n")
+    .map((line) => line.replace(/#.*$/, "").trim())
+    .filter((line) => line.length > 0)
+    .map((line) => {
+      const [testName, file, fn, ...rest] = line.split(/\s+/);
+      if (!testName || !file || !fn || rest.length > 0) throw new Error(`server-tests.txt の行の形が違います: ${line}`);
+      return { testName, file, fn };
+    });
+}
+
 export function milestoneReached(m: Milestone, current: Milestone): boolean {
   return MILESTONES.indexOf(m) <= MILESTONES.indexOf(current);
 }
