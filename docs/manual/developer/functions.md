@@ -60,15 +60,36 @@ export default url;
 | 権限 | 関数 | 内容 |
 |---|---|---|
 | `content.read` | `yomi.content.get(id)` | 同じワークスペースの公開中の記事（`{ id, contentType, locale, fields }`）。なければ `null` |
+| `content.read` | `yomi.content.getReference(value)` | 参照フィールドの値が指す、同じロケールの公開中の記事（形は `get` と同じ）。なければ `null` |
 | `secrets.read` | `yomi.secrets.get(name)` | `secrets` に宣言した名前の秘密の値（文字列）。登録がなければ `null`。非同期のフックだけで使えます |
 | `http.fetch` | `yomi.http.fetch(url, { method, headers, body })` | `{ status, body }` を返す。本文は 1MB まで。リダイレクトはたどらない。失敗は例外 |
 
 - `http.fetch` は非同期のフックだけで使えます。同期の処理（URL生成関数、保存前、公開前）で外部と通信することはできません。
 - 宛先は `allowedHosts` に書いたものだけです。外部への送信の共通の仕組みを通るので、内部向けのアドレスには送れません（サーバー管理者が[設定](../operator/config.md)で許した宛先を除きます）。
-- `yomi.content.get` に渡すのは記事の ID です。参照フィールドの値は翻訳グループの ID なので、そのまま渡しても記事は見つかりません（`null` になります）。
+- `yomi.content.get` に渡すのは記事の ID です。参照フィールドの値は翻訳グループの ID なので、`yomi.content.getReference` に渡してください（例: `yomi.content.getReference(entry.fields.parent)`）。
+- `yomi.content.getReference` は、関数が処理している記事と同じロケールの記事だけを返します。その言語の翻訳が公開されていなければ `null` です。値が `null` のときも `null` を返します。複数の参照は1つずつ渡します（配列をそのまま渡すと例外になります）。
 - 他のワークスペースのデータには、どの関数でも触れられません。
 - **API キーなどの秘密を、関数のソースに書かないでください。** ソースはリポジトリと CMS のデータベースに平文で残ります。ワークスペースの管理者が管理画面の「フックの秘密」に登録し、フックの `permissions` に `secrets.read`、`secrets` に使う名前を書きます。
-- URL生成関数が `yomi.content.get` で読んだ記事は自動で記録され、読んだ記事が変わると URL を計算し直します。
+- URL生成関数が `yomi.content.get` と `yomi.content.getReference` で読んだ記事は自動で記録され、読んだ記事が変わると URL を計算し直します。読んだときに公開されていなかった記事が、後で公開されたときも同じです。予約公開では、予約してから公開するまでに読んだ記事が変わっていると、公開した直後に URL が変わります。
+
+親ページをたどって、階層の URL を作る例です。`parent` は、自分のコンテンツタイプへの `acyclic` の参照です（[循環しない参照](templates-and-cli.md#循環しない参照)）。
+
+```ts
+import type { UrlFunction } from "@yomotsuhirasaka/cli/types";
+
+const url: UrlFunction = (entry) => {
+  const path = [entry.slug];
+  let parent = yomi.content!.getReference(entry.fields.parent as string | null);
+  while (parent) {
+    path.unshift(parent.fields.slug as string);
+    parent = yomi.content!.getReference(parent.fields.parent as string | null);
+  }
+  return `https://example.com/${entry.locale}/docs/${path.join("/")}`;
+};
+export default url;
+```
+
+親ページのスラッグが変わったり、親ページが公開・非公開になったりすると、子の URL も変わります。前の URL は変更履歴に残り、リダイレクトの一覧に出ます。
 
 ## 制限
 

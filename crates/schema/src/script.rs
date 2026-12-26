@@ -11,7 +11,7 @@ pub const MAX_SOURCE_BYTES: usize = 512 * 1024;
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
 )]
 pub enum Permission {
-    /// 同じワークスペースの公開中の記事を読む（`yomi.content.get(id)`）。
+    /// 同じワークスペースの公開中の記事を読む（`yomi.content.get(id)`、`yomi.content.getReference(value)`）。
     #[serde(rename = "content.read")]
     ContentRead,
     /// 外部へHTTPで送る（`yomi.http.fetch(url, options)`）。非同期のフックだけ。宛先は `allowedHosts` に限る。

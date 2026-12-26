@@ -59,7 +59,12 @@ export type AfterHook = (input: { event: HookEvent; entry: Entry | null }) => vo
 /** 権限として宣言したときだけ置かれるホスト関数。 */
 export interface Yomi {
   /** "content.read": 同じワークスペースの公開中の記事。なければ null。 */
-  content?: { get(id: string): Entry | null };
+  content?: {
+    /** 記事の ID で読む。 */
+    get(id: string): Entry | null;
+    /** 参照フィールドの値（1つ）で、処理している記事と同じロケールの記事を読む。複数の参照は1つずつ渡す。 */
+    getReference(value: string | null | undefined): Entry | null;
+  };
   /** "secrets.read"（非同期のフックだけ）: secrets に宣言した名前の秘密の値。登録がなければ null。 */
   secrets?: { get(name: string): string | null };
   /** "http.fetch"（非同期のフックだけ）: allowedHosts の宛先に送る。失敗は例外。 */

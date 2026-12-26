@@ -1,4 +1,4 @@
-<!-- source-sha256: 22915161f77bdc2e83077c2d74b35eae47a116d4a9ca0614897b2b4f09d6f1e7 -->
+<!-- source-sha256: 602b708d03453897563b33147492a7247078665b890dd873213566079eaf2563 -->
 # Functions (URL functions, hooks, conversion functions)
 
 You can write functions in TypeScript in a template. The CLI bundles them into JavaScript, and they run in the server's embedded JS runtime (based on QuickJS).
@@ -61,15 +61,36 @@ The only CMS features that a function can call are the host functions. Declare t
 | Permission | Function | Description |
 |---|---|---|
 | `content.read` | `yomi.content.get(id)` | A published entry in the same workspace (`{ id, contentType, locale, fields }`). `null` if there is none |
+| `content.read` | `yomi.content.getReference(value)` | The published entry in the same locale that a reference field's value points to (same shape as `get`). `null` if there is none |
 | `secrets.read` | `yomi.secrets.get(name)` | The secret value (a string) for a name declared in `secrets`. `null` if it is not registered. Available only in asynchronous hooks |
 | `http.fetch` | `yomi.http.fetch(url, { method, headers, body })` | Returns `{ status, body }`. The body can be up to 1 MB. Redirects are not followed. A failure throws an exception |
 
 - `http.fetch` is available only in asynchronous hooks. Synchronous functions (URL functions, and the hooks before saving and before publishing) cannot communicate with the outside.
 - The only destinations allowed are those written in `allowedHosts`. The traffic goes through the shared outbound HTTP layer, so it cannot be sent to internal addresses (except destinations that the server administrator permits in the [configuration](../operator/config.md)).
-- `yomi.content.get` takes an entry ID. The value of a reference field is a translation group ID, so passing it as is does not find the entry (it returns `null`).
+- `yomi.content.get` takes an entry ID. The value of a reference field is a translation group ID, so pass it to `yomi.content.getReference` instead (for example, `yomi.content.getReference(entry.fields.parent)`).
+- `yomi.content.getReference` returns only an entry in the same locale as the entry the function is processing. If no translation in that language is published, it returns `null`. It also returns `null` for a `null` value. For a field with multiple references, pass the values one at a time (passing the array itself throws an exception).
 - No function can touch the data of another workspace.
 - **Do not write secrets such as API keys in the source of a function.** The source stays in plain text in your repository and in the CMS database. A workspace admin registers the secret under "Hook secrets" in the admin UI, and you write `secrets.read` in the hook's `permissions` and the name you use in `secrets`.
-- Entries that a URL function reads with `yomi.content.get` are recorded automatically, and the URL is calculated again when one of them changes.
+- Entries that a URL function reads with `yomi.content.get` and `yomi.content.getReference` are recorded automatically, and the URL is calculated again when one of them changes. The same applies when an entry that was not published at the time of reading is published later. With scheduled publishing, if an entry that was read changes between scheduling and publishing, the URL changes right after the entry is published.
+
+This example follows the parent pages to build a hierarchical URL. `parent` is an `acyclic` reference to the same content type ([References without cycles](templates-and-cli.md#references-without-cycles)).
+
+```ts
+import type { UrlFunction } from "@yomotsuhirasaka/cli/types";
+
+const url: UrlFunction = (entry) => {
+  const path = [entry.slug];
+  let parent = yomi.content!.getReference(entry.fields.parent as string | null);
+  while (parent) {
+    path.unshift(parent.fields.slug as string);
+    parent = yomi.content!.getReference(parent.fields.parent as string | null);
+  }
+  return `https://example.com/${entry.locale}/docs/${path.join("/")}`;
+};
+export default url;
+```
+
+When the slug of a parent page changes, or a parent page is published or unpublished, the URLs of its children change too. The old URLs stay in the change history and appear in the list of redirects.
 
 ## Limits
 
