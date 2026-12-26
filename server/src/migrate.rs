@@ -315,6 +315,11 @@ pub const MIGRATIONS: &[(i32, &str, &str)] = &[
         "link_check_settings",
         include_str!("../migrations/0064_link_check_settings.sql"),
     ),
+    (
+        65,
+        "leftover_values",
+        include_str!("../migrations/0065_leftover_values.sql"),
+    ),
 ];
 
 /// 共通のスキーマの名前。

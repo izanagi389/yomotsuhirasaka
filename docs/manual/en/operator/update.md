@@ -1,4 +1,4 @@
-<!-- source-sha256: 6b5e41215ea73ffc75f22780ffedf9ba04a055d4907e9053385a2b8dde344a7d -->
+<!-- source-sha256: b51641a3c8af5297031996591c762d7bfead7d88bc8124437c77b4cd06edef95 -->
 # Updating
 
 ## Version rules
@@ -41,6 +41,8 @@ The server migrates the shared part of the DB automatically at startup. There is
 If you update from a version without signatures on published versions ([Signatures on published versions](../developer/signing.md)), a background process signs the currently published versions one by one after startup. Until it finishes, `versionSignature` in the delivery API is `null` for some entries.
 
 If you update from a version without link and source checks, the server starts checking the external links in published entries right after startup ([Configuration](config.md#link-and-source-checks-link_check)). If your network restricts outbound traffic, look at this first.
+
+If you update from v1.0.0-rc.9 or earlier, the first startup also erases, from published and scheduled versions, the values of fields and the contents of entries whose content types were removed by earlier deploys ([Destructive changes](../developer/templates-and-cli.md#destructive-changes)). Schedules of entries whose content type was removed are cancelled. Values that became unreadable because a field's type was changed earlier stay in past versions. This cannot be undone. If you plan to add any of them back under the same name and use the old values, add them on the current server before you update.
 
 ## Converter updates
 

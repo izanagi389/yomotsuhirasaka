@@ -14,6 +14,7 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::diff::shape_changed;
+use super::forget;
 use super::manifest::{ContentType, Field, FieldType, GROUP_ITEM_ID_KEY, Manifest};
 use crate::content::fields;
 use crate::db::Ident;
@@ -141,8 +142,37 @@ fn any_unreadable(old: &Field, new: &Field, values: &[String]) -> Result<bool> {
     Ok(false)
 }
 
+/// 古いコンテンツタイプ `kept`（`new` にもあるもの）の残さない値と、なくなるコンテンツタイプ `removed` の記事の中身を、
+/// 版と予約版と、そこから作ったデータから消す。記事をロックしておくこと（[`super::forget::lock_entries`]）。
+pub(super) async fn apply(
+    conn: &mut PgConnection,
+    db: &WorkspaceDb,
+    kept: &[&ContentType],
+    removed: &[&str],
+    new: &Manifest,
+) -> Result<()> {
+    let lossy: Vec<(&ContentType, &ContentType)> = kept
+        .iter()
+        .filter_map(|oct| Some((*oct, new.content_type(&oct.name)?)))
+        .filter(|(oct, nct)| !lossy_fields(oct, nct).is_empty())
+        .collect();
+    let names: Vec<&str> = lossy
+        .iter()
+        .map(|(oct, _)| oct.name.as_str())
+        .chain(removed.iter().copied())
+        .collect();
+    forget::invalidate_derived(conn, db, &names).await?;
+    for (oct, nct) in lossy {
+        erase(conn, db, oct, nct).await?;
+    }
+    for name in removed {
+        forget::purge_type(conn, db, name).await?;
+    }
+    forget::forget_lost_links(conn, db, new, &names).await
+}
+
 /// 版（過去の版を含む）と予約版から、残さない値を取り除き、値の変わった版の署名を消す。
-pub async fn erase(
+async fn erase(
     conn: &mut PgConnection,
     db: &WorkspaceDb,
     old: &ContentType,
@@ -167,7 +197,7 @@ pub async fn erase(
             }
         }
     }
-    super::forget::clear_outdated_signatures(conn, db, &old.name).await
+    forget::clear_outdated_signatures(conn, db, &old.name).await
 }
 
 /// 版と予約版から、フィールドの値と、その本文の変換結果を取り除く。消す値が空の版には触れない（署名を残すため）。
