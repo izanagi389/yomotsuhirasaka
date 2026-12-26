@@ -1,4 +1,4 @@
-<!-- source-sha256: 7f2a7bd84c5aee6a30c6f4a0b0696bf2af9ec2aa195f65a46da5aeccd6740ab1 -->
+<!-- source-sha256: 88c228c8e4a77f4e85c9c08a790dd7ebfb4b8b2c1d3386116ce76285db3b384e -->
 # Templates and the CLI
 
 For how to install the CLI, see [Building your first site](getting-started.md#1-build-the-cli-and-the-modules-from-source).
@@ -202,7 +202,7 @@ Even with `--allow-destructive`, a deploy with a narrowing change is stopped if 
 
 **Removed values cannot be brought back.** A deploy with `--allow-destructive` removes values not only from drafts, but also from every version, including past ones, and from versions waiting for scheduled publication. Export the values you need first, for example through the delivery API.
 
-- **Removed fields** (including fields inside a group): all values are removed. Adding a field with the same name again does not bring them back. Values of fields removed by a deploy on a server up to 1.0.0-rc.9 are an exception: they are still in past versions and come back if you add the field again.
+- **Removed fields** (including fields inside a group): all values are removed. Adding a field with the same name again does not bring them back. Values of fields and content types removed by a deploy on a server up to 1.0.0-rc.9 are also erased from the versions, the first time the server starts after the upgrade. Values that had already become unreadable through a type change stay in past versions.
 - **Fields whose type changed**: values in drafts are removed. In versions, only values that the new type can read are kept (for example, the text `2026-12-26` stays as a date, while a change to a number removes the text). Changing `referenceTo` removes the previous references. If the field is required and a published or scheduled version has a value that cannot be read, the deploy is stopped (`required_value_missing` and `scheduled_value_missing` below).
 - **Removed content types**: the entries are erased with all their content, and their schedules are cancelled. The entries cannot be restored.
 - Versions whose values changed lose their signatures. A background process signs the published versions again ([Signatures](signing.md)).
