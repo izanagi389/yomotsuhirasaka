@@ -1,0 +1,9 @@
+# サーバー側の Rust のテストで確かめる約束
+#
+# - 外から見て確かめる方法がなく、約束のテストにDBを直接見せない約束だけを載せる。
+# - 1行に「約束のテスト名 Rust のテストのファイル テストの関数の名前」を書く。
+# - ここに載せた約束は、Rust のテスト（CIの server のジョブ）が通ることで満たしたとみなす。
+# - 行を追加するのは、持ち主の承認があるときだけ（CODEOWNERS）。
+
+# DBに質問の埋め込みが残らないこと（docs/decisions/09-qa-chatbot.md、2026-12-26 承認）
+inv_log_04 server/tests/question_log.rs question_embeddings_live_and_die_with_the_question
