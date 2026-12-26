@@ -1,4 +1,4 @@
-<!-- source-sha256: d820d25d27e3924e3c0eca3c7fee68cfc544d20a9a714a10f2779af56ebf4d10 -->
+<!-- source-sha256: 7f2a7bd84c5aee6a30c6f4a0b0696bf2af9ec2aa195f65a46da5aeccd6740ab1 -->
 # Templates and the CLI
 
 For how to install the CLI, see [Building your first site](getting-started.md#1-build-the-cli-and-the-modules-from-source).
@@ -253,7 +253,7 @@ Before migrating, the server checks for data that does not fit the new template.
 | `version` | `name` (required), `slug` (required), `released_on` (date), `status` (`supported` or `end_of_life`, required) | `/{locale}/docs/version/{slug}` |
 
 - Write separate pages for each version of your product. A slug must be unique within a locale, so include the version in it (for example, `v2-install`). For a product without separate versions, leave `version` empty.
-- URLs do not contain the hierarchy of parent pages. Build tables of contents and breadcrumbs on your site from `parent` and `order`. To list only the pages of one version, filter with `eq` on `version` ([Delivery API](delivery-api.md)).
+- URLs do not contain the hierarchy of parent pages. If you want hierarchical URLs, copy the template and write a URL function ([example](functions.md#host-functions-and-permissions)). Build tables of contents and breadcrumbs on your site from `parent` and `order`. To list only the pages of one version, filter with `eq` on `version` ([Delivery API](delivery-api.md)).
 - The default review deadline of `page` is 365 days.
 
 ### news

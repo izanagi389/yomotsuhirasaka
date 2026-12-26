@@ -158,7 +158,7 @@ async fn before_publish(
     let input = serde_json::json!({ "entry": hook_entry(draft) });
     scripts
         .engine
-        .before_publish(hook, scripts.host.clone(), &input)
+        .before_publish(hook, scripts.host.clone().for_locale(&draft.locale), &input)
         .await
 }
 
@@ -282,6 +282,18 @@ pub async fn compute_url(
     locale: &str,
     fields: &Map<String, Value>,
 ) -> Result<Option<(String, Vec<Uuid>)>, Failure> {
+    let (url, reads) = compute_url_with_reads(scripts, ct, id, locale, fields).await;
+    Ok(url?.map(|url| (url, reads)))
+}
+
+/// [`compute_url`] と同じ。関数が失敗したときも、それまでに読もうとした記事を返す。
+pub(super) async fn compute_url_with_reads(
+    scripts: &Scripts<'_>,
+    ct: &ContentType,
+    id: Uuid,
+    locale: &str,
+    fields: &Map<String, Value>,
+) -> (Result<Option<String>, Failure>, Vec<Uuid>) {
     let Some(slug) = ct
         .fields
         .iter()
@@ -290,13 +302,11 @@ pub async fn compute_url(
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
     else {
-        return Ok(None);
+        return (Ok(None), Vec::new());
     };
     let Some(function) = &ct.url_function else {
-        return Ok(Some((
-            public_url(&ct.url_template, locale, slug),
-            Vec::new(),
-        )));
+        let url = public_url(&ct.url_template, locale, slug);
+        return (Ok(Some(url)), Vec::new());
     };
     let input = serde_json::json!({
         "id": id,
@@ -305,9 +315,9 @@ pub async fn compute_url(
         "slug": slug,
         "fields": fields,
     });
-    let host = scripts.host.tracking();
-    let url = scripts.engine.url(function, host.clone(), &input).await?;
-    Ok(Some((url, host.reads())))
+    let host = scripts.host.tracking().for_locale(locale);
+    let url = scripts.engine.url(function, host.clone(), &input).await;
+    (url.map(Some), host.reads())
 }
 
 /// いちばん新しい版の番号と、本文（抹消していれば None）。

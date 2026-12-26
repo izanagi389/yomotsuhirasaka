@@ -252,7 +252,7 @@ YOMI_TOKEN=<デプロイの範囲の個人トークン> yomi deploy templates/bl
 | `version` | `name`（必須）、`slug`（必須）、`released_on`（日付）、`status`（`supported`・`end_of_life`。必須） | `/{locale}/docs/version/{slug}` |
 
 - 製品のバージョンごとに、ページを分けて書きます。スラッグは同じロケールの中で重ねられないので、バージョンをスラッグに含めます（例: `v2-install`）。版を分けない製品では、`version` を空のままにします。
-- 親ページを含む階層の URL は作りません。目次やパンくずは、サイトで `parent` と `order` から組み立てます。あるバージョンのページだけを一覧するには、`version` の `eq` で絞り込みます（[配信API](delivery-api.md)）。
+- 親ページを含む階層の URL は作りません。階層の URL にしたいときは、テンプレートを写して URL生成関数を書きます（[例](functions.md#ホスト関数と権限)）。目次やパンくずは、サイトで `parent` と `order` から組み立てます。あるバージョンのページだけを一覧するには、`version` の `eq` で絞り込みます（[配信API](delivery-api.md)）。
 - `page` の確認期限の既定は365日です。
 
 ### news

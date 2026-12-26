@@ -101,7 +101,7 @@
 - **blog**: `post` に `categories`・`tags`・`authors`（どれも複数の参照、必須でない）を足す。必須でないので、既存のブログへのデプロイは破壊的な変更にならない。新しいコンテンツタイプは `category`（名前・スラッグ・説明）、`tag`（名前・スラッグ）、`author`（名前・スラッグ・紹介文（text）・顔の画像）。URL は `/{locale}/blog/category/{slug}`・`/{locale}/blog/tag/{slug}`・`/{locale}/blog/author/{slug}`。著者の外部のリンクは持たない（URL のフィールドの型がなく、スキームを確かめられないため）。
 - **docs**: `page` は、タイトル（必須）・スラッグ（必須）・要約・本文（必須）・`parent`（親ページ。自分のタイプへの単数の参照で、下記「循環しない参照」）・`order`（並び順。0以上の整数）・`version`（`version` への単数の参照。版を分けない製品のため、必須でない）。確認期限の既定は365日。`version` は、名前（必須）・スラッグ（必須）・`released_on`（公開日。日付）・`status`（選択肢 `supported`・`end_of_life`。必須）で、URL は `/{locale}/docs/version/{slug}`。
   - 製品のバージョンは、選択肢ではなく `version` の記事への参照にする。選択肢とバージョンの記事の両方に同じ名前を書かずに済み（原則2）、バージョンを足すのにデプロイが要らないため。一覧の絞り込みは参照の `eq` で行う。
-  - スラッグは同じロケールの中で重ねられないので、バージョンをスラッグに含める（`v2-install`）。URL は `/{locale}/docs/{slug}`。親ページを含む階層の URL は作らない（URL生成関数から、参照が指す翻訳グループの記事を読めないため）。
+  - スラッグは同じロケールの中で重ねられないので、バージョンをスラッグに含める（`v2-install`）。URL は `/{locale}/docs/{slug}`。親ページを含む階層の URL は作らない（決めたときは、URL生成関数から参照が指す記事を読めなかったため。`yomi.content.getReference` を足した後（2026-12-26、`04-hooks.md`）も、同梱のテンプレートの URL は変えない）。
 - **news**: `article` は、タイトル・スラッグ・要約・本文・サムネイル・関連記事・`authors`（記者。複数の参照）・`categories`（複数の参照）・`breaking`（速報の印。真偽値）。`author` と `category` は blog と同じ形。URL は `/{locale}/news/{slug}`・`/{locale}/news/author/{slug}`・`/{locale}/news/category/{slug}`。場所や更新の注記のフィールドは持たない（訂正は「訂正として公開」で行う）。
 
 ### 循環しない参照（2026-11-28、持ち主の判断）

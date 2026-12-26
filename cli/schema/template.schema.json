@@ -197,7 +197,7 @@
       "description": "関数が権限として宣言できるホスト関数（04-hooks.md「外部へのアクセス」）。",
       "oneOf": [
         {
-          "description": "同じワークスペースの公開中の記事を読む（`yomi.content.get(id)`）。",
+          "description": "同じワークスペースの公開中の記事を読む（`yomi.content.get(id)`、`yomi.content.getReference(value)`）。",
           "type": "string",
           "const": "content.read"
         },

@@ -1,6 +1,7 @@
 //! 公開URLの依存の記録と再計算（05-urls-and-redirects.md「計算と保存」、Q39）。
 //!
-//! - URL生成関数がホスト関数で読もうとした記事を、依存先として記録する（公開のときと、再計算のとき）。
+//! - URL生成関数がホスト関数で読もうとした記事を、依存先として記録する（公開のときと、再計算のとき）。参照をたどったときは
+//!   翻訳グループのIDを記録するので、まだない翻訳や、公開されていない記事が後から公開されたときも再計算する。
 //! - 次のときに、URLを再計算するジョブを積む（外部への送信は含まないが、時間がかかりうるのでジョブで行う）:
 //!   - 依存先の記事が公開・更新・訂正・非公開・削除されたとき、または依存先のURLが変わったとき
 //!   - デプロイで、コンテンツタイプのURLテンプレートかURL生成関数が変わったとき（そのタイプの公開中の記事すべて）
@@ -19,8 +20,9 @@ use super::applied_schema;
 use super::publishing::{self, Scripts};
 use crate::jobs::Outcome;
 use crate::keys::KeyRing;
-use crate::schema::manifest::Manifest;
-use crate::script::{Engine, Host};
+use crate::schema::erasure;
+use crate::schema::manifest::{ContentType, Manifest};
+use crate::script::{Engine, Host, Permission};
 use crate::webhooks::{self, EntryEvent};
 use crate::workspace_db;
 
@@ -30,7 +32,7 @@ const MAX_ATTEMPTS: i32 = 5;
 /// URLが変わった記事の依存元を、たどる深さの上限。
 const MAX_DEPTH: u32 = 5;
 
-/// 記事の依存先を記録し直す。ワークスペースのロールのトランザクションの中で呼ぶ。
+/// 記事の依存先（記事のIDと、参照をたどった翻訳グループのID）を記録し直す。ワークスペースのロールのトランザクションの中で呼ぶ。
 pub async fn record_dependencies(
     conn: &mut PgConnection,
     entry_id: Uuid,
@@ -40,6 +42,15 @@ pub async fn record_dependencies(
         .bind(entry_id)
         .execute(&mut *conn)
         .await?;
+    add_dependencies(conn, entry_id, depends_on).await
+}
+
+/// 記事の依存先を、今の記録に足す。
+async fn add_dependencies(
+    conn: &mut PgConnection,
+    entry_id: Uuid,
+    depends_on: &[Uuid],
+) -> Result<()> {
     let others: Vec<Uuid> = depends_on
         .iter()
         .copied()
@@ -82,13 +93,37 @@ async fn enqueue(pool: &PgPool, keys: &KeyRing, job: &Job) -> Result<()> {
     Ok(())
 }
 
-/// 記事に依存する記事のURLの再計算を積む（記事の公開・非公開・削除・URLの変更の後に呼ぶ）。依存元がなければ何もしない。
+/// 記事に依存する記事のURLの再計算を積む（記事の公開・非公開・削除の後に呼ぶ）。
+///
+/// 他の記事を読んでURLを決めた記事は、自分のURLも再計算する。URLを計算してから公開を確定するまで（予約公開では、
+/// 予約してからその時刻まで）に読んだ記事が変わっていても、まだ依存先が記録されていないと再計算されないため。
 pub async fn schedule_dependents(
     pool: &PgPool,
     keys: &KeyRing,
     workspace_id: Uuid,
     entry_id: Uuid,
 ) -> Result<()> {
+    let Some(db) = workspace_db::lookup(pool, workspace_id).await? else {
+        return Ok(());
+    };
+    let mut tx = workspace_db::begin(pool, &db).await?;
+    let reads_others: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM url_dependencies d JOIN entries e ON e.id = d.entry_id
+         WHERE d.entry_id = $1 AND e.published_version_id IS NOT NULL AND e.deleted_at IS NULL)",
+    )
+    .bind(entry_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    if reads_others {
+        let job = Job {
+            workspace_id,
+            entries: Some(vec![entry_id]),
+            content_type: None,
+            depth: 0,
+        };
+        enqueue(pool, keys, &job).await?;
+    }
     schedule_dependents_at(pool, keys, workspace_id, &[entry_id], 0).await
 }
 
@@ -104,7 +139,10 @@ async fn schedule_dependents_at(
     };
     let mut tx = workspace_db::begin(pool, &db).await?;
     let dependents: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT DISTINCT entry_id FROM url_dependencies WHERE depends_on = ANY($1) AND NOT (entry_id = ANY($1))",
+        "SELECT DISTINCT entry_id FROM url_dependencies
+         WHERE (depends_on = ANY($1)
+                OR depends_on = ANY(ARRAY(SELECT translation_group_id FROM entries WHERE id = ANY($1))))
+           AND NOT (entry_id = ANY($1))",
     )
     .bind(entry_ids)
     .fetch_all(&mut *tx)
@@ -146,16 +184,25 @@ pub async fn schedule_content_type(
     .await
 }
 
-/// デプロイの前後で、公開URLの決め方（テンプレートか関数）が変わったコンテンツタイプ。
+/// デプロイの前後で、公開URLの決め方（テンプレートか関数）が変わったコンテンツタイプ。公開中の値が消えうるデプロイでは、
+/// 記事を読むURL生成関数を持つものも含める（読んでいた値が消えたかもしれないため）。
 pub fn url_rule_changes(old: Option<&Manifest>, new: &Manifest) -> Vec<String> {
     let Some(old) = old else {
         return Vec::new();
+    };
+    let erases = erasure::erases(old, new);
+    let reads_entries = |ct: &ContentType| {
+        ct.url_function
+            .as_ref()
+            .is_some_and(|f| f.permissions.contains(&Permission::ContentRead))
     };
     new.content_types
         .iter()
         .filter(|ct| {
             old.content_type(&ct.name).is_some_and(|o| {
-                o.url_template != ct.url_template || o.url_function != ct.url_function
+                o.url_template != ct.url_template
+                    || o.url_function != ct.url_function
+                    || (erases && reads_entries(ct))
             })
         })
         .map(|ct| ct.name.clone())
@@ -205,11 +252,17 @@ async fn recompute(
         host: Host::new(pool.clone(), db.clone()),
     };
     let (url, dependencies) =
-        match publishing::compute_url(&scripts, ct, entry_id, &locale, &fields).await {
-            Ok(Some(u)) => u,
-            Ok(None) => return Ok(Recomputed::Skipped),
-            Err(f) => return Ok(Recomputed::Failed(f.code())),
-        };
+        publishing::compute_url_with_reads(&scripts, ct, entry_id, &locale, &fields).await;
+    let url = match url {
+        Ok(Some(url)) => url,
+        Ok(None) => return Ok(Recomputed::Skipped),
+        Err(f) => {
+            // いまのURLのまま残すが、読もうとした記事が変われば計算し直せるように、依存先は足しておく
+            add_dependencies(&mut tx, entry_id, &dependencies).await?;
+            tx.commit().await?;
+            return Ok(Recomputed::Failed(f.code()));
+        }
+    };
     record_dependencies(&mut tx, entry_id, &dependencies).await?;
     if current.as_deref() == Some(url.as_str()) {
         tx.commit().await?;
@@ -223,6 +276,7 @@ async fn recompute(
     .fetch_one(&mut *tx)
     .await?;
     if taken {
+        tx.commit().await?;
         return Ok(Recomputed::Failed("url_taken"));
     }
     sqlx::query("UPDATE entries SET url = $2 WHERE id = $1")

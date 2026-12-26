@@ -51,6 +51,10 @@ pub async fn before_save(
     };
     let mut after = current.clone();
     after.extend(changes.clone());
+    let host = match entry.get("locale").and_then(Value::as_str) {
+        Some(locale) => host.for_locale(locale),
+        None => host,
+    };
     let mut entry = entry;
     entry.insert("fields".to_owned(), Value::Object(after));
     let patch = match engine
@@ -263,7 +267,7 @@ pub async fn run(
         tx.commit().await?;
         entry
     };
-    let mut host = Host::new(pool.clone(), db);
+    let mut host = Host::new(pool.clone(), db).for_locale(&job.event.locale);
     if script.permissions.contains(&Permission::HttpFetch)
         && let Some(egress) = egress
     {

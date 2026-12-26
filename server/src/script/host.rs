@@ -12,6 +12,7 @@
 //! | 権限 | 関数 | 内容 |
 //! |---|---|---|
 //! | `content.read` | `yomi.content.get(id)` | 同じワークスペースの公開中の記事（`{id, contentType, locale, fields}`）。なければ null |
+//! | `content.read` | `yomi.content.getReference(value)` | 参照フィールドの値（1つ）が指す、同じロケールの公開中の記事。なければ null |
 //! | `secrets.read` | `yomi.secrets.get(name)` | 宣言した名前の秘密の値（文字列）。登録がなければ `null`。非同期のフックだけ |
 //! | `http.fetch` | `yomi.http.fetch(url, {method, headers, body})` | `{status, body}`（本文は1MBまで。3xxもそのまま返す）。失敗は例外 |
 //!
@@ -49,7 +50,9 @@ pub struct Host {
     fetch: Option<Fetch>,
     /// 宣言した名前の秘密（非同期のフックだけが持つ）。
     secrets: Option<Arc<HashMap<String, String>>>,
-    /// `yomi.content.get` で読もうとした記事のID（URL生成関数の依存の記録に使う。05-urls-and-redirects.md、Q39）。
+    /// 関数が扱っている記事のロケール（`yomi.content.getReference` が読むロケール）。
+    locale: Option<Arc<str>>,
+    /// 読もうとした記事のIDと、参照をたどった翻訳グループのID（URL生成関数の依存の記録に使う。05-urls-and-redirects.md、Q39）。
     reads: Arc<Mutex<BTreeSet<Uuid>>>,
 }
 
@@ -67,6 +70,7 @@ impl Host {
             db,
             fetch: None,
             secrets: None,
+            locale: None,
             reads: Arc::default(),
         }
     }
@@ -80,7 +84,16 @@ impl Host {
         }
     }
 
-    /// これまでに `yomi.content.get` で読もうとした記事のID（見つからなかったものも含む。後から公開されうるため）。
+    /// 関数が扱う記事のロケールを付ける。
+    #[must_use]
+    pub fn for_locale(self, locale: &str) -> Self {
+        Self {
+            locale: Some(locale.into()),
+            ..self
+        }
+    }
+
+    /// これまでに読もうとした記事のIDと翻訳グループのID（見つからなかったものも含む。後から公開されうるため）。
     pub fn reads(&self) -> Vec<Uuid> {
         self.reads
             .lock()
@@ -194,31 +207,42 @@ pub(super) fn install<'js>(
     }
     if permissions.contains(&Permission::ContentRead) {
         let content = Object::new(ctx.clone())?;
+        let (by_id, reader) = (host.clone(), host.clone());
+        let handle_for_reference = handle.clone();
         let get = Function::new(
             ctx.clone(),
             move |ctx: Ctx<'js>, id: String| -> rquickjs::Result<JsValue<'js>> {
                 let Ok(id) = Uuid::parse_str(&id) else {
                     return Ok(JsValue::new_null(ctx));
                 };
-                if let Ok(mut reads) = host.reads.lock() {
-                    reads.insert(id);
-                }
-                let Some(left) = deadline.checked_duration_since(Instant::now()) else {
-                    return Err(Exception::throw_internal(&ctx, "time limit"));
-                };
-                let found = handle.block_on(tokio::time::timeout(left, read_entry(&host, id)));
-                match found {
-                    Ok(Ok(Some(json))) => ctx.json_parse(json),
-                    Ok(Ok(None)) => Ok(JsValue::new_null(ctx)),
-                    Ok(Err(e)) => {
-                        tracing::warn!(workspace_id = %host.db.workspace_id, "yomi.content.get failed: {e:#}");
-                        Err(Exception::throw_message(&ctx, "cannot read the entry"))
-                    }
-                    Err(_) => Err(Exception::throw_internal(&ctx, "time limit")),
-                }
+                read_content(&ctx, &by_id, &handle, deadline, Target::Entry(id))
             },
         )?;
         content.set("get", get)?;
+        let get_reference = Function::new(
+            ctx.clone(),
+            move |ctx: Ctx<'js>, value: JsValue<'js>| -> rquickjs::Result<JsValue<'js>> {
+                if value.is_null() || value.is_undefined() {
+                    return Ok(JsValue::new_null(ctx));
+                }
+                let Some(group) = value.as_string() else {
+                    // 複数の参照の値（配列）をそのまま渡した誤りを、見つからないことと区別する
+                    return Err(Exception::throw_type(
+                        &ctx,
+                        "getReference takes one reference value",
+                    ));
+                };
+                let Ok(group_id) = Uuid::parse_str(&group.to_string()?) else {
+                    return Ok(JsValue::new_null(ctx));
+                };
+                let Some(locale) = reader.locale.clone() else {
+                    return Err(Exception::throw_message(&ctx, "cannot read the entry"));
+                };
+                let target = Target::Reference { group_id, locale };
+                read_content(&ctx, &reader, &handle_for_reference, deadline, target)
+            },
+        )?;
+        content.set("getReference", get_reference)?;
         yomi.set("content", content)?;
     }
     if permissions.contains(&Permission::SecretsRead)
@@ -240,16 +264,63 @@ pub(super) fn install<'js>(
     ctx.globals().set("yomi", yomi)
 }
 
+/// 関数が読む記事の指定。
+enum Target {
+    Entry(Uuid),
+    /// 参照の値（翻訳グループのID）と、関数が扱っている記事のロケール。
+    Reference {
+        group_id: Uuid,
+        locale: Arc<str>,
+    },
+}
+
+/// 記事を読んで関数に返す。読もうとした記事（見つからなかったものを含む）を、依存先として記録する。
+fn read_content<'js>(
+    ctx: &Ctx<'js>,
+    host: &Host,
+    handle: &Handle,
+    deadline: Instant,
+    target: Target,
+) -> rquickjs::Result<JsValue<'js>> {
+    if let Ok(mut reads) = host.reads.lock() {
+        reads.insert(match target {
+            Target::Entry(id) => id,
+            Target::Reference { group_id, .. } => group_id,
+        });
+    }
+    let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+        return Err(Exception::throw_internal(ctx, "time limit"));
+    };
+    match handle.block_on(tokio::time::timeout(left, read_entry(host, target))) {
+        Ok(Ok(Some(json))) => ctx.json_parse(json),
+        Ok(Ok(None)) => Ok(JsValue::new_null(ctx.clone())),
+        Ok(Err(e)) => {
+            tracing::warn!(workspace_id = %host.db.workspace_id, "reading an entry for a function failed: {e:#}");
+            Err(Exception::throw_message(ctx, "cannot read the entry"))
+        }
+        Err(_) => Err(Exception::throw_internal(ctx, "time limit")),
+    }
+}
+
 /// 公開中の記事を、公開した版のフィールドで返す（下書きの内容は公開URLに使わない）。
-async fn read_entry(host: &Host, id: Uuid) -> anyhow::Result<Option<String>> {
+async fn read_entry(host: &Host, target: Target) -> anyhow::Result<Option<String>> {
+    // 参照は、配信で解決するときと同じく、同じロケールの記事だけを指す
+    let (id, group) = match target {
+        Target::Entry(id) => (Some(id), None),
+        Target::Reference { group_id, locale } => (None, Some((group_id, locale))),
+    };
+    let (group_id, locale) = group.unzip();
     let mut tx = workspace_db::begin(&host.pool, &host.db).await?;
     let row: Option<(Uuid, String, String, Option<String>)> = sqlx::query_as(crate::sql!(
         "SELECT e.id, e.content_type, e.locale, v.fields::text
          FROM entries e JOIN versions v ON v.id = e.published_version_id
-         WHERE e.id = $1 AND e.deleted_at IS NULL AND {}",
+         WHERE (e.id = $1 OR (e.translation_group_id = $2 AND e.locale = $3))
+           AND e.deleted_at IS NULL AND {}",
         not_ended("e")
     ))
     .bind(id)
+    .bind(group_id)
+    .bind(locale.as_deref())
     .fetch_optional(&mut *tx)
     .await?;
     tx.commit().await?;
