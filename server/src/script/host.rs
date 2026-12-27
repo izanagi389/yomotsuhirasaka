@@ -1,38 +1,21 @@
-//! ホスト関数（04-hooks.md「外部へのアクセス」、Q11）。
+//! ホスト関数の中身（04-hooks.md「外部へのアクセス」、Q11）。関数からの呼び出し（`bridge.rs`）に、本体の側で答える。
 //!
-//! - 関数が権限として宣言したものだけを、グローバルの `yomi` に置く（INV-HOOK-02）。
 //! - DBは、関数を動かしているワークスペースのロールに切り替えたトランザクションでだけ読む。他のワークスペースのスキーマには、
 //!   DBの権限でも触れられない（INV-HOOK-03、INV-DB-01）。
-//! - 待つ時間も、関数の実行時間の上限に含める。
-//!
 //! - 外部への送信は、外部への送信の共通の仕組み（`egress`）だけを通す。宛先は関数が宣言した `allowedHosts` に限り、そのうえで
 //!   内部向けのアドレスの遮断・検査したアドレスへの固定・リダイレクトをたどらないことなどを egress が強制する（INV-HOOK-05）。
 //!   宛先や相手の応答の本文はログに出さない。
-//!
-//! | 権限 | 関数 | 内容 |
-//! |---|---|---|
-//! | `content.read` | `yomi.content.get(id)` | 同じワークスペースの公開中の記事（`{id, contentType, locale, fields}`）。なければ null |
-//! | `content.read` | `yomi.content.getReference(value)` | 参照フィールドの値（1つ）が指す、同じロケールの公開中の記事。なければ null |
-//! | `secrets.read` | `yomi.secrets.get(name)` | 宣言した名前の秘密の値（文字列）。登録がなければ `null`。非同期のフックだけ |
-//! | `http.fetch` | `yomi.http.fetch(url, {method, headers, body})` | `{status, body}`（本文は1MBまで。3xxもそのまま返す）。失敗は例外 |
-//!
-//! - 失敗（送れなかった、記事を読めなかった）は、関数が `try/catch` で受けられる例外（`Error`）にする。
-//!   時間の上限を過ぎたときだけは、受けられない例外（`InternalError`）にして、
-//!   関数がそのまま続けられないようにする。
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::Duration;
 
-use rquickjs::function::Opt;
-use rquickjs::{Ctx, Exception, Function, IntoJs, Object, Value as JsValue};
-use serde::Deserialize;
 use serde_json::json;
 use sqlx::PgPool;
-use tokio::runtime::Handle;
 use uuid::Uuid;
 
 use super::Permission;
+use super::bridge::{FetchOptions, HostCall, HostReply, INVALID_FETCH_OPTIONS};
 use crate::content::unpublish_schedule::not_ended;
 use crate::egress::{Egress, EgressRequest};
 use crate::workspace_db::{self, WorkspaceDb};
@@ -41,6 +24,9 @@ use crate::workspace_db::{self, WorkspaceDb};
 const MAX_FETCH_BODY_BYTES: usize = 1024 * 1024;
 /// `http.fetch` で付けられるヘッダーの数の上限。
 const MAX_FETCH_HEADERS: usize = 50;
+
+const NOT_ALLOWED: &str = "this host is not in allowedHosts";
+const CANNOT_READ: &str = "cannot read the entry";
 
 /// 関数を動かすワークスペース。ホスト関数は、このワークスペースのデータだけを読む。
 #[derive(Clone)]
@@ -131,137 +117,69 @@ impl Host {
         }
     }
 
-    pub(super) fn bind(self, handle: Handle) -> Bound {
-        Bound { host: self, handle }
+    /// 権限として宣言されたもののうち、この実行に渡すもの（外部へ送る手段や秘密を持たない実行には、それらを置かない）。
+    pub(super) fn grants(&self, declared: &[Permission]) -> Vec<Permission> {
+        declared
+            .iter()
+            .copied()
+            .filter(|p| match p {
+                Permission::HttpFetch => self.fetch.is_some(),
+                Permission::SecretsRead => self.secrets.is_some(),
+                Permission::ContentRead => true,
+            })
+            .collect()
+    }
+
+    /// 関数からの1回の呼び出しに答える。`left` は、待ってよい残りの時間。
+    pub(super) async fn answer(&self, call: HostCall, left: Duration) -> HostReply {
+        match call {
+            HostCall::Entry(id) => self.read(Target::Entry(id), left).await,
+            HostCall::Reference(group_id) => match self.locale.clone() {
+                Some(locale) => {
+                    self.read(Target::Reference { group_id, locale }, left)
+                        .await
+                }
+                None => HostReply::Error(CANNOT_READ.to_owned()),
+            },
+            HostCall::Fetch { url, options } => match &self.fetch {
+                Some(fetch) => fetch.send(url, options, left).await,
+                None => HostReply::TypeError(NOT_ALLOWED.to_owned()),
+            },
+            HostCall::Secret(name) => {
+                match self.secrets.as_ref().and_then(|values| values.get(&name)) {
+                    Some(value) => HostReply::Json(json!(value).to_string()),
+                    None => HostReply::Null,
+                }
+            }
+        }
+    }
+
+    /// 記事を読む。読もうとした記事（見つからなかったものを含む）を、依存先として記録する。
+    async fn read(&self, target: Target, left: Duration) -> HostReply {
+        if let Ok(mut reads) = self.reads.lock() {
+            reads.insert(match target {
+                Target::Entry(id) => id,
+                Target::Reference { group_id, .. } => group_id,
+            });
+        }
+        match within(left, read_entry(self, target)).await {
+            None => HostReply::TimeLimit,
+            Some(Ok(Some(json))) => HostReply::Json(json),
+            Some(Ok(None)) => HostReply::Null,
+            Some(Err(e)) => {
+                tracing::warn!(workspace_id = %self.db.workspace_id, "reading an entry for a function failed: {e:#}");
+                HostReply::Error(CANNOT_READ.to_owned())
+            }
+        }
     }
 }
 
-/// 実行するスレッドから、tokio のランタイムでDBを読むための組。
-pub(super) struct Bound {
-    host: Host,
-    handle: Handle,
-}
-
-/// 宣言された権限のホスト関数を、グローバルの `yomi` に置く。権限がなければ `yomi` も置かない。
-pub(super) fn install<'js>(
-    ctx: &Ctx<'js>,
-    permissions: &[Permission],
-    bound: Bound,
-    deadline: Instant,
-) -> rquickjs::Result<()> {
-    if permissions.is_empty() {
-        return Ok(());
+/// 残りの時間だけ待つ。残っていなければ始めない。
+async fn within<T>(left: Duration, work: impl Future<Output = T>) -> Option<T> {
+    if left.is_zero() {
+        return None;
     }
-    let yomi = Object::new(ctx.clone())?;
-    let Bound { host, handle } = bound;
-    let secret_values = host.secrets.clone();
-    if permissions.contains(&Permission::HttpFetch)
-        && let Some(fetch) = host.fetch.clone()
-    {
-        let http = Object::new(ctx.clone())?;
-        let handle = handle.clone();
-        let send = Function::new(
-            ctx.clone(),
-            move |ctx: Ctx<'js>,
-                  url: String,
-                  options: Opt<JsValue<'js>>|
-                  -> rquickjs::Result<JsValue<'js>> {
-                let options = match options.0 {
-                    Some(v) if !v.is_undefined() && !v.is_null() => ctx
-                        .json_stringify(v)?
-                        .map(|s| s.to_string())
-                        .transpose()?
-                        .and_then(|s| serde_json::from_str::<FetchOptions>(&s).ok())
-                        .ok_or_else(|| Exception::throw_type(&ctx, "invalid fetch options"))?,
-                    _ => FetchOptions::default(),
-                };
-                if !fetch.allows(&url) {
-                    return Err(Exception::throw_type(
-                        &ctx,
-                        "this host is not in allowedHosts",
-                    ));
-                }
-                let request = options
-                    .into_request(url)
-                    .ok_or_else(|| Exception::throw_type(&ctx, "invalid fetch options"))?;
-                let Some(left) = deadline.checked_duration_since(Instant::now()) else {
-                    return Err(Exception::throw_internal(&ctx, "time limit"));
-                };
-                match handle.block_on(tokio::time::timeout(left, fetch.egress.send(request))) {
-                    Ok(Ok(res)) => {
-                        let body = String::from_utf8_lossy(res.body.as_deref().unwrap_or_default())
-                            .into_owned();
-                        ctx.json_parse(json!({ "status": res.status, "body": body }).to_string())
-                    }
-                    // 宛先や応答は出さず、種類だけを伝える
-                    Ok(Err(e)) => Err(Exception::throw_message(
-                        &ctx,
-                        &format!("fetch failed: {}", e.code()),
-                    )),
-                    Err(_) => Err(Exception::throw_internal(&ctx, "time limit")),
-                }
-            },
-        )?;
-        http.set("fetch", send)?;
-        yomi.set("http", http)?;
-    }
-    if permissions.contains(&Permission::ContentRead) {
-        let content = Object::new(ctx.clone())?;
-        let (by_id, reader) = (host.clone(), host.clone());
-        let handle_for_reference = handle.clone();
-        let get = Function::new(
-            ctx.clone(),
-            move |ctx: Ctx<'js>, id: String| -> rquickjs::Result<JsValue<'js>> {
-                let Ok(id) = Uuid::parse_str(&id) else {
-                    return Ok(JsValue::new_null(ctx));
-                };
-                read_content(&ctx, &by_id, &handle, deadline, Target::Entry(id))
-            },
-        )?;
-        content.set("get", get)?;
-        let get_reference = Function::new(
-            ctx.clone(),
-            move |ctx: Ctx<'js>, value: JsValue<'js>| -> rquickjs::Result<JsValue<'js>> {
-                if value.is_null() || value.is_undefined() {
-                    return Ok(JsValue::new_null(ctx));
-                }
-                let Some(group) = value.as_string() else {
-                    // 複数の参照の値（配列）をそのまま渡した誤りを、見つからないことと区別する
-                    return Err(Exception::throw_type(
-                        &ctx,
-                        "getReference takes one reference value",
-                    ));
-                };
-                let Ok(group_id) = Uuid::parse_str(&group.to_string()?) else {
-                    return Ok(JsValue::new_null(ctx));
-                };
-                let Some(locale) = reader.locale.clone() else {
-                    return Err(Exception::throw_message(&ctx, "cannot read the entry"));
-                };
-                let target = Target::Reference { group_id, locale };
-                read_content(&ctx, &reader, &handle_for_reference, deadline, target)
-            },
-        )?;
-        content.set("getReference", get_reference)?;
-        yomi.set("content", content)?;
-    }
-    if permissions.contains(&Permission::SecretsRead)
-        && let Some(values) = secret_values
-    {
-        let secrets = Object::new(ctx.clone())?;
-        let get = Function::new(
-            ctx.clone(),
-            move |ctx: Ctx<'js>, name: String| -> rquickjs::Result<JsValue<'js>> {
-                match values.get(&name) {
-                    Some(value) => value.as_str().into_js(&ctx),
-                    None => Ok(JsValue::new_null(ctx)),
-                }
-            },
-        )?;
-        secrets.set("get", get)?;
-        yomi.set("secrets", secrets)?;
-    }
-    ctx.globals().set("yomi", yomi)
+    tokio::time::timeout(left, work).await.ok()
 }
 
 /// 関数が読む記事の指定。
@@ -272,34 +190,6 @@ enum Target {
         group_id: Uuid,
         locale: Arc<str>,
     },
-}
-
-/// 記事を読んで関数に返す。読もうとした記事（見つからなかったものを含む）を、依存先として記録する。
-fn read_content<'js>(
-    ctx: &Ctx<'js>,
-    host: &Host,
-    handle: &Handle,
-    deadline: Instant,
-    target: Target,
-) -> rquickjs::Result<JsValue<'js>> {
-    if let Ok(mut reads) = host.reads.lock() {
-        reads.insert(match target {
-            Target::Entry(id) => id,
-            Target::Reference { group_id, .. } => group_id,
-        });
-    }
-    let Some(left) = deadline.checked_duration_since(Instant::now()) else {
-        return Err(Exception::throw_internal(ctx, "time limit"));
-    };
-    match handle.block_on(tokio::time::timeout(left, read_entry(host, target))) {
-        Ok(Ok(Some(json))) => ctx.json_parse(json),
-        Ok(Ok(None)) => Ok(JsValue::new_null(ctx.clone())),
-        Ok(Err(e)) => {
-            tracing::warn!(workspace_id = %host.db.workspace_id, "reading an entry for a function failed: {e:#}");
-            Err(Exception::throw_message(ctx, "cannot read the entry"))
-        }
-        Err(_) => Err(Exception::throw_internal(ctx, "time limit")),
-    }
 }
 
 /// 公開中の記事を、公開した版のフィールドで返す（下書きの内容は公開URLに使わない）。
@@ -332,15 +222,6 @@ async fn read_entry(host: &Host, target: Target) -> anyhow::Result<Option<String
         json!({ "id": id, "contentType": content_type, "locale": locale, "fields": fields })
             .to_string(),
     ))
-}
-
-/// `yomi.http.fetch` の第2引数。
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-struct FetchOptions {
-    method: Option<String>,
-    headers: std::collections::BTreeMap<String, String>,
-    body: Option<String>,
 }
 
 impl FetchOptions {
@@ -385,6 +266,24 @@ impl FetchOptions {
 }
 
 impl Fetch {
+    async fn send(&self, url: String, options: FetchOptions, left: Duration) -> HostReply {
+        if !self.allows(&url) {
+            return HostReply::TypeError(NOT_ALLOWED.to_owned());
+        }
+        let Some(request) = options.into_request(url) else {
+            return HostReply::TypeError(INVALID_FETCH_OPTIONS.to_owned());
+        };
+        match within(left, self.egress.send(request)).await {
+            None => HostReply::TimeLimit,
+            Some(Ok(res)) => {
+                let body = String::from_utf8_lossy(res.body.as_deref().unwrap_or_default());
+                HostReply::Json(json!({ "status": res.status, "body": body }).to_string())
+            }
+            // 宛先や応答は出さず、種類だけを伝える
+            Some(Err(e)) => HostReply::Error(format!("fetch failed: {}", e.code())),
+        }
+    }
+
     /// URLのホストが、宣言した宛先のどれかと同じか。
     fn allows(&self, url: &str) -> bool {
         url::Url::parse(url)
