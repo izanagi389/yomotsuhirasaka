@@ -6,6 +6,7 @@
 
 mod answer;
 mod entry;
+mod metered;
 mod query;
 mod template_fields;
 mod values;
@@ -20,6 +21,8 @@ use yomi_schema::delivery::resolve::{
     FieldResolver, Resolve, SubscriptionResolve, SubscriptionResolver,
 };
 
+pub use self::metered::ResponseMeter;
+use self::metered::metered;
 use super::data::Entry;
 use super::schema::RequestData;
 use crate::schema::manifest::Manifest;
@@ -38,7 +41,7 @@ impl ServerResolvers {
 impl Resolvers for ServerResolvers {
     fn field(&self, which: Resolve<'_>) -> FieldResolver {
         let manifest = &self.manifest;
-        match which {
+        metered(match which {
             Resolve::Query(f) => query::for_field(f, manifest),
             Resolve::Entry(f) => entry::for_field(f, manifest),
             Resolve::Template { holder, field } => template_fields::for_field(holder, field),
@@ -61,7 +64,7 @@ impl Resolvers for ServerResolvers {
             Resolve::AnswerSource(f) => answer::source_value(f),
             Resolve::AnswerVerdict(f) => answer::verdict_value(f),
             Resolve::AnswerDeltaText => answer::delta_text(),
-        }
+        })
     }
 
     fn subscription(&self, which: SubscriptionResolve) -> SubscriptionResolver {

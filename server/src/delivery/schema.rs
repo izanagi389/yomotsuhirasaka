@@ -21,6 +21,7 @@ use uuid::Uuid;
 pub use yomi_schema::delivery::QueryLimits;
 
 use super::data::Entry;
+pub use super::resolvers::ResponseMeter;
 use super::resolvers::ServerResolvers;
 use crate::schema::manifest::Manifest;
 
@@ -44,6 +45,8 @@ pub struct RequestData {
     pub resolved: AtomicUsize,
     /// 解決してよい記事の数の上限。
     pub max_resolved: usize,
+    /// 組み立てている応答の大きさ。
+    pub response: ResponseMeter,
 }
 
 impl RequestData {
