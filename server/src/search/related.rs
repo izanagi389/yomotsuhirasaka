@@ -10,6 +10,7 @@
 //! - 保存した候補と固定した記事は、返すときに公開状態・ロケール・除外を毎回照合する（`access::visible_entry`。INV-REL-01）。
 
 use std::collections::HashMap;
+use std::time::Instant;
 
 use anyhow::Result;
 use sqlx::{PgConnection, PgPool};
@@ -224,8 +225,10 @@ pub async fn refresh(
     Ok(())
 }
 
-/// すべての記事の関連記事を計算し直す（毎日の一括計算と、今すぐの再計算）。返す一覧（[`listed`]）が変わった記事のIDを返す。
+/// 記事の関連記事を、IDが `after` より後のものから順に計算し直す（毎日の一括計算と、今すぐの再計算）。
+/// 返すのは、返す一覧（[`listed`]）が変わった記事のIDと、`time_up` を過ぎて途中でやめたときの、最後に計算した記事のID。
 /// 記事のベクトルは作らない（検索用データのジョブが作る）。外部とは通信しない。
+#[allow(clippy::too_many_arguments)]
 pub async fn recompute_all(
     pool: &PgPool,
     db: &WorkspaceDb,
@@ -233,18 +236,23 @@ pub async fn recompute_all(
     vs: &Ident,
     model: &str,
     dims: u32,
-) -> Result<Vec<Uuid>> {
+    after: Uuid,
+    time_up: Instant,
+) -> Result<(Vec<Uuid>, Option<Uuid>)> {
     let d = i32::try_from(dims).unwrap_or(i32::MAX);
     let mut tx = workspace_db::begin(pool, db).await?;
     let ids: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT entry_id FROM search_entry_vectors WHERE model = $1 AND dimensions = $2 ORDER BY entry_id",
+        "SELECT entry_id FROM search_entry_vectors WHERE model = $1 AND dimensions = $2 AND entry_id > $3
+         ORDER BY entry_id",
     )
     .bind(model)
     .bind(d)
+    .bind(after)
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
     let mut changed = Vec::new();
+    let last = ids.last().copied();
     for entry_id in ids {
         let mut tx = workspace_db::begin(pool, db).await?;
         let before = listed(&mut tx, entry_id).await?;
@@ -254,8 +262,12 @@ pub async fn recompute_all(
             changed.push(entry_id);
         }
         tx.commit().await?;
+        // 必ず1件は進める
+        if Some(entry_id) != last && Instant::now() >= time_up {
+            return Ok((changed, Some(entry_id)));
+        }
     }
-    Ok(changed)
+    Ok((changed, None))
 }
 
 /// 今返す一覧（返す時点の照合をかけた、上限 [`MAX_FIRST`] 件のID、並び順のまま）。

@@ -22,11 +22,15 @@ const notice = computed(() => {
 });
 const errorText = (code: string | null) => (code && te(`schedule.errors.${code}`) ? t(`schedule.errors.${code}`) : (code ?? ""));
 
+/** 公開の処理が途中で止まり、やり直しをやめた理由（サーバーの `worker`）。 */
+const STOPPED_REASONS = new Set(["interrupted", "timed_out", "panicked", "internal_error"]);
+
 /** 閉じた予約の知らせの文。公開を終える日時を過ぎた失敗は、24時間のやり直しを待たないので文を分ける。 */
 function noticeText(l: ScheduleView): string {
   const at = formatDateTime(l.publishAt, locale.value);
   if (l.state !== "failed") return t("schedule.cancelledByCorrection", { at });
   if (l.lastError === "unpublish_time_passed") return t("schedule.failedByEnd", { at });
+  if (l.lastError && STOPPED_REASONS.has(l.lastError)) return t("schedule.failedByStop", { at });
   return t("schedule.failed", { at, reason: errorText(l.lastError) });
 }
 

@@ -6,9 +6,14 @@
 //! - 1つのワークスペースが取り出し手を占めないよう、同時に実行する数をワークスペースごとに制限する
 //!   （13-security.md「ワークスペースごとの上限」、Q120）。ワークスペースのある組織が2つ以上あるときは、組織ごとにも
 //!   制限する。インスタンス全体のジョブ（ワークスペースなし）は制限しない。
+//! - 実行している間は占有を延ばし続ける（[`lease`]）。実行中にプロセスが落ちたジョブは、占有の時間の後にやり直すが、
+//!   回数には上限がある（[`EXTRA_INTERRUPTED_ATTEMPTS`]）。
+
+pub mod lease;
 
 use anyhow::{Context, Result};
 use sqlx::{PgExecutor, PgPool};
+use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::keys::KeyRing;
@@ -24,6 +29,10 @@ pub const MAX_RUNNING_PER_WORKSPACE: i64 = 2;
 /// 組織ごとに同時に実行するジョブの数（全プロセスの合計）。プロセスが1つのときの取り出し手の4分の3。
 /// ワークスペースのある組織が1つだけなら、かけない（`organization_slots` と同じ）。
 pub const MAX_RUNNING_PER_ORGANIZATION: i64 = 3;
+
+/// 実行中にプロセスが落ちて結果を残せなかったジョブを、`max_attempts` を超えてやり直す回数（2026-12-27、持ち主の判断）。
+/// 更新や再起動と重なっただけのジョブを失わず、プロセスを落とすジョブを際限なく繰り返さないため。
+pub const EXTRA_INTERRUPTED_ATTEMPTS: i32 = 3;
 
 pub(crate) fn aad(id: Uuid, kind: &str) -> Vec<u8> {
     format!("yomi:job:{kind}:{id}").into_bytes()
@@ -126,6 +135,20 @@ pub struct Claimed {
     pub payload: Option<Vec<u8>>,
     pub attempts: i32,
     pub max_attempts: i32,
+    /// 占有を始めた時刻（DBが記録する時刻より前なので、DBより先に期限が来たと見なす）。
+    pub claimed_at: Instant,
+}
+
+impl Claimed {
+    /// 実行中に何度も落ちて、やり直しの回数を使い切ったか。
+    pub fn interrupted_too_often(&self) -> bool {
+        self.attempts > self.max_attempts.saturating_add(EXTRA_INTERRUPTED_ATTEMPTS)
+    }
+
+    /// この結果の後に、もう一度やり直すか。
+    pub fn retries_after(&self, outcome: Outcome) -> bool {
+        matches!(outcome, Outcome::Retry(_)) && self.attempts < self.max_attempts
+    }
 }
 
 type ClaimRow = (Uuid, Option<Uuid>, String, Option<Vec<u8>>, i32, i32);
@@ -135,13 +158,15 @@ type ClaimRow = (Uuid, Option<Uuid>, String, Option<Vec<u8>>, i32, i32);
 /// 組織が2つ以上あるときの [`MAX_RUNNING_PER_ORGANIZATION`] も同じ。
 /// フックのジョブ（[`ONE_AT_A_TIME_PER_WORKSPACE`]）は、同じワークスペースで実行中のものがあれば後に回す（Q120）。
 /// 実行中の数を数えてから取り出すまでを、取り出し手の間で1つずつ行う（同時に数えると上限を超える）。
-/// 取り出したジョブは `lock_seconds` の間、他の取り出し手から隠す（`jobs.lock_seconds`）。この間に終わらなければ、
-/// 取り出したプロセスが止まったものとして、やり直しの対象になる（INV-HA-03）。
+/// 取り出したジョブは `lock_seconds` の間、他の取り出し手から隠す（`jobs.lock_seconds`）。実行している間は
+/// [`lease`] が延ばす。延ばされずに過ぎたら、取り出したプロセスが止まったものとして、やり直しの対象になる（INV-HA-03）。
 pub async fn claim(pool: &PgPool, keys: &KeyRing, lock_seconds: u32) -> Result<Option<Claimed>> {
     let mut tx = pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('yomi:jobs:claim', 0))")
         .execute(&mut *tx)
         .await?;
+    // 接続と順番を待った時間は、占有の時間に入れない
+    let claimed_at = Instant::now();
     let row: Option<ClaimRow> = sqlx::query_as(
         "WITH running AS (
              SELECT workspace_id, count(*) AS n, count(*) FILTER (WHERE kind = $2) AS hooks
@@ -189,6 +214,7 @@ pub async fn claim(pool: &PgPool, keys: &KeyRing, lock_seconds: u32) -> Result<O
             kind,
             attempts,
             max_attempts,
+            claimed_at,
         },
     ))
 }
@@ -209,35 +235,44 @@ pub fn backoff_seconds(attempts: i32) -> f64 {
     (BASE_BACKOFF_SECONDS * 2f64.powi(exp)).min(MAX_BACKOFF_SECONDS)
 }
 
-/// 結果を記録する。
+/// 占有を外し、間隔を空けてやり直す。
+pub async fn postpone(pool: &PgPool, job: &Claimed, reason: &str) -> Result<()> {
+    sqlx::query(
+        "UPDATE yomi.jobs SET locked_until = NULL, last_error = $2,
+                run_at = now() + make_interval(secs => $3)
+         WHERE id = $1 AND attempts = $4",
+    )
+    .bind(job.id)
+    .bind(reason)
+    .bind(backoff_seconds(job.attempts))
+    .bind(job.attempts)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// 結果を記録する。別の取り出し手が取り直した後（`attempts` が進んでいる）なら、何も書かない。
 pub async fn finish(pool: &PgPool, job: &Claimed, outcome: Outcome) -> Result<()> {
     match outcome {
         Outcome::Done => {
-            sqlx::query("DELETE FROM yomi.jobs WHERE id = $1")
+            sqlx::query("DELETE FROM yomi.jobs WHERE id = $1 AND attempts = $2")
                 .bind(job.id)
+                .bind(job.attempts)
                 .execute(pool)
                 .await?;
         }
-        Outcome::Retry(reason) if job.attempts < job.max_attempts => {
-            sqlx::query(
-                "UPDATE yomi.jobs SET locked_until = NULL, last_error = $2,
-                        run_at = now() + make_interval(secs => $3)
-                 WHERE id = $1",
-            )
-            .bind(job.id)
-            .bind(reason)
-            .bind(backoff_seconds(job.attempts))
-            .execute(pool)
-            .await?;
+        Outcome::Retry(reason) if job.retries_after(outcome) => {
+            postpone(pool, job, reason).await?;
         }
         Outcome::Retry(reason) | Outcome::Fail(reason) => {
             sqlx::query(
                 "UPDATE yomi.jobs SET locked_until = NULL, last_error = $2, failed_at = now(),
                         payload_enc = NULL
-                 WHERE id = $1",
+                 WHERE id = $1 AND attempts = $3",
             )
             .bind(job.id)
             .bind(reason)
+            .bind(job.attempts)
             .execute(pool)
             .await
             .context("cannot record job failure")?;

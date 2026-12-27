@@ -15,6 +15,7 @@
 //! - 変換結果（`versions.rendered`）がまだない・古い版は、変換の作り直し（`rerender`）を待って、1分後にやり直す。
 
 use std::collections::HashMap;
+use std::time::Instant;
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -140,6 +141,7 @@ pub async fn run(
         return Ok(Outcome::Fail("invalid_payload"));
     };
     let ws = job.workspace_id;
+    let time_up = Instant::now() + config.jobs.slice();
     let (Some(applied), Some(db)) = (
         crate::content::applied_schema(pool, ws).await?,
         workspace_db::lookup(pool, ws).await?,
@@ -225,6 +227,19 @@ pub async fn run(
         }
     }
 
+    // すべて見直し終えたら記録する（次のジョブに回した続きで、もう一度すべてを見直さない）
+    if full && !waiting_for_render {
+        let mut tx = workspace_db::begin(pool, &db).await?;
+        sqlx::query(
+            "INSERT INTO search_state (id, plan_key) VALUES (true, $1)
+             ON CONFLICT (id) DO UPDATE SET plan_key = $1",
+        )
+        .bind(&plan_key)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+    }
+
     // 3. 埋め込みを作る（LLMの接続先がなければ、チャンクだけ）。モデルの切り替えの途中なら、旧モデルの分を先に作る（`switch`）
     // 埋め込みの接続先とモデルは、ワークスペースの上書きを含めたもの（`workspace_llm::embedding`）
     let setup = crate::workspace_llm::embedding(pool, keys, config, ws).await?;
@@ -239,8 +254,23 @@ pub async fn run(
         for target in &plan.embed {
             let llm = Llm::new(egress.clone(), target.clone());
             let dims = i32::try_from(target.embedding_dimensions).unwrap_or(i32::MAX);
-            match embed_chunks(pool, config, &llm, &db, ws, &target.embedding_model, dims).await? {
+            match embed_chunks(
+                pool,
+                config,
+                &llm,
+                &db,
+                ws,
+                &target.embedding_model,
+                dims,
+                time_up,
+            )
+            .await?
+            {
                 Step::Done => {}
+                Step::TimeUp => {
+                    schedule(pool, keys, ws, 0.0).await?;
+                    return Ok(Outcome::Done);
+                }
                 Step::OverBudget => {
                     set_paused(pool, &db, true).await?;
                     schedule(pool, keys, ws, OVER_BUDGET_RETRY_SECONDS).await?;
@@ -298,22 +328,14 @@ pub async fn run(
     }
     if waiting_for_render {
         schedule(pool, keys, ws, RENDER_WAIT_SECONDS).await?;
-    } else if full {
-        let mut tx = workspace_db::begin(pool, &db).await?;
-        sqlx::query(
-            "INSERT INTO search_state (id, plan_key) VALUES (true, $1)
-             ON CONFLICT (id) DO UPDATE SET plan_key = $1",
-        )
-        .bind(&plan_key)
-        .execute(&mut *tx)
-        .await?;
-        tx.commit().await?;
     }
     Ok(Outcome::Done)
 }
 
 enum Step {
     Done,
+    /// 時間の区切りが来た（残りは次のジョブで）。
+    TimeUp,
     OverBudget,
     Failed(&'static str),
 }
@@ -530,6 +552,7 @@ async fn switch_if_complete(
 type UnembeddedRow = (String, Option<String>, Vec<String>, String);
 
 /// 今のモデルの埋め込みがないテキストの埋め込みを、予算の範囲で作る。
+#[allow(clippy::too_many_arguments)]
 async fn embed_chunks(
     pool: &PgPool,
     config: &Config,
@@ -538,6 +561,7 @@ async fn embed_chunks(
     ws: Uuid,
     model: &str,
     dims: i32,
+    time_up: Instant,
 ) -> Result<Step> {
     let mut after = String::new();
     loop {
@@ -591,6 +615,10 @@ async fn embed_chunks(
             .await?;
         }
         tx.commit().await?;
+        // 必ず1回分は進める
+        if Instant::now() >= time_up {
+            return Ok(Step::TimeUp);
+        }
     }
 }
 

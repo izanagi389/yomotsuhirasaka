@@ -8,10 +8,9 @@
 //!   送る直前にもう一度マスクし、拒否する語に当てはまる質問は送らない（INV-QA-16。見積もりの件数にも入れない）。
 //! - 少しずつ送り、そのたびに質問・設定・接続先を読み直す。消した質問や、質問ログを無効にしたワークスペースの質問は送らない。
 //!   途中で埋め込みのモデルが変わったら止める（見積もりと違うモデルでは作らない）。
-//! - 1つのジョブが占有の時間（`jobs.lock_seconds`）を超えると、別の取り出し手が同じ質問を送ってしまう。半分の時間が過ぎたら、
-//!   残りは次のジョブに回す。
+//! - 長く続けると、ほかのジョブの取り出し手をふさぐ。時間の区切り（`JobsConfig::slice`）が来たら、残りは次のジョブに回す。
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -212,7 +211,7 @@ async fn reembed(state: &AppState, db: &WorkspaceDb, ws: Uuid) -> Result<Step> {
     let Some(egress) = state.egress.as_ref() else {
         return Ok(Step::Failed("egress_not_available"));
     };
-    let time_up = Instant::now() + Duration::from_secs(state.config.jobs.lock_seconds.into()) / 2;
+    let time_up = Instant::now() + state.config.jobs.slice();
     let (first, stored) = load(state, db, ws).await?;
     let ids: Vec<String> = stored
         .without_embedding()

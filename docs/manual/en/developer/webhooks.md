@@ -1,4 +1,4 @@
-<!-- source-sha256: dd780ce585cef56d4688da0b3a724e8e77d1d70d6230722b9b60a614fdeacf12 -->
+<!-- source-sha256: 917a23cd529f1f3e119833e61177ae52db261d29c9a41dd2e6bd29f47a094c38 -->
 # Receiving webhooks and the signature format
 
 When the state of an entry changes, the CMS sends a signed POST to the registered destinations. Register destinations under "Administration" → "Webhooks" (only https URLs that resolve to a public address. Internal destinations are allowed only if the server administrator permits them in the [configuration](../operator/config.md)).
@@ -39,7 +39,7 @@ It is `Content-Type: application/json`. **The body of the entry and the contents
 
 The body of the following two has a different shape. `entryId` and similar fields are not at the top level.
 
-- `entries.related_changed`: `type`, `workspaceId`, `runId` (an ID for each calculation, the same in all the messages it is split into), `part` and `parts` (which message this is, and how many there are), and `entries` (an array of `entryId`, `translationGroupId`, `locale` and, if there is one, `url`).
+- `entries.related_changed`: `type`, `workspaceId`, `runId` (an ID for each calculation, the same in all the messages it is split into; when there are many entries and the calculation is done in several rounds, each round has its own ID), `part` and `parts` (which message this is, and how many there are), and `entries` (an array of `entryId`, `translationGroupId`, `locale` and, if there is one, `url`).
 - `webhook.test`: only `type` and `workspaceId`.
 
 ## Signature format
