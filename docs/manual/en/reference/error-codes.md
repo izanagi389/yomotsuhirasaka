@@ -1,4 +1,4 @@
-<!-- source-sha256: 96b24701ee7bdd9021f3e414354374fffa38d1668bf85562bc3db52ef57e2707 -->
+<!-- source-sha256: 6ec9589d903e8a9d5d1b7b1a585fd4ace047c4d11da91796fc67d82c931b0e5c -->
 # Error codes
 
 ## Errors from the admin API and the entry point of the delivery API
@@ -90,7 +90,7 @@ Other organizations, and organizations you do not manage, give the same `not_fou
 | `invalid_query` | 422 | The query is invalid, or exceeds the depth or complexity limit |
 | `query_limit_reached` | 409 | The limit on the number of registered queries has been reached |
 | `query_registration_rate_limited` | 429 | Too many new queries are being registered. Wait a while to register the rest |
-| `response_too_large` | 422 | The response exceeded the size limit |
+| `response_too_large` | 422 | The response exceeded the size limit. Request fewer entries or fields, or remove repeated selections of the same fields (for example overlapping fragments) |
 | `request_too_large` | 413 | The body sent to MCP exceeds the limit (64KB), or was cut off partway |
 | `invalid_preview_token` | 401 | The preview token is invalid or has expired |
 | `rate_limited` | 429 | The rate limit was reached. Send again after the number of seconds in `Retry-After` |

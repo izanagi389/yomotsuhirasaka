@@ -598,7 +598,7 @@ fn response_too_large() -> ApiError {
     ApiError::new(
         StatusCode::UNPROCESSABLE_ENTITY,
         "response_too_large",
-        "The response is larger than this server allows. Request fewer entries or fields.",
+        "The response is larger than this server allows. Request fewer entries or fields, and avoid selecting the same fields repeatedly.",
     )
 }
 

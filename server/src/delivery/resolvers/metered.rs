@@ -8,6 +8,9 @@
 //! 先に数えないと、上限を超えたことがわかるまでに、件数の掛け算の分の処理が始まってしまう。
 //! 上限を超えたら、ロックやDBを待っている処理ごと実行を捨てる（[`ResponseMeter::watch`]）。
 //!
+//! 同じ名前で重ねて選んだものは、応答では1つにまとまるが、まとめるまではそれぞれメモリに作られる。そこで、重なりも含めた合計も
+//! 別に数え、上限の [`MAX_BUILT_RATIO`] 倍までにする。
+//!
 //! 応答に出さないが読むもの（一覧の記事の、選んでいないフィールドなど）は、ここでは数えない。
 
 use std::collections::HashSet;
@@ -61,10 +64,17 @@ fn too_large() -> async_graphql::Error {
     async_graphql::Error::new("response is too large")
 }
 
+/// 同じ名前で重ねて選んだ分も含めて作ってよい大きさ（応答の上限の何倍か。2026-12-27、持ち主の判断）。
+/// 重なった分は応答では1つにまとまるが、まとめるまではそれぞれメモリに作られる。
+const MAX_BUILT_RATIO: usize = 4;
+
 /// 組み立てている応答の大きさ。
 pub struct ResponseMeter {
     limit: usize,
+    /// 応答に出る分（重なりは1度だけ数える）。
     bytes: AtomicUsize,
+    /// 作った分（重なりも毎回数える）。
+    built: AtomicUsize,
     exceeded: Notify,
     /// 数え終えた位置。同じ位置を2度選ぶと（フラグメントなど）、応答では1つにまとまるので、1度だけ数える。
     places: Mutex<HashSet<u64>>,
@@ -76,6 +86,7 @@ impl ResponseMeter {
         Self {
             limit,
             bytes: AtomicUsize::default(),
+            built: AtomicUsize::default(),
             exceeded: Notify::new(),
             places: Mutex::default(),
         }
@@ -84,6 +95,7 @@ impl ResponseMeter {
     /// 上限を超えたか。
     pub fn over_limit(&self) -> bool {
         self.bytes.load(Ordering::Relaxed) > self.limit
+            || self.built.load(Ordering::Relaxed) > self.limit.saturating_mul(MAX_BUILT_RATIO)
     }
 
     /// クエリを実行する。応答の大きさが上限を超えたら、終わりを待たずに実行を捨てて `None` を返す。
@@ -95,8 +107,9 @@ impl ResponseMeter {
         }
     }
 
-    fn add(&self, bytes: usize) {
-        self.bytes.fetch_add(bytes, Ordering::Relaxed);
+    fn add(&self, added: Added) {
+        self.bytes.fetch_add(added.new, Ordering::Relaxed);
+        self.built.fetch_add(added.built, Ordering::Relaxed);
         if self.over_limit() {
             self.exceeded.notify_one();
         }
@@ -125,41 +138,59 @@ fn place_of(node: Option<&QueryPathNode<'_>>) -> u64 {
     hasher.finish()
 }
 
+/// 値1つで増える大きさ。
+#[derive(Clone, Copy, Default)]
+struct Added {
+    /// 応答に初めて出る分。
+    new: usize,
+    /// 重なりも含めた分。
+    built: usize,
+}
+
+impl Added {
+    fn times(self, count: usize) -> Self {
+        Self {
+            new: self.new.saturating_mul(count),
+            built: self.built.saturating_mul(count),
+        }
+    }
+}
+
 /// この値で増える大きさ。[`MIN_VALUE_BYTES`] の分は、親が数えている。
-fn added_bytes(value: &FieldValue<'_>, field: &Context<'_>, response: &ResponseMeter) -> usize {
+fn added_bytes(value: &FieldValue<'_>, field: &Context<'_>, response: &ResponseMeter) -> Added {
     let place = || place_of(field.path_node.as_ref());
     if let Some(items) = value.as_list() {
         if items.is_empty() {
-            return 0;
+            return Added::default();
         }
-        items
-            .len()
-            .saturating_mul(children_bytes(field, response, place()))
+        children_bytes(field, response, place()).times(items.len())
     } else if let Some(value) = value.as_value() {
-        let bytes = json_bytes(value) - MIN_VALUE_BYTES;
-        if bytes > 0 && response.first_at(place()) {
-            bytes
+        let built = json_bytes(value) - MIN_VALUE_BYTES;
+        let new = if built > 0 && response.first_at(place()) {
+            built
         } else {
             0
-        }
+        };
+        Added { new, built }
     } else {
         children_bytes(field, response, place())
     }
 }
 
 /// 選んだフィールドが、1件につき少なくとも占める大きさ。`place` は、選んだ元のフィールドの位置。
-fn children_bytes(field: &Context<'_>, response: &ResponseMeter, place: u64) -> usize {
-    field
-        .field()
-        .selection_set()
-        .map(|child| child.alias().unwrap_or(child.name()))
-        .filter(|name| {
-            let mut hasher = DefaultHasher::new();
-            (place, name).hash(&mut hasher);
-            response.first_at(hasher.finish())
-        })
-        .map(|name| name.len() + KEY_SYNTAX_BYTES + MIN_VALUE_BYTES)
-        .sum()
+fn children_bytes(field: &Context<'_>, response: &ResponseMeter, place: u64) -> Added {
+    let mut added = Added::default();
+    for child in field.field().selection_set() {
+        let name = child.alias().unwrap_or(child.name());
+        let bytes = name.len() + KEY_SYNTAX_BYTES + MIN_VALUE_BYTES;
+        added.built += bytes;
+        let mut hasher = DefaultHasher::new();
+        (place, name).hash(&mut hasher);
+        if response.first_at(hasher.finish()) {
+            added.new += bytes;
+        }
+    }
+    added
 }
 
 /// JSON にしたときの大きさの下限。
@@ -303,6 +334,20 @@ mod tests {
     async fn oversized_lists_stop_before_reading_their_items() {
         let out = run("{ items { name other: name } }", 5000).await;
         assert_eq!((out.json, out.reads), (None, 0));
+    }
+
+    /// 同じ名前で重ねて選んだ分は、応答では1つにまとまるが、作る量には上限がある。
+    #[tokio::test]
+    async fn repeated_selections_are_limited() {
+        let once = run("{ items { name } }", usize::MAX).await.counted;
+        let query = |times: usize| format!("{{ {} }}", "items { name } ".repeat(times));
+        // 少しの重なり（フラグメントなど）は、上限ちょうどの応答でも断らない
+        let out = run(&query(MAX_BUILT_RATIO), once).await;
+        assert!(out.json.is_some());
+        // 重ねすぎたら止まる。残りは読まない
+        let out = run(&query(100), once).await;
+        assert_eq!(out.json, None);
+        assert!(out.reads < ITEMS * (MAX_BUILT_RATIO + 1), "{}", out.reads);
     }
 
     /// 値の大きさで超えたら、そこで止まる。接続の順番を待っている分も、読まずに捨てる。
