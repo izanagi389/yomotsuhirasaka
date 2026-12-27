@@ -16,6 +16,7 @@ use serde::Serialize;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
+use super::deploy_queue::{Busy, Turn};
 use super::diff::{Breaking, breaking_changes};
 use super::manifest::{self, Manifest};
 use super::{erasure, forget, migrate};
@@ -29,6 +30,8 @@ const DEPLOY_LOCK_KEY: i64 = 0x636d_735f_6465_706c; // "yomi_depl"
 /// デプロイを受け付けなかった理由。どの場合も、どのワークスペースにも適用していない。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Rejected {
+    /// 同じ組織の別のデプロイ（試行を含む）を処理しているか、関数の検査の順番が回ってこない。
+    Busy,
     /// マニフェストが正しくない（場所と理由の一覧）。
     Invalid(Vec<String>),
     /// 明示的な指定のない、破壊的な変更。
@@ -140,46 +143,46 @@ pub struct Check {
 }
 
 /// マニフェストの検査に、関数を組み込みJSで読み込めるかの検査を加えたもの（CLIを通さないデプロイでも行う。Q102）。
-pub async fn validate(engine: &crate::script::Engine, m: &Manifest) -> Vec<String> {
-    let mut problems = manifest::validate(m);
-    if problems.is_empty() {
-        for (path, script) in manifest::scripts(m) {
-            if let Err(f) = engine.check(script).await {
-                problems.push(format!(
-                    "{path}.source: cannot be loaded ({}); it must be an ES module whose default export is a function",
-                    f.describe()
-                ));
-            }
-        }
+async fn validate(state: &AppState, m: &Manifest) -> Result<Vec<String>, Busy> {
+    let problems = manifest::validate(m);
+    if !problems.is_empty() {
+        return Ok(problems);
     }
-    problems
+    state.deploy_queue.check_functions(&state.scripts, m).await
 }
 
 /// デプロイと同じ検査を、書き込まずに行う。
 pub async fn check(
-    engine: &crate::script::Engine,
-    migration: &PgPool,
+    state: &AppState,
     organization_id: Uuid,
     template: &str,
     manifest: &Manifest,
     queries: QueryCheck,
-) -> Result<Check> {
+) -> Result<Result<Check, Busy>> {
+    let _turn = match state.deploy_queue.enter(organization_id) {
+        Ok(turn) => turn,
+        Err(busy) => return Ok(Err(busy)),
+    };
+    let problems = match validate(state, manifest).await {
+        Ok(problems) => problems,
+        Err(busy) => return Ok(Err(busy)),
+    };
     let mut out = Check {
         dry_run: true,
-        problems: validate(engine, manifest).await,
+        problems,
         destructive: Vec::new(),
         broken_queries: Vec::new(),
         unchanged: false,
         deployed_at: None,
         workspaces: 0,
     };
-    let mut conn = migration.acquire().await?;
+    let mut conn = state.migration.acquire().await?;
     let deployed = load(&mut *conn, organization_id, template).await?;
     out.deployed_at = deployed.as_ref().map(|d| d.deployed_at.clone());
     let ids = workspaces_on(&mut conn, organization_id, template, false).await?;
     out.workspaces = ids.len();
     if !out.problems.is_empty() {
-        return Ok(out);
+        return Ok(Ok(out));
     }
     out.unchanged = deployed.as_ref().is_some_and(|d| d.manifest == *manifest);
     out.destructive = breaking_changes(deployed.as_ref().map(|d| &d.manifest), manifest)
@@ -189,7 +192,7 @@ pub async fn check(
     if !out.unchanged {
         out.broken_queries = broken_queries(&mut conn, &ids, manifest, queries).await?;
     }
-    Ok(out)
+    Ok(Ok(out))
 }
 
 pub async fn deploy(
@@ -201,7 +204,14 @@ pub async fn deploy(
     queries: QueryCheck,
     actor: Uuid,
 ) -> Result<Result<Outcome, Rejected>> {
-    let problems = validate(&state.scripts, &manifest).await;
+    let turn = match state.deploy_queue.enter(organization_id) {
+        Ok(turn) => turn,
+        Err(Busy) => return Ok(Err(Rejected::Busy)),
+    };
+    let problems = match validate(state, &manifest).await {
+        Ok(problems) => problems,
+        Err(Busy) => return Ok(Err(Rejected::Busy)),
+    };
     if !problems.is_empty() {
         return Ok(Err(Rejected::Invalid(problems)));
     }
@@ -210,6 +220,8 @@ pub async fn deploy(
     let state = state.clone();
     with_deploy_lock(&migration, move |conn| {
         Box::pin(async move {
+            // 相手が接続を切っても、この処理は続く。番も、終わるまで持つ
+            let _turn: Turn = turn;
             let target = Target {
                 organization_id,
                 template: &template,
