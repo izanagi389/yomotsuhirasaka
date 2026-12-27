@@ -18,6 +18,7 @@ use super::Permission;
 use super::bridge::{FetchOptions, HostCall, HostReply, INVALID_FETCH_OPTIONS};
 use crate::content::unpublish_schedule::not_ended;
 use crate::egress::{Egress, EgressRequest};
+use crate::organization_slots::Tenant;
 use crate::workspace_db::{self, WorkspaceDb};
 
 /// `http.fetch` の応答の本文と、送る本文の大きさの上限（バイト）。
@@ -50,6 +51,11 @@ struct Fetch {
 }
 
 impl Host {
+    /// 関数を動かすワークスペースの組織（実行の枠を分けるため）。
+    pub fn tenant(&self) -> Option<Tenant> {
+        self.db.tenant
+    }
+
     pub fn new(pool: PgPool, db: WorkspaceDb) -> Self {
         Self {
             pool,

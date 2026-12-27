@@ -132,7 +132,7 @@ async fn from_markdown(
         let converted = writer
             .state
             .scripts
-            .body_from_markdown(markdown, &manifest.body, current)
+            .body_from_markdown(writer.db.tenant, markdown, &manifest.body, current)
             .await
             .map_err(|failure| {
                 refused(format!(

@@ -29,7 +29,8 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use tokio::sync::Semaphore;
+
+use crate::organization_slots::{OrganizationSlots, Tenant};
 
 pub use host::Host;
 pub use markdown::FromMarkdown;
@@ -121,8 +122,9 @@ impl Failure {
 pub struct Engine {
     limits: Limits,
     program: PathBuf,
-    running: Arc<Semaphore>,
-    running_async: Arc<Semaphore>,
+    /// 1つの組織が使い切れないようにする（13-security.md「組織ごとの上限」）。
+    running: Arc<OrganizationSlots>,
+    running_async: Arc<OrganizationSlots>,
 }
 
 /// 同期か非同期か（上限の時間と、同時に動かす数の数え方が違う）。
@@ -139,8 +141,8 @@ impl Engine {
         Self {
             limits,
             program,
-            running: Arc::new(Semaphore::new(parallel)),
-            running_async: Arc::new(Semaphore::new((parallel / 2).max(1))),
+            running: Arc::new(OrganizationSlots::new(parallel)),
+            running_async: Arc::new(OrganizationSlots::new((parallel / 2).max(1))),
         }
     }
 
@@ -175,8 +177,10 @@ impl Engine {
     }
 
     /// 本文のフィールド（名前 → TiptapのJSON）を、Markdown と HTML に変換する。HTMLは無害化する前のもの。
+    /// `tenant` は、実行の枠を分けるための組織。
     pub async fn render(
         &self,
+        tenant: Option<Tenant>,
         nodes: Vec<CustomNodeScripts>,
         docs: &Map<String, Value>,
     ) -> Result<std::collections::BTreeMap<String, Rendered>, Failure> {
@@ -185,7 +189,7 @@ impl Engine {
         }
         let docs = Value::Object(docs.clone()).to_string();
         let out = self
-            .run(Mode::Sync, Task::Render { nodes, docs }, None)
+            .run(Mode::Sync, tenant, Task::Render { nodes, docs }, None)
             .await?;
         serde_json::from_value(out).map_err(|_| Failure::InvalidResult)
     }
@@ -200,9 +204,9 @@ impl Engine {
     }
 
     /// デプロイの検査: ソースを読み込み、既定のエクスポートが関数であることを確かめる（関数は呼ばない）。
-    pub async fn check(&self, script: &Script) -> Result<(), Failure> {
+    pub async fn check(&self, tenant: Tenant, script: &Script) -> Result<(), Failure> {
         let source = script.source.clone();
-        self.run(Mode::Sync, Task::Check { source }, None)
+        self.run(Mode::Sync, Some(tenant), Task::Check { source }, None)
             .await
             .map(|_| ())
     }
@@ -224,14 +228,15 @@ impl Engine {
     async fn run(
         &self,
         mode: Mode,
+        tenant: Option<Tenant>,
         task: Task,
         host: Option<(&Host, &[Permission])>,
     ) -> Result<Value, Failure> {
-        let semaphore = match mode {
+        let slots = match mode {
             Mode::Sync => &self.running,
             Mode::Async => &self.running_async,
         };
-        let _permit = semaphore.acquire().await.map_err(|_| Failure::Internal)?;
+        let _slot = slots.acquire(tenant).await.map_err(|_| Failure::Internal)?;
         let limits = self.limits_for(mode);
         Box::pin(process::run(&self.program, limits, task, host)).await
     }
@@ -260,6 +265,7 @@ impl Engine {
             Mode::Sync => host.map(Host::without_fetch),
             Mode::Async => host,
         };
+        let tenant = host.as_ref().and_then(Host::tenant);
         // 権限を1つも宣言していない関数には、`yomi` も置かない（INV-HOOK-02）
         let host = host.filter(|_| !script.permissions.is_empty());
         let grants = host.as_ref().map(|host| host.grants(&script.permissions));
@@ -268,7 +274,7 @@ impl Engine {
             grants: grants.clone(),
             input: input.to_string(),
         };
-        self.run(mode, task, host.as_ref().zip(grants.as_deref()))
+        self.run(mode, tenant, task, host.as_ref().zip(grants.as_deref()))
             .await
     }
 }

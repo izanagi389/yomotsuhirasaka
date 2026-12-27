@@ -68,7 +68,7 @@ use sqlx::PgPool;
 use crate::config::Config;
 use crate::db::Ident;
 use crate::keys::KeyRing;
-use crate::organization_slots::{OrganizationSlot, OrganizationSlots, Tenant, tenant_of};
+use crate::organization_slots::{OrganizationSlot, OrganizationSlots, Tenant};
 use crate::slots::{KeyedSlot, KeyedSlots};
 use error::ApiError;
 
@@ -292,9 +292,9 @@ impl AppState {
 
     /// ワークスペースの組織（枠を分けるため）。
     pub async fn tenant(&self, ws: uuid::Uuid) -> Result<Tenant, ApiError> {
-        tenant_of(&self.pool, ws)
-            .await
-            .map_err(anyhow::Error::from)?
+        crate::workspace_db::lookup(&self.pool, ws)
+            .await?
+            .and_then(|db| db.tenant)
             .ok_or_else(ApiError::not_found)
     }
 

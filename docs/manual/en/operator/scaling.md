@@ -1,4 +1,4 @@
-<!-- source-sha256: bb11fe864787b90d142d7bac105dec2dbe65ea830ed78847e3719c13c2e67a14 -->
+<!-- source-sha256: fdb915eb74f75edcc952da4f8393b43cc988a6e8b947c7b1093557a778f778eb -->
 # Running several processes
 
 One instance (one DB) can run as several CMS processes. If one process stops, the remaining ones keep the delivery API and the admin API available.
@@ -66,6 +66,7 @@ The following limits are per process. The limit for the whole instance grows wit
 
 - The number of requests processed at the same time (`limits.max_concurrent_requests`), the number of queries run at the same time, and the numbers of media files served and images converted at the same time.
 - The number of publishes, schedulings, publish checks and imports running at the same time: at most four in total, and at most three for one organization when two or more organizations have workspaces. Imports are limited to one per organization.
+- The number of functions running at the same time. Hooks before saving and publishing, URL functions, body conversion and deployment checks together: at most the number of CPUs (at least two). Hooks after saving and publishing are counted separately: at most half of that. When two or more organizations have workspaces, one organization can use at most three quarters of each (at least one).
 - **DB connections**: One process uses up to 17 (16 for normal processing, 1 for migrations and creating roles). Check that `max_connections` in PostgreSQL (100 in the official image) is greater than `number of processes × 17` plus other connections such as backups.
 
 ## When a process stops

@@ -131,7 +131,7 @@ pub(crate) async fn render(
         .collect();
     let out = scripts
         .engine
-        .render(custom_node_scripts(manifest), &docs)
+        .render(scripts.host.tenant(), custom_node_scripts(manifest), &docs)
         .await?;
     serde_json::to_value(out).map_err(|_| Failure::Internal)
 }

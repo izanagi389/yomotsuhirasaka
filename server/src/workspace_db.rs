@@ -12,6 +12,7 @@ use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::db::Ident;
+use crate::organization_slots::Tenant;
 use crate::organizations::{self, Room};
 
 /// ワークスペースのロールで実行する文の時間の上限（Q120）。
@@ -24,6 +25,8 @@ pub struct WorkspaceDb {
     pub workspace_id: Uuid,
     pub schema: Ident,
     pub role: Ident,
+    /// 全体で共有する枠を分けるための組織（[`lookup`] したときの状態。長い処理の間に2つ目の組織ができても、変わらない）。DBから引いていなければ `None`。
+    pub tenant: Option<Tenant>,
 }
 
 impl WorkspaceDb {
@@ -33,6 +36,7 @@ impl WorkspaceDb {
             workspace_id,
             schema: Ident::new(&format!("ws_{hex}")).expect("uuid hex is a valid identifier"),
             role: Ident::new(&format!("yomi_ws_{hex}")).expect("uuid hex is a valid identifier"),
+            tenant: None,
         }
     }
 }
@@ -345,18 +349,25 @@ pub async fn upgrade_all(migration: &PgPool) -> Result<()> {
 
 /// ワークスペースのDBの名前を、共通のスキーマから引く（普段用のロールで呼ぶ）。
 pub async fn lookup(app: &PgPool, workspace_id: Uuid) -> Result<Option<WorkspaceDb>> {
-    let row: Option<(String, String)> =
-        sqlx::query_as("SELECT db_schema, db_role FROM yomi.workspaces WHERE id = $1")
-            .bind(workspace_id)
-            .fetch_optional(app)
-            .await?;
-    let Some((schema, role)) = row else {
+    let row: Option<(String, String, Uuid, bool)> = sqlx::query_as(
+        "SELECT w.db_schema, w.db_role, w.organization_id,
+                EXISTS (SELECT 1 FROM yomi.workspaces o WHERE o.organization_id <> w.organization_id)
+         FROM yomi.workspaces w WHERE w.id = $1",
+    )
+    .bind(workspace_id)
+    .fetch_optional(app)
+    .await?;
+    let Some((schema, role, organization_id, shares_instance)) = row else {
         return Ok(None);
     };
     let db = WorkspaceDb {
         workspace_id,
         schema: Ident::new(&schema)?,
         role: Ident::new(&role)?,
+        tenant: Some(Tenant {
+            organization_id,
+            shares_instance,
+        }),
     };
     // 登録された名前が、IDから決まる名前と一致することを確かめる（取り違えの防止）
     let expected = WorkspaceDb::names_for(workspace_id);

@@ -206,11 +206,10 @@ fn shared_cacheable(state: &AppState, grant: &Grant) -> bool {
 /// クエリの実行枠を取る。少しの間だけ待ち、空かなければ断る。
 pub(super) async fn query_slots(
     state: &AppState,
-    ws: Uuid,
+    db: &WorkspaceDb,
 ) -> Result<(OwnedSemaphorePermit, OrganizationSlot), ApiError> {
-    let tenant = state.tenant(ws).await?;
     let per_workspace = state.query_slots.for_workspace(
-        ws,
+        db.workspace_id,
         state.config.delivery.max_concurrent_queries_per_workspace,
     );
     let busy = || {
@@ -223,7 +222,7 @@ pub(super) async fn query_slots(
     let wait = Duration::from_secs(QUERY_SLOT_WAIT_SECONDS);
     let acquire = async {
         let a = per_workspace.acquire_owned().await?;
-        let b = state.query_slots.shared.acquire(tenant).await?;
+        let b = state.query_slots.shared.acquire(db.tenant).await?;
         Ok::<_, tokio::sync::AcquireError>((a, b))
     };
     tokio::time::timeout(wait, acquire)
@@ -510,7 +509,7 @@ async fn execute(
     let preview_token = preview_token(headers);
     // 同時に実行するクエリの数を抑える（接続のプールは全体で共有。1つのワークスペースや配信だけで使い切らせない）
     let slots = if reading || preview_token.is_some() {
-        Some(query_slots(state, ws).await?)
+        Some(query_slots(state, &db).await?)
     } else {
         None
     };
@@ -724,7 +723,7 @@ pub async fn preview_info(
         .await?
         .ok_or_else(ApiError::not_found)?;
     let token = preview_token(&headers).ok_or_else(invalid_preview_token)?;
-    let _slots = query_slots(&state, ws).await?;
+    let _slots = query_slots(&state, &db).await?;
     let (entry, expires_at) = preview_entry(&state, ws, &db, token).await?;
     let mut res = Json(PreviewInfo {
         entry_id: entry.id,

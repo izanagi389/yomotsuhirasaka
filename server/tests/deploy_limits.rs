@@ -8,6 +8,7 @@ use common::server::*;
 use common::with_scratch;
 use serde_json::{Value, json};
 use uuid::Uuid;
+use yomi_server::organization_slots::Tenant;
 use yomi_server::schema::deploy_queue::DeployQueue;
 use yomi_server::schema::manifest::Manifest;
 use yomi_server::script::Limits;
@@ -35,6 +36,13 @@ fn manifest(nodes: usize, source: &str) -> Value {
     })
 }
 
+fn tenant() -> Tenant {
+    Tenant {
+        organization_id: uuid::Uuid::new_v4(),
+        shares_instance: false,
+    }
+}
+
 /// すべての関数の読み込みにかける時間には、合計の上限がある。
 #[tokio::test]
 async fn loading_functions_is_limited_in_total() {
@@ -47,7 +55,7 @@ async fn loading_functions_is_limited_in_total() {
     let queue = DeployQueue::new(Duration::from_secs(1));
     let m: Manifest = serde_json::from_value(manifest(50, ENDLESS)).unwrap();
     let started = Instant::now();
-    let problems = queue.check_functions(&engine, &m).await.unwrap();
+    let problems = queue.check_functions(&engine, tenant(), &m).await.unwrap();
     // 時間切れまでに見つけた問題も返す
     assert!(
         problems[0].starts_with("body.customNodes[0].toMarkdown.source: cannot be loaded"),
@@ -80,7 +88,7 @@ async fn function_checks_run_one_at_a_time() {
     let empty: Manifest = serde_json::from_value(manifest(0, "")).unwrap();
     let finished = std::cell::RefCell::new(Vec::new());
     let check = async |name: &'static str, m: &Manifest| {
-        let problems = queue.check_functions(&engine, m).await.unwrap();
+        let problems = queue.check_functions(&engine, tenant(), m).await.unwrap();
         finished.borrow_mut().push((name, problems.len()));
     };
     tokio::join!(

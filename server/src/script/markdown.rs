@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use super::runner::{Task, execute, to_json};
 use super::{Engine, Failure, Limits, Mode};
+use crate::organization_slots::Tenant;
 use crate::schema::manifest::Body;
 
 /// Markdown を読む処理（`npm run sync:server -w @yomotsuhirasaka/converter` で更新する）。
@@ -29,14 +30,18 @@ pub enum FromMarkdown {
 
 impl Engine {
     /// Markdown から本文を作る。`current` は、書き換える前の本文（新しい記事や、空の本文なら `None`）。
+    /// `tenant` は、実行の枠を分けるための組織。
     pub async fn body_from_markdown(
         &self,
+        tenant: Option<Tenant>,
         markdown: &str,
         body: &Body,
         current: Option<&Value>,
     ) -> Result<FromMarkdown, Failure> {
         let input = input(markdown, body, current);
-        let out = self.run(Mode::Sync, Task::Markdown { input }, None).await?;
+        let out = self
+            .run(Mode::Sync, tenant, Task::Markdown { input }, None)
+            .await?;
         serde_json::from_value(out).map_err(|_| Failure::InvalidResult)
     }
 }
