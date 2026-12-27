@@ -66,7 +66,7 @@ DB が同じホストの外にあるときは、URL に `sslmode` を書きま�
 |---|---|---|
 | `invalid_api_keys_per_ip_per_minute` | 600 | 接続元ごとの、無効な配信 API のキーの上限 |
 | `request_timeout_seconds` | 120 | リクエストの処理時間（本文の読み込みを含みます）。デプロイ、取り込み、テンプレートの切り替えでは、本文を受け取る時間だけを数えます。遅い回線から大きな取り込みを行うときは、分けて送るか、延ばしてください。超えると `request_timeout`（503） |
-| `max_concurrent_requests` | 2048 | 同時に処理するリクエストの数。超えると `server_busy`（503） |
+| `max_concurrent_requests` | 2048 | 同時に処理するリクエストの数。超えると `server_busy`（503）。公開・予約・公開の確認・取り込みが混んでいるときも、同じコードを返します |
 
 
 | 項目 | 既定 | 内容 |
@@ -223,6 +223,8 @@ secret_access_key_file = "s3-secret-access-key"
 | `max_resolved_entries` | 10000 | 1回のクエリで解決する記事の数 |
 | `max_concurrent_queries_per_workspace` | 6 | ワークスペースごとの同時に実行するクエリの数 |
 | `max_concurrent_queries` | 12 | インスタンス全体の同時に実行するクエリの数（DB の接続は全体で16本です） |
+
+ワークスペースのある組織が2つ以上あるときは、1つの組織が同時に実行できるクエリは `max_concurrent_queries` の4分の3までです。
 
 | 項目 | 既定 | 内容 |
 |---|---|---|

@@ -55,10 +55,11 @@ pub async fn import(
     }
     let _slot = state.long_request(&current)?;
     let req: ImportRequest = read_json(request).await?;
+    let _turn = state.import_turn(ws).await?;
     let db = db(&state, ws).await?;
     // 署名の鍵がなければ作る（公開のトランザクションの中では作らない）
     crate::signing::ensure(&state.pool, &state.keys, ws).await?;
-    let _hook_slot = state.hook_slot().await?;
+    let _hook_slot = state.hook_slot(ws).await?;
     let mut tx = workspace_db::begin(&state.pool, &db).await?;
     // 使っている鍵を読んで共有のロックを掛ける（公開の途中で入れ替えさせない）
     let signer = crate::signing::locked(&mut tx, &db, &state.keys, ws).await?;

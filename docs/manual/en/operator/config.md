@@ -1,4 +1,4 @@
-<!-- source-sha256: 235ddccf99205c7959006988789a3256a001bbd598033c8c97473d42b02d9ba4 -->
+<!-- source-sha256: 85dc33d3d00de5d96f42b4dab7cdd34ff9af7d68508d405fcac5885701ae1afd -->
 # Configuration file
 
 This is the TOML file that `yomi-server init` creates (`./data/yomi/config.toml` with the official Docker Compose). The server does not start if the file has an unknown item. Restart the server after changing it.
@@ -67,7 +67,7 @@ If you leave it out, it becomes `prefer`, which silently connects without encryp
 |---|---|---|
 | `invalid_api_keys_per_ip_per_minute` | 600 | Limit on invalid delivery API keys from one source address |
 | `request_timeout_seconds` | 120 | Time to process a request (including reading its body). For deploys, imports and template switches, only the time to receive the body counts. For a large import over a slow connection, split it or raise this value. Beyond this, the answer is `request_timeout` (503) |
-| `max_concurrent_requests` | 2048 | Number of requests processed at the same time. Beyond this, the answer is `server_busy` (503) |
+| `max_concurrent_requests` | 2048 | Number of requests processed at the same time. Beyond this, the answer is `server_busy` (503). The same code is returned when too many publishes, schedulings, publish checks or imports are running |
 
 
 | Item | Default | Description |
@@ -224,6 +224,8 @@ Running a query has the following limits. Beyond them, the answer is `query_time
 | `max_resolved_entries` | 10000 | Number of entries resolved in one query |
 | `max_concurrent_queries_per_workspace` | 6 | Number of queries run at the same time for one workspace |
 | `max_concurrent_queries` | 12 | Number of queries run at the same time in the whole instance (there are 16 DB connections in total) |
+
+When two or more organizations have workspaces, one organization can run at most three quarters of `max_concurrent_queries` at the same time.
 
 | Item | Default | Description |
 |---|---|---|

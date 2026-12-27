@@ -68,6 +68,7 @@ use sqlx::PgPool;
 use crate::config::Config;
 use crate::db::Ident;
 use crate::keys::KeyRing;
+use crate::organization_slots::{OrganizationSlot, OrganizationSlots, Tenant, tenant_of};
 use crate::slots::{KeyedSlot, KeyedSlots};
 use error::ApiError;
 
@@ -75,9 +76,9 @@ use error::ApiError;
 #[derive(Clone)]
 pub struct AppState(Arc<Inner>);
 
-/// 配信のクエリの実行枠（インスタンス全体と、ワークスペースごと）。
+/// 配信のクエリの実行枠（インスタンス全体と、組織・ワークスペースごと）。
 pub struct QuerySlots {
-    pub total: Arc<tokio::sync::Semaphore>,
+    pub shared: OrganizationSlots,
     per_workspace:
         std::sync::Mutex<std::collections::HashMap<uuid::Uuid, Arc<tokio::sync::Semaphore>>>,
 }
@@ -85,7 +86,7 @@ pub struct QuerySlots {
 impl QuerySlots {
     fn new(total: u32) -> Self {
         Self {
-            total: Arc::new(tokio::sync::Semaphore::new(total as usize)),
+            shared: OrganizationSlots::new(total as usize),
             per_workspace: std::sync::Mutex::default(),
         }
     }
@@ -191,9 +192,11 @@ pub struct Inner {
     /// 管理画面への即時の知らせ（WebSocket、計画の10番）。
     pub events: realtime::Events,
     /// トランザクションを持ったままフックを動かす処理の枠（[`AppState::hook_slot`]）。
-    pub hook_slots: tokio::sync::Semaphore,
+    pub hook_slots: OrganizationSlots,
     /// 時間のかかる操作（デプロイ、取り込み、テンプレートの切り替え）の、利用者ごとの枠。
     long_requests: KeyedSlots<LongRequestKey>,
+    /// 取り込みを処理している組織。
+    imports: KeyedSlots<uuid::Uuid>,
     /// デプロイの順番。
     pub deploy_queue: crate::schema::deploy_queue::DeployQueue,
     /// メディアの同時配信の枠。
@@ -272,9 +275,33 @@ impl AppState {
         })
     }
 
+    /// 組織の取り込みの番を取る。取り込みは時間の上限がなく、フックの枠を長く持つので、1つの組織で同時に1件までにする
+    /// （2026-12-27、持ち主の判断）。
+    async fn import_turn(&self, ws: uuid::Uuid) -> Result<KeyedSlot<uuid::Uuid>, ApiError> {
+        let tenant = self.tenant(ws).await?;
+        self.imports
+            .try_acquire(tenant.organization_id)
+            .ok_or_else(|| {
+                ApiError::too_many(
+                    "import_busy",
+                    "Another import for the same organization is in progress. Try again shortly.",
+                    LONG_REQUEST_RETRY_SECONDS,
+                )
+            })
+    }
+
+    /// ワークスペースの組織（枠を分けるため）。
+    pub async fn tenant(&self, ws: uuid::Uuid) -> Result<Tenant, ApiError> {
+        tenant_of(&self.pool, ws)
+            .await
+            .map_err(anyhow::Error::from)?
+            .ok_or_else(ApiError::not_found)
+    }
+
     /// フックを動かす処理の枠を取る（トランザクションを始める前に呼ぶ）。空かなければ `server_busy` にする。
-    pub async fn hook_slot(&self) -> Result<tokio::sync::SemaphorePermit<'_>, error::ApiError> {
-        match tokio::time::timeout(HOOK_SLOT_WAIT, self.hook_slots.acquire()).await {
+    pub async fn hook_slot(&self, ws: uuid::Uuid) -> Result<OrganizationSlot, error::ApiError> {
+        let tenant = self.tenant(ws).await?;
+        match tokio::time::timeout(HOOK_SLOT_WAIT, self.hook_slots.acquire(tenant)).await {
             Ok(Ok(permit)) => Ok(permit),
             Ok(Err(_)) => Err(error::ApiError::internal()),
             Err(_) => Err(error::ApiError::new(
@@ -333,8 +360,9 @@ impl AppState {
             .map(|c| Arc::new(crate::auth::oidc::Oidc::new(c, &config.public_url)));
         Self(Arc::new(Inner {
             events: realtime::Events::default(),
-            hook_slots: tokio::sync::Semaphore::new(HOOK_SLOTS),
+            hook_slots: OrganizationSlots::new(HOOK_SLOTS),
             long_requests: KeyedSlots::new(LONG_REQUESTS_PER_USER),
+            imports: KeyedSlots::new(1),
             deploy_queue: crate::schema::deploy_queue::DeployQueue::default(),
             media_serves,
             media_transforms: Arc::new(tokio::sync::Semaphore::new(

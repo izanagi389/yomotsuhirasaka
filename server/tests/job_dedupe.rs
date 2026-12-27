@@ -5,6 +5,7 @@
 mod common;
 
 use common::content::*;
+use common::organizations::{create_org, create_ws_in};
 use common::server::*;
 use common::with_scratch;
 use yomi_server::jobs;
@@ -144,6 +145,54 @@ async fn concurrent_claims_keep_the_limit() {
             got += usize::from(t.await.unwrap());
         }
         assert_eq!(got, 2);
+    })
+    .await;
+}
+
+/// 1つの組織が、複数のワークスペースで取り出し手を占めない（13-security.md「組織ごとの上限」）。
+/// ワークスペースのある組織が1つだけの間は、組織の上限をかけない。
+#[tokio::test]
+async fn one_organization_cannot_take_every_worker() {
+    with_scratch(|app, migration| async move {
+        let server = start(config(&app, &migration)).await;
+        let keys = &server.state.keys;
+        let (root, token) = root_with_deploy_token(&server).await;
+        let res = deploy(&server, &token, "blog", &blog_manifest(), "").await;
+        assert_eq!(res.status, 200, "{}", res.body);
+        let first = workspace_with_template(&server, &root, "A", "blog").await;
+        let second = workspace_with_template(&server, &root, "B", "blog").await;
+        let enqueue = |ws: uuid::Uuid| jobs::enqueue(&server.pool, keys, Some(ws), "test", b"x", 3);
+        let claim = async || {
+            let job = jobs::claim(&server.pool, keys, LOCK_SECONDS).await.unwrap();
+            job.map(|job| job.workspace_id.unwrap())
+        };
+        for ws in [first, second, first, second, first] {
+            enqueue(ws).await.unwrap();
+        }
+        // 組織が1つだけ: ワークスペースごとの上限（2つ）だけがかかる
+        for _ in 0..4 {
+            assert!(claim().await.is_some());
+        }
+        assert_eq!(claim().await, None);
+
+        // ほかの組織がワークスペースを持つと、組織の上限（3つ）もかかる
+        let org = create_org(&server, &root, "other", "{}").await;
+        let res = create_ws_in(&server, &root, org, "C").await;
+        assert_eq!(res.status, 201, "{}", res.body);
+        let other = res.json_str("id").unwrap().parse().unwrap();
+        sqlx::query("DELETE FROM yomi.jobs")
+            .execute(&server.pool)
+            .await
+            .unwrap();
+        for ws in [first, second, first, second, other] {
+            enqueue(ws).await.unwrap();
+        }
+        let mut claimed = Vec::new();
+        while let Some(ws) = claim().await {
+            claimed.push(ws);
+        }
+        let others = claimed.iter().filter(|ws| **ws == other).count();
+        assert_eq!((claimed.len(), others), (4, 1));
     })
     .await;
 }
