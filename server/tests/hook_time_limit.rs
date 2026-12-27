@@ -15,7 +15,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use yomi_server::config::EgressConfig;
 use yomi_server::egress::Egress;
-use yomi_server::script::{Engine, Host, Limits, Permission, Script};
+use yomi_server::script::{Failure, Host, Limits, Permission, Script};
 use yomi_server::workspace_db;
 
 /// リクエストを読んだ後、30秒待ってから応答する相手。
@@ -56,7 +56,7 @@ async fn the_time_limit_covers_waiting_for_a_host_function() {
             ..Default::default()
         })
         .unwrap();
-        let engine = Engine::new(Limits {
+        let engine = script_engine(Limits {
             memory_bytes: 16 * 1024 * 1024,
             time: Duration::from_secs(1),
             async_time: Duration::from_secs(1),
@@ -73,7 +73,7 @@ async fn the_time_limit_covers_waiting_for_a_host_function() {
         let started = Instant::now();
         let result = engine.after(&script, host, &json!({})).await;
         let elapsed = started.elapsed();
-        assert!(result.is_err(), "the hook finished although the peer never answered in time");
+        assert_eq!(result, Err(Failure::TimeLimit));
         // 上限（1秒）で止まる。相手の応答（30秒）までは待たない
         assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
     })

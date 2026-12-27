@@ -199,6 +199,13 @@ impl Deref for AppState {
     }
 }
 
+/// DBの接続（普段の処理用と、移行・ロールの作成用）と、普段の処理用のロール。
+pub struct Database {
+    pub pool: PgPool,
+    pub migration: PgPool,
+    pub app_role: Ident,
+}
+
 /// トランザクションを持ったままフックを動かす処理の枠の数。フックの `yomi.content.get` は2本目の接続を使うので、
 /// 接続のプールを埋め尽くして互いに待ち続けないよう、接続を取る前に数を絞る（プールは16本）。
 const HOOK_SLOTS: usize = 4;
@@ -243,14 +250,18 @@ impl AppState {
     }
 
     pub fn new(
-        pool: PgPool,
-        migration: PgPool,
-        app_role: Ident,
+        database: Database,
         config: Config,
         keys: KeyRing,
         media_storage: crate::media::storage::Storage,
         egress: Option<crate::egress::Egress>,
+        scripts: crate::script::Engine,
     ) -> Self {
+        let Database {
+            pool,
+            migration,
+            app_role,
+        } = database;
         let public_origin = origin_of(&config.public_url);
         let issuer = public_origin
             .split_once("://")
@@ -284,7 +295,6 @@ impl AppState {
             .oidc
             .clone()
             .map(|c| Arc::new(crate::auth::oidc::Oidc::new(c, &config.public_url)));
-        let scripts = crate::script::Engine::new(config.scripts.limits());
         Self(Arc::new(Inner {
             events: realtime::Events::default(),
             hook_slots: tokio::sync::Semaphore::new(HOOK_SLOTS),

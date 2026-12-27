@@ -65,6 +65,11 @@ pub struct Server {
     pub state: http::AppState,
 }
 
+/// 組み込みJSの実行。子のプロセスには、テストと一緒にビルドした `yomi-server` を使う。
+pub fn script_engine(limits: yomi_server::script::Limits) -> yomi_server::script::Engine {
+    yomi_server::script::Engine::new(limits, env!("CARGO_BIN_EXE_yomi-server").into())
+}
+
 pub async fn start(config: Config) -> Server {
     let migration = db::migration_pool(&config.migration_database)
         .await
@@ -92,14 +97,18 @@ pub async fn start(config: Config) -> Server {
             .ok();
     let media_storage =
         yomi_server::media::storage::Storage::from_config(&config.media, egress.as_ref()).unwrap();
+    let scripts = script_engine(config.scripts.limits());
     let state = http::AppState::new(
-        pool.clone(),
-        migration,
-        app_role,
+        http::Database {
+            pool: pool.clone(),
+            migration,
+            app_role,
+        },
         config,
         ring,
         media_storage,
         egress,
+        scripts,
     );
     let app = http::router(state.clone());
     tokio::spawn(async move {

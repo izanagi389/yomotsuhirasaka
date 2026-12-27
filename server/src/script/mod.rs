@@ -5,8 +5,9 @@
 //! - **実行ごとに新しいランタイム**を作り、終わったら捨てる。ランタイムはヒープもグローバル変数も別なので、
 //!   他のワークスペースや前の実行の状態は見えない（INV-HOOK-03）。作るのにかかる時間は1ms未満。
 //! - **メモリと実行時間の上限**をランタイムに設定する（Q89、INV-HOOK-04）。時間は割り込みで止める（JSからは捕まえられない）。
+//!   割り込みの効かない処理は、下のとおりプロセスごと止める。
 //!   メモリの上限は、rquickjs の `allocator` / `rust-alloc` 機能を使うと効かなくなるので、それらは使わない。
-//! - 実行は tokio の処理を止めないよう、ブロッキング用のスレッドで行う。同時に動かす数にも上限を設ける
+//! - 実行は**別のプロセス**で行い、時間の上限を過ぎても止まらなければ、プロセスごと止める（`process.rs`）。同時に動かす数にも上限を設ける
 //!   （同期の実行と非同期のフックで別に数え、時間のかかる非同期のフックが保存や公開を待たせないようにする）。
 //! - 同期の実行（URL生成関数、保存前・公開前のフック）と非同期のフックで、実行時間の上限を分ける（Q12）。
 //!   外部への送信（`http.fetch`）は非同期のフックにだけ置く（INV-HOOK-01）。
@@ -19,9 +20,10 @@
 mod bridge;
 mod host;
 mod markdown;
+mod process;
 mod runner;
 
-use std::rc::Rc;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -29,10 +31,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tokio::sync::Semaphore;
 
-use bridge::Ask;
 pub use host::Host;
 pub use markdown::FromMarkdown;
-use runner::{run, run_render};
+pub use process::{SUBCOMMAND, child_main, own_program};
+use runner::Task;
 // 関数の宣言の型と上限は、テンプレートの定義と同じクレートに置く（CLI の WebAssembly でも使うため）
 pub use yomi_schema::script::{MAX_SOURCE_BYTES, Permission, Script};
 
@@ -42,7 +44,7 @@ pub const CONVERTER_SOURCE: &str = include_str!("converter.js");
 pub const CONVERTER_VERSION: &str = "2";
 
 /// カスタムノードの変換関数（変換器に渡す）。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CustomNodeScripts {
     pub name: String,
     pub inline: bool,
@@ -62,6 +64,8 @@ const MAX_URL_LEN: usize = 2000;
 /// 公開前のフックが返せる理由の数と、1つの理由の長さの上限。
 const MAX_HOOK_ERRORS: usize = 20;
 const MAX_HOOK_MESSAGE_CHARS: usize = 500;
+/// 起動のときの確認（[`Engine::self_test`]）の時間の上限。
+const SELF_TEST_TIME: Duration = Duration::from_secs(10);
 
 /// 1回の実行の上限（Q89）。
 #[derive(Debug, Clone, Copy)]
@@ -74,7 +78,7 @@ pub struct Limits {
 }
 
 /// 実行に失敗した理由（中身は持たない）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Failure {
     /// 関数が例外を投げた（読み込みの失敗、既定のエクスポートがないことを含む）。
     Exception,
@@ -116,6 +120,7 @@ impl Failure {
 #[derive(Clone)]
 pub struct Engine {
     limits: Limits,
+    program: PathBuf,
     running: Arc<Semaphore>,
     running_async: Arc<Semaphore>,
 }
@@ -128,10 +133,12 @@ enum Mode {
 }
 
 impl Engine {
-    pub fn new(limits: Limits) -> Self {
+    /// `program` は、子のプロセスとして動かす `yomi-server` のファイル（[`own_program`]）。
+    pub fn new(limits: Limits, program: PathBuf) -> Self {
         let parallel = std::thread::available_parallelism().map_or(2, |n| n.get().max(2));
         Self {
             limits,
+            program,
             running: Arc::new(Semaphore::new(parallel)),
             running_async: Arc::new(Semaphore::new((parallel / 2).max(1))),
         }
@@ -178,7 +185,7 @@ impl Engine {
         }
         let docs = Value::Object(docs.clone()).to_string();
         let out = self
-            .run_blocking(Mode::Sync, move |limits| run_render(limits, &nodes, &docs))
+            .run(Mode::Sync, Task::Render { nodes, docs }, None)
             .await?;
         serde_json::from_value(out).map_err(|_| Failure::InvalidResult)
     }
@@ -195,35 +202,38 @@ impl Engine {
     /// デプロイの検査: ソースを読み込み、既定のエクスポートが関数であることを確かめる（関数は呼ばない）。
     pub async fn check(&self, script: &Script) -> Result<(), Failure> {
         let source = script.source.clone();
-        self.run_blocking(Mode::Sync, move |limits| run(limits, &source, None, None))
+        self.run(Mode::Sync, Task::Check { source }, None)
             .await
             .map(|_| ())
     }
 
-    /// 実行の枠を取り、ブロッキング用のスレッドで `f` を動かす。
-    ///
-    /// 枠は実行するスレッドに持たせ、実行が終わったときに返す。待っている側が途中でやめても（接続を切られたなど）、
-    /// 始まった実行は止まらないので、待つ側に持たせると、動いている数が枠の数を超えてしまう。
-    async fn run_blocking<F>(&self, mode: Mode, f: F) -> Result<Value, Failure>
-    where
-        F: FnOnce(Limits) -> Result<Value, Failure> + Send + 'static,
-    {
+    /// 組み込みJSを動かせることを確かめる（サーバーの起動のとき）。
+    pub async fn self_test(&self) -> Result<(), Failure> {
+        let source = "export default function () {}".to_owned();
+        // 混んでいるときの起動でも時間切れにならないよう、設定の上限は使わない
+        let limits = Limits {
+            time: SELF_TEST_TIME,
+            ..self.limits
+        };
+        process::run(&self.program, limits, Task::Check { source }, None)
+            .await
+            .map(|_| ())
+    }
+
+    /// 実行の枠を取り、子のプロセスで動かす。待つ側が途中でやめたら、子に終了の合図（SIGKILL）を送ってから枠を返す。
+    async fn run(
+        &self,
+        mode: Mode,
+        task: Task,
+        host: Option<(&Host, &[Permission])>,
+    ) -> Result<Value, Failure> {
         let semaphore = match mode {
             Mode::Sync => &self.running,
             Mode::Async => &self.running_async,
         };
-        let permit = semaphore
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| Failure::Internal)?;
+        let _permit = semaphore.acquire().await.map_err(|_| Failure::Internal)?;
         let limits = self.limits_for(mode);
-        tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            f(limits)
-        })
-        .await
-        .map_err(|_| Failure::Internal)?
+        Box::pin(process::run(&self.program, limits, task, host)).await
     }
 
     /// 実行の上限（`run` には time だけを使わせる）。
@@ -252,21 +262,14 @@ impl Engine {
         };
         // 権限を1つも宣言していない関数には、`yomi` も置かない（INV-HOOK-02）
         let host = host.filter(|_| !script.permissions.is_empty());
-        let grants = host
-            .as_ref()
-            .map(|host| host.grants(&script.permissions))
-            .unwrap_or_default();
-        let source = script.source.clone();
-        let input = input.to_string();
-        let handle = tokio::runtime::Handle::current();
-        self.run_blocking(mode, move |limits| {
-            let host = host.map(|host| {
-                let ask: Ask = Rc::new(move |call, left| handle.block_on(host.answer(call, left)));
-                (grants, ask)
-            });
-            run(limits, &source, host, Some(&input))
-        })
-        .await
+        let grants = host.as_ref().map(|host| host.grants(&script.permissions));
+        let task = Task::Call {
+            source: script.source.clone(),
+            grants: grants.clone(),
+            input: input.to_string(),
+        };
+        self.run(mode, task, host.as_ref().zip(grants.as_deref()))
+            .await
     }
 }
 
@@ -329,34 +332,40 @@ fn valid_url(s: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
     use std::time::Instant;
 
     use super::*;
 
-    fn engine(memory_mb: usize, time_ms: u64) -> Engine {
-        Engine::new(Limits {
+    fn limits(memory_mb: usize, time_ms: u64) -> Limits {
+        Limits {
             memory_bytes: memory_mb * 1024 * 1024,
             time: Duration::from_millis(time_ms),
             async_time: Duration::from_millis(time_ms),
-        })
-    }
-
-    fn script(source: &str) -> Script {
-        Script {
-            source: source.into(),
-            permissions: vec![],
-            allowed_hosts: vec![],
-            secrets: vec![],
         }
     }
 
-    async fn call(e: &Engine, source: &str, input: Value) -> Result<Value, Failure> {
-        e.call(Mode::Sync, &script(source), None, &input).await
+    /// 子のプロセスの中の処理を、このプロセスで動かす（プロセスを分けた動きは `tests/script_process.rs` で確かめる）。
+    fn perform(limits: Limits, task: &Task) -> Result<Value, Failure> {
+        runner::perform(
+            limits,
+            task,
+            Rc::new(|_| unreachable!("no host functions are granted")),
+        )
     }
 
-    #[tokio::test]
-    async fn values_that_cannot_be_read_are_invalid() {
-        let e = engine(16, 1000);
+    fn call(limits: Limits, source: &str, input: &Value) -> Result<Value, Failure> {
+        let task = Task::Call {
+            source: source.to_owned(),
+            grants: None,
+            input: input.to_string(),
+        };
+        perform(limits, &task)
+    }
+
+    #[test]
+    fn values_that_cannot_be_read_are_invalid() {
+        let e = limits(16, 1000);
         for source in [
             "export default async function () { return { errors: [{ message: 'no' }] }; }",
             "export default function () { return Promise.resolve({}); }",
@@ -366,7 +375,7 @@ mod tests {
             "export default function () { return { toJSON() { throw new Error('x'); } }; }",
         ] {
             assert_eq!(
-                call(&e, source, serde_json::json!({})).await,
+                call(e, source, &serde_json::json!({})),
                 Err(Failure::InvalidResult),
                 "{source}"
             );
@@ -377,123 +386,51 @@ mod tests {
             "export default function () { return null; }",
         ] {
             assert_eq!(
-                call(&e, source, serde_json::json!({})).await,
+                call(e, source, &serde_json::json!({})),
                 Ok(Value::Null),
                 "{source}"
             );
         }
     }
 
-    #[tokio::test]
-    async fn runs_the_default_export() {
-        let e = engine(32, 1000);
+    #[test]
+    fn runs_the_default_export() {
+        let e = limits(32, 1000);
         let out = call(
-            &e,
+            e,
             "export default function (x) { return x.locale + '/' + x.slug; }",
-            serde_json::json!({"locale": "ja", "slug": "a"}),
-        )
-        .await;
+            &serde_json::json!({"locale": "ja", "slug": "a"}),
+        );
         assert_eq!(out, Ok(Value::String("ja/a".into())));
     }
 
-    #[tokio::test]
-    async fn time_limit_cannot_be_caught() {
-        let e = engine(32, 200);
+    #[test]
+    fn time_limit_cannot_be_caught() {
+        let e = limits(32, 200);
         let started = Instant::now();
         let out = call(
-            &e,
+            e,
             "export default function () { for (;;) { try { for (;;) {} } catch (e) {} } }",
-            Value::Null,
-        )
-        .await;
+            &Value::Null,
+        );
         assert_eq!(out, Err(Failure::TimeLimit));
         assert!(started.elapsed() < Duration::from_secs(5));
     }
 
-    /// 待つ側が途中でやめても（接続を切られたなど）、実行が終わるまで枠を返さない。
-    #[tokio::test]
-    async fn an_abandoned_run_keeps_its_slot_until_it_ends() {
-        let e = engine(32, 1500);
-        let slots = e.running.available_permits();
-        // 待つ側が途中でやめる（接続を切られたときと同じ）
-        let abandoned = tokio::time::timeout(
-            Duration::from_millis(300),
-            call(
-                &e,
-                "export default function () { while (true) {} }",
-                Value::Null,
-            ),
-        )
-        .await;
-        assert!(abandoned.is_err());
-        assert_eq!(e.running.available_permits(), slots - 1);
-        // 実行が時間の上限で終われば、枠が返る
-        let all = u32::try_from(slots).unwrap();
-        let returned =
-            tokio::time::timeout(Duration::from_secs(10), e.running.acquire_many(all)).await;
-        assert!(returned.is_ok(), "the slot was never returned");
-    }
-
-    /// ホスト関数の失敗は、関数が `try/catch` で受けられる（rquickjs 0.15 で `InternalError` が受けられなくなったため）。
-    #[tokio::test]
-    async fn host_function_failures_can_be_caught() {
-        // 届かない DB（すぐ断られる）と、既定の設定の外部への送信（内部向けのアドレスには送らない）
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .acquire_timeout(Duration::from_secs(1))
-            .connect_lazy("postgres://nobody@127.0.0.1:1/none")
-            .unwrap();
-        let egress =
-            crate::egress::Egress::from_config(&crate::config::EgressConfig::default()).unwrap();
-        let host = Host::new(
-            pool,
-            crate::workspace_db::WorkspaceDb::names_for(uuid::Uuid::new_v4()),
-        )
-        .with_fetch(egress, &["127.0.0.2".to_owned()]);
-        let source = r#"
-            function caught(f) {
-                try { f(); return "not thrown"; } catch (e) { return String(e.message); }
-            }
-            export default function () {
-                return [
-                    caught(() => yomi.http.fetch("http://127.0.0.2/x")),
-                    caught(() => yomi.content.get("00000000-0000-0000-0000-000000000001")),
-                ];
-            }
-        "#;
-        let script = Script {
-            permissions: vec![Permission::HttpFetch, Permission::ContentRead],
-            ..script(source)
-        };
-        let out = engine(16, 10_000)
-            .call(Mode::Async, &script, Some(host), &serde_json::json!({}))
-            .await
-            .unwrap();
-        let caught: Vec<&str> = out
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(Value::as_str)
-            .collect();
-        assert_eq!(caught.len(), 2, "{out}");
-        assert!(caught[0].starts_with("fetch failed: "), "{out}");
-        assert_eq!(caught[1], "cannot read the entry", "{out}");
-    }
-
-    #[tokio::test]
-    async fn memory_limit_stops_the_function() {
-        let e = engine(16, 5000);
+    #[test]
+    fn memory_limit_stops_the_function() {
+        let e = limits(16, 5000);
         let out = call(
-            &e,
+            e,
             "export default function () { const a = []; for (let i = 0; i < 256; i++) a.push('x'.repeat(1 << 20) + i); return 'done'; }",
-            Value::Null,
-        )
-        .await;
+            &Value::Null,
+        );
         assert_eq!(out, Err(Failure::MemoryLimit));
     }
 
-    #[tokio::test]
-    async fn exceptions_and_bad_modules_fail() {
-        let e = engine(32, 1000);
+    #[test]
+    fn exceptions_and_bad_modules_fail() {
+        let e = limits(32, 1000);
         for source in [
             "export default function () { throw new Error('secret text'); }",
             "export default 1;",
@@ -502,53 +439,45 @@ mod tests {
             "import x from 'other'; export default function () { return x; }",
         ] {
             assert_eq!(
-                call(&e, source, Value::Null).await,
+                call(e, source, &Value::Null),
                 Err(Failure::Exception),
                 "{source}"
             );
         }
     }
 
-    #[tokio::test]
-    async fn no_state_is_shared_between_runs() {
-        let e = engine(32, 1000);
+    #[test]
+    fn no_state_is_shared_between_runs() {
+        let e = limits(32, 1000);
         let source = "export default function () { const p = globalThis.seen || 'none'; globalThis.seen = 'set'; return p; }";
         for _ in 0..2 {
             assert_eq!(
-                call(&e, source, Value::Null).await,
+                call(e, source, &Value::Null),
                 Ok(Value::String("none".into()))
             );
         }
     }
 
-    #[tokio::test]
-    async fn host_functions_are_absent_without_a_host() {
-        let e = engine(32, 1000);
+    #[test]
+    fn host_functions_are_absent_without_a_host() {
+        let e = limits(32, 1000);
         let out = call(
-            &e,
+            e,
             "export default function () { return typeof yomi; }",
-            Value::Null,
-        )
-        .await;
+            &Value::Null,
+        );
         assert_eq!(out, Ok(Value::String("undefined".into())));
     }
 
-    #[tokio::test]
-    async fn checks_modules_without_calling() {
-        let e = engine(32, 1000);
-        assert_eq!(
-            e.check(&script("export default function () { for (;;) {} }"))
-                .await,
-            Ok(())
-        );
-        assert_eq!(
-            e.check(&script("export default 1;")).await,
-            Err(Failure::Exception)
-        );
-        assert_eq!(
-            e.check(&script("syntax error here")).await,
-            Err(Failure::Exception)
-        );
+    #[test]
+    fn checks_modules_without_calling() {
+        let check = |source: &str| {
+            let source = source.to_owned();
+            perform(limits(32, 1000), &Task::Check { source }).map(|_| ())
+        };
+        assert_eq!(check("export default function () { for (;;) {} }"), Ok(()));
+        assert_eq!(check("export default 1;"), Err(Failure::Exception));
+        assert_eq!(check("syntax error here"), Err(Failure::Exception));
     }
 
     #[test]
@@ -559,16 +488,16 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn renders_with_custom_nodes() {
-        let e = engine(32, 2000);
-        let docs: Map<String, Value> = serde_json::from_str(
-            r#"{"body": {"type": "doc", "content": [
+    #[test]
+    fn renders_with_custom_nodes() {
+        let docs = r#"{"body": {"type": "doc", "content": [
                 {"type": "paragraph", "content": [{"type": "text", "text": "<b>x</b>"}]},
                 {"type": "callout", "attrs": {"label": "L"}}
-            ]}}"#,
-        )
-        .unwrap();
+            ]}}"#;
+        let render = |nodes: Vec<CustomNodeScripts>| {
+            let docs = docs.to_owned();
+            perform(limits(32, 2000), &Task::Render { nodes, docs })
+        };
         let nodes = vec![CustomNodeScripts {
             name: "callout".into(),
             inline: false,
@@ -578,17 +507,17 @@ mod tests {
                     .into(),
             ),
         }];
-        let out = e.render(nodes.clone(), &docs).await.unwrap();
-        assert_eq!(out["body"].markdown, "\\<b\\>x\\</b\\>\n\n> L");
+        let out = render(nodes.clone()).unwrap();
+        assert_eq!(out["body"]["markdown"], "\\<b\\>x\\</b\\>\n\n> L");
         assert_eq!(
-            out["body"].html,
+            out["body"]["html"],
             "<p>&#60;b&#62;x&#60;/b&#62;</p>\n<aside>L</aside>"
         );
         let throwing = vec![CustomNodeScripts {
             to_markdown: "export default function () { throw new Error('x'); }".into(),
             ..nodes[0].clone()
         }];
-        assert_eq!(e.render(throwing, &docs).await, Err(Failure::Exception));
+        assert_eq!(render(throwing), Err(Failure::Exception));
     }
 
     #[test]

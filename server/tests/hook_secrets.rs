@@ -9,7 +9,7 @@ use common::server::*;
 use common::with_scratch;
 use serde_json::json;
 use yomi_server::hook_secrets;
-use yomi_server::script::{Engine, Host, Limits, Permission, Script};
+use yomi_server::script::{Host, Limits, Permission, Script};
 use yomi_server::workspace_db;
 
 const VALUE: &str = "HOOK-SECRET-VALUE-do-not-leak";
@@ -73,7 +73,7 @@ async fn secrets_are_write_only_and_reach_only_declared_async_hooks() {
         assert!(hook_secrets::load(&server.pool, keys, other, &names(&["API_KEY"])).await.unwrap().is_empty());
 
         // 非同期のフックは読める。同期の関数には `yomi.secrets` がない。権限がなければ読めない
-        let engine = Engine::new(Limits {
+        let engine = script_engine(Limits {
             memory_bytes: 16 * 1024 * 1024,
             time: std::time::Duration::from_secs(2),
             async_time: std::time::Duration::from_secs(2),
