@@ -35,25 +35,39 @@ pub async fn hold<T>(
     }
 }
 
-/// `work` を、`max_running` まで動かす。過ぎたら捨てる。途中で止まったら Err（理由の種類）。
+/// ジョブが、自分の結果を出す前に終わった理由。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Interrupted {
+    /// 時間の上限を過ぎた・パニックした（理由の種類）。
+    Broken(&'static str),
+    /// このプロセスが止まる。
+    Stopping,
+}
+
+/// `work` を、`max_running` を過ぎるか `stopping` が終わるまで動かす。先にどちらかになったら捨てる。
 /// 別のタスクで動かすので、`work` がパニックしても、呼び出し側は止まらない。
 pub async fn limited(
     max_running: Duration,
+    stopping: impl Future<Output = ()>,
     work: impl Future<Output = Outcome> + Send + 'static,
-) -> Result<Outcome, &'static str> {
+) -> Result<Outcome, Interrupted> {
     let mut task = JoinSet::new();
     task.spawn(work);
     let result = tokio::select! {
         biased;
         done = task.join_next() => match done {
             Some(Ok(outcome)) => Ok(outcome),
-            _ => Err("panicked"),
+            _ => Err(Interrupted::Broken("panicked")),
         },
-        () = tokio::time::sleep(max_running) => Err("timed_out"),
+        () = stopping => Err(Interrupted::Stopping),
+        () = tokio::time::sleep(max_running) => Err(Interrupted::Broken("timed_out")),
     };
-    // 止まるのを待ってから返す（結果を記録した後に、書き込みが続かないように）
-    task.shutdown().await;
-    result
+    // 止まるのを待ってから返す（結果を記録した後に、書き込みが続かないように）。止める前に終わっていたら、その結果を使う
+    task.abort_all();
+    match task.join_next().await {
+        Some(Ok(outcome)) => Ok(outcome),
+        _ => result,
+    }
 }
 
 /// 占有を延ばし続ける。占有を失ったら返る。

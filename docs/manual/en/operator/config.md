@@ -1,4 +1,4 @@
-<!-- source-sha256: 47370ba8c2311e66bead967c796637038e3248b9c5dfbd0fe2ef138e4e86251f -->
+<!-- source-sha256: ad1def1fb89888364e4f64a14adf4526f0afb4a0dbcb40d3be6cd94f5c2cd47e -->
 # Configuration file
 
 This is the TOML file that `yomi-server init` creates (`./data/yomi/config.toml` with the official Docker Compose). The server does not start if the file has an unknown item. Restart the server after changing it.
@@ -334,7 +334,7 @@ Each time a template function runs, `yomi-server` starts itself as a separate pr
 
 | Item | Default | Description |
 |---|---|---|
-| `lock_seconds` | 300 | How long a job that has been picked up stays hidden from other processes (10–3600 seconds). If the process running it stops, the remaining processes run it again after this time. It is extended automatically while the job is running, so you do not need to make it longer for slow jobs |
+| `lock_seconds` | 300 | How long a job that has been picked up stays hidden from other processes (10–3600 seconds). If the process running it crashes or is force-stopped, the remaining processes run it again after this time. It is extended automatically while the job is running, so you do not need to make it longer for slow jobs |
 
 ## Metrics (`[metrics]`)
 
