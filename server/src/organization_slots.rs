@@ -1,4 +1,4 @@
-//! 全体で共有する枠（公開など、接続を持ったままフックを動かす操作と、配信のクエリ）を、1つの組織に使い切らせない（13-security.md「組織ごとの上限」）。
+//! 全体で共有する枠（公開など、接続を持ったままフックを動かす操作、配信のクエリ、組み込みJSの実行）を、1つの組織に使い切らせない（13-security.md「組織ごとの上限」）。
 //!
 //! 1つの組織が使えるのは、全体の4分の3まで。ワークスペースのある組織が1つだけなら、守る相手がいないので、
 //! 全体を使える（2026-12-27、持ち主の判断）。ジョブの取り出し手は、同じ規則を `jobs::claim` で守る。
@@ -10,7 +10,7 @@ use sqlx::PgPool;
 use tokio::sync::{AcquireError, OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
 
-/// ワークスペースの属する組織と、枠を分け合う相手がいるか。
+/// ワークスペースの属する組織と、枠を分け合う相手がいるか（`workspace_db::lookup` が引く）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Tenant {
     pub organization_id: Uuid,
@@ -18,20 +18,18 @@ pub struct Tenant {
     pub shares_instance: bool,
 }
 
-/// ワークスペースがなければ `None`。
-pub async fn tenant_of(pool: &PgPool, workspace_id: Uuid) -> sqlx::Result<Option<Tenant>> {
-    let row: Option<(Uuid, bool)> = sqlx::query_as(
-        "SELECT w.organization_id,
-                EXISTS (SELECT 1 FROM yomi.workspaces o WHERE o.organization_id <> w.organization_id)
-         FROM yomi.workspaces w WHERE w.id = $1",
+/// ワークスペースに結び付かない処理（デプロイの検査など）のための、組織の [`Tenant`]。
+pub async fn tenant_of_organization(pool: &PgPool, organization_id: Uuid) -> sqlx::Result<Tenant> {
+    let shares_instance = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM yomi.workspaces WHERE organization_id <> $1)",
     )
-    .bind(workspace_id)
-    .fetch_optional(pool)
+    .bind(organization_id)
+    .fetch_one(pool)
     .await?;
-    Ok(row.map(|(organization_id, shares_instance)| Tenant {
+    Ok(Tenant {
         organization_id,
         shares_instance,
-    }))
+    })
 }
 
 /// 1つの組織が使える枠の数。ほかの組織のために、少なくとも1つ残す（枠が1つだけのときを除く）。
@@ -68,18 +66,32 @@ impl OrganizationSlots {
     }
 
     /// 枠が空くまで待つ。組織の枠を先に取る（組織の上限を待つ間、全体の枠を持たない）。
-    pub async fn acquire(&self, tenant: Tenant) -> Result<OrganizationSlot, AcquireError> {
-        let slots = self.of_organization(tenant.organization_id);
-        let organization = if tenant.shares_instance {
-            Some(slots.acquire_owned().await?)
-        } else {
-            // 上限はかけないが、使っている分は数えておく（使っている間に2つ目の組織ができたとき、さらに上限まで取らせない）
-            slots.try_acquire_owned().ok()
+    /// どの組織のためでもない処理（`None`）は、全体の枠だけを取る。
+    pub async fn acquire(
+        &self,
+        tenant: impl Into<Option<Tenant>>,
+    ) -> Result<OrganizationSlot, AcquireError> {
+        let organization = match tenant.into() {
+            Some(tenant) => self.organization_permit(tenant).await?,
+            None => None,
         };
         Ok(OrganizationSlot {
             _organization: organization,
             _total: self.total.clone().acquire_owned().await?,
         })
+    }
+
+    async fn organization_permit(
+        &self,
+        tenant: Tenant,
+    ) -> Result<Option<OwnedSemaphorePermit>, AcquireError> {
+        let slots = self.of_organization(tenant.organization_id);
+        if tenant.shares_instance {
+            slots.acquire_owned().await.map(Some)
+        } else {
+            // 上限はかけないが、使っている分は数えておく（使っている間に2つ目の組織ができたとき、さらに上限まで取らせない）
+            Ok(slots.try_acquire_owned().ok())
+        }
     }
 
     fn of_organization(&self, organization_id: Uuid) -> Arc<Semaphore> {

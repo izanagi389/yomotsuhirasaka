@@ -328,7 +328,7 @@ async fn draft_content(
     let rendered = writer
         .state
         .scripts
-        .render(custom_node_scripts(manifest), &docs)
+        .render(writer.db.tenant, custom_node_scripts(manifest), &docs)
         .await
         .map_err(|failure| {
             refused(format!(

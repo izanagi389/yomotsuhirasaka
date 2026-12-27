@@ -13,6 +13,7 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use super::manifest::{self, Manifest};
+use crate::organization_slots::Tenant;
 use crate::script::{Engine, Script};
 use crate::slots::{KeyedSlot, KeyedSlots};
 
@@ -55,10 +56,11 @@ impl DeployQueue {
         self.organizations.try_acquire(organization_id).ok_or(Busy)
     }
 
-    /// すべての関数を読み込み、読み込めない関数の一覧を返す（空なら正しい）。
+    /// すべての関数を読み込み、読み込めない関数の一覧を返す（空なら正しい）。`tenant` は、デプロイする組織。
     pub async fn check_functions(
         &self,
         engine: &Engine,
+        tenant: Tenant,
         m: &Manifest,
     ) -> Result<Vec<String>, Busy> {
         let scripts = manifest::scripts(m);
@@ -71,7 +73,7 @@ impl DeployQueue {
             // 枠は閉じないので、取れないことはない
             .map_err(|_| Busy)?;
         let mut problems = Vec::new();
-        let loading = load_all(engine, &scripts, &mut problems);
+        let loading = load_all(engine, tenant, &scripts, &mut problems);
         if tokio::time::timeout(self.time_limit, loading)
             .await
             .is_err()
@@ -85,9 +87,14 @@ impl DeployQueue {
     }
 }
 
-async fn load_all(engine: &Engine, scripts: &[(String, &Script)], problems: &mut Vec<String>) {
+async fn load_all(
+    engine: &Engine,
+    tenant: Tenant,
+    scripts: &[(String, &Script)],
+    problems: &mut Vec<String>,
+) {
     for (path, script) in scripts {
-        if let Err(f) = engine.check(script).await {
+        if let Err(f) = engine.check(tenant, script).await {
             problems.push(format!(
                 "{path}.source: cannot be loaded ({}); it must be an ES module whose default export is a function",
                 f.describe()

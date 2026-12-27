@@ -22,6 +22,7 @@ use super::manifest::{self, Manifest};
 use super::{erasure, forget, migrate};
 use crate::audit;
 use crate::http::AppState;
+use crate::organization_slots::{Tenant, tenant_of_organization};
 use crate::workspace_db::WorkspaceDb;
 
 /// デプロイを同時に1つだけにするための、アドバイザリーロックのキー（任意の固定値）。
@@ -143,12 +144,15 @@ pub struct Check {
 }
 
 /// マニフェストの検査に、関数を組み込みJSで読み込めるかの検査を加えたもの（CLIを通さないデプロイでも行う。Q102）。
-async fn validate(state: &AppState, m: &Manifest) -> Result<Vec<String>, Busy> {
+async fn validate(state: &AppState, tenant: Tenant, m: &Manifest) -> Result<Vec<String>, Busy> {
     let problems = manifest::validate(m);
     if !problems.is_empty() {
         return Ok(problems);
     }
-    state.deploy_queue.check_functions(&state.scripts, m).await
+    state
+        .deploy_queue
+        .check_functions(&state.scripts, tenant, m)
+        .await
 }
 
 /// デプロイと同じ検査を、書き込まずに行う。
@@ -163,7 +167,8 @@ pub async fn check(
         Ok(turn) => turn,
         Err(busy) => return Ok(Err(busy)),
     };
-    let problems = match validate(state, manifest).await {
+    let tenant = tenant_of_organization(&state.pool, organization_id).await?;
+    let problems = match validate(state, tenant, manifest).await {
         Ok(problems) => problems,
         Err(busy) => return Ok(Err(busy)),
     };
@@ -208,7 +213,8 @@ pub async fn deploy(
         Ok(turn) => turn,
         Err(Busy) => return Ok(Err(Rejected::Busy)),
     };
-    let problems = match validate(state, &manifest).await {
+    let tenant = tenant_of_organization(&state.pool, organization_id).await?;
+    let problems = match validate(state, tenant, &manifest).await {
         Ok(problems) => problems,
         Err(Busy) => return Ok(Err(Rejected::Busy)),
     };

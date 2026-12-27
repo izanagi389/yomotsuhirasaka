@@ -148,7 +148,7 @@ pub async fn post(
     let db = workspace_db::lookup(&state.pool, ws)
         .await?
         .ok_or_else(ApiError::not_found)?;
-    let _slots = delivery::query_slots(&state, ws).await?;
+    let _slots = delivery::query_slots(&state, &db).await?;
     let limit = Duration::from_secs(state.config.delivery.max_query_seconds);
     match caller {
         Caller::Key(_) => {

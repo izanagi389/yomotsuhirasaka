@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use yomi_server::config::EgressConfig;
 use yomi_server::egress::Egress;
+use yomi_server::organization_slots::Tenant;
 use yomi_server::script::{Engine, Failure, Host, Limits, Permission, Script};
 use yomi_server::workspace_db::WorkspaceDb;
 
@@ -189,5 +190,48 @@ async fn a_broken_process_is_an_internal_failure() {
     for program in ["/nonexistent/yomi-server", "/bin/echo"] {
         let out = Engine::new(limits, program.into()).self_test().await;
         assert_eq!(out, Err(Failure::Internal), "{program}");
+    }
+}
+
+/// 組み込みJSの実行の枠を、1つの組織が使い切れない（13-security.md「組織ごとの上限」）。
+#[tokio::test]
+async fn one_organization_cannot_take_every_run() {
+    let engine = engine(Duration::from_secs(2));
+    let host_of = |organization_id| {
+        let mut db = WorkspaceDb::names_for(uuid::Uuid::new_v4());
+        db.tenant = Some(Tenant {
+            organization_id,
+            shares_instance: true,
+        });
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://nobody@127.0.0.1:1/none")
+            .unwrap();
+        Host::new(pool, db)
+    };
+    // 1つの組織が、枠の数よりずっと多く、終わらない関数を並べる
+    let endless = script("export default function () { for (;;) {} }");
+    let busy = uuid::Uuid::new_v4();
+    let count = std::thread::available_parallelism().unwrap().get() * 2 + 2;
+    let runs: Vec<_> = (0..count)
+        .map(|_| {
+            let (engine, script, host) = (engine.clone(), endless.clone(), host_of(busy));
+            tokio::spawn(async move { engine.url(&script, host, &json!({})).await })
+        })
+        .collect();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    // ほかの組織の関数は、待たずに動く（並んだ順に待つなら、混んだ組織の分が2回終わるまでの3秒半ほどかかる）
+    let quick = script("export default function () { return 'https://example.com/'; }");
+    let started = Instant::now();
+    let out = engine
+        .url(&quick, host_of(uuid::Uuid::new_v4()), &json!({}))
+        .await;
+    assert_eq!(out.as_deref(), Ok("https://example.com/"));
+    assert!(
+        started.elapsed() < Duration::from_millis(2500),
+        "{:?}",
+        started.elapsed()
+    );
+    for run in runs {
+        run.abort();
     }
 }
