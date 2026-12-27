@@ -34,12 +34,6 @@ impl Engine {
         body: &Body,
         current: Option<&Value>,
     ) -> Result<FromMarkdown, Failure> {
-        let _permit = self
-            .running
-            .acquire()
-            .await
-            .map_err(|_| Failure::Internal)?;
-        let limits = self.limits_for(Mode::Sync);
         let nodes = body.all_nodes();
         let input = json!({
             "markdown": markdown,
@@ -48,9 +42,9 @@ impl Engine {
             "current": current,
         })
         .to_string();
-        let out = tokio::task::spawn_blocking(move || run(limits, &input))
-            .await
-            .map_err(|_| Failure::Internal)??;
+        let out = self
+            .run_blocking(Mode::Sync, move |limits| run(limits, &input))
+            .await?;
         serde_json::from_value(out).map_err(|_| Failure::InvalidResult)
     }
 }

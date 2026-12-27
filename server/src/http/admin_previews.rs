@@ -62,15 +62,18 @@ pub async fn issue(
     let issued = previews::issue(&mut tx, id, current.user_id, ttl)
         .await?
         .ok_or_else(ApiError::not_found)?;
+    let draft = data::draft(&mut tx, &applied.manifest, id).await?;
+    tx.commit().await.map_err(anyhow::Error::from)?;
+    // URLは、DBの接続を返してから計算する（組み込みJSを待つ間、接続を持ち続けない）
     let scripts = Scripts {
         engine: &state.scripts,
         host: Host::new(state.pool.clone(), db.clone()),
     };
-    let url = data::draft(&mut tx, &applied.manifest, &scripts, id)
-        .await?
-        .map(|e| e.url)
-        .filter(|u| !u.is_empty());
-    tx.commit().await.map_err(anyhow::Error::from)?;
+    let url = match draft {
+        Some(draft) => Some(draft.render(&applied.manifest, &scripts).await.url),
+        None => None,
+    }
+    .filter(|u| !u.is_empty());
     Ok((
         StatusCode::CREATED,
         Json(Issued {

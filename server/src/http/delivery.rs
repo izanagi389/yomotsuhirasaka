@@ -65,6 +65,14 @@ fn preview_token(headers: &HeaderMap) -> Option<&str> {
     headers.get(PREVIEW_HEADER)?.to_str().ok()
 }
 
+fn query_timeout() -> ApiError {
+    ApiError::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "query_timeout",
+        "The query took too long.",
+    )
+}
+
 fn invalid_preview_token() -> ApiError {
     ApiError::new(
         StatusCode::UNAUTHORIZED,
@@ -73,7 +81,8 @@ fn invalid_preview_token() -> ApiError {
     )
 }
 
-/// プレビュー用トークンを照合し、対象の記事を下書きから作る（キーの照合の後に呼ぶ）。
+/// プレビュー用トークンを照合し、対象の記事を下書きから作る（キーの照合の後に、クエリの実行枠を取ってから呼ぶ。
+/// 組み込みJSを動かすので、1つのワークスペースが同時に待つ数を、枠で抑える）。
 async fn preview_entry(
     state: &AppState,
     ws: Uuid,
@@ -87,14 +96,19 @@ async fn preview_entry(
     let Some((entry_id, expires_at)) = previews::lookup(&mut tx, token).await? else {
         return Err(invalid_preview_token());
     };
+    let draft = data::draft(&mut tx, &applied.manifest, entry_id)
+        .await?
+        .ok_or_else(invalid_preview_token)?;
+    tx.commit().await.map_err(anyhow::Error::from)?;
+    // 変換とURLの計算は、DBの接続を返してから行う（組み込みJSを待つ間、接続を持ち続けない）
     let scripts = Scripts {
         engine: &state.scripts,
         host: Host::new(state.pool.clone(), db.clone()),
     };
-    let entry = data::draft(&mut tx, &applied.manifest, &scripts, entry_id)
-        .await?
-        .ok_or_else(invalid_preview_token)?;
-    tx.commit().await.map_err(anyhow::Error::from)?;
+    let limit = Duration::from_secs(state.config.delivery.max_query_seconds);
+    let entry = tokio::time::timeout(limit, draft.render(&applied.manifest, &scripts))
+        .await
+        .map_err(|_| query_timeout())?;
     Ok((entry, expires_at))
 }
 
@@ -492,17 +506,20 @@ async fn execute(
     if shape.subscription {
         return Ok(answer_stream(state, &schema, ws, query, variables));
     }
-    let preview = match preview_token(headers) {
-        Some(token) => Some(preview_entry(state, ws, &db, token).await?.0),
-        None => None,
-    };
-    let previewing = preview.is_some();
+    let preview_token = preview_token(headers);
     // 同時に実行するクエリの数を抑える（接続のプールは全体で共有。1つのワークスペースや配信だけで使い切らせない）
-    let _slots = if reading {
+    let slots = if reading || preview_token.is_some() {
         Some(query_slots(state, ws).await?)
     } else {
         None
     };
+    let preview = match preview_token {
+        Some(token) => Some(preview_entry(state, ws, &db, token).await?.0),
+        None => None,
+    };
+    let previewing = preview.is_some();
+    // 回答だけの文は、LLMを待つ間、クエリの実行枠を持ち続けない
+    let _slots = slots.filter(|_| reading);
     // 回答だけの文では、リクエストのトランザクションを開かない（回答は自分の短いトランザクションで読む。LLMを待つ間、
     // DBの接続を持ち続けないため）
     let tx = if reading {
@@ -532,11 +549,7 @@ async fn execute(
     let response = match tokio::time::timeout_at(deadline, schema.execute(request)).await {
         Ok(r) if tokio::time::Instant::now() < deadline => r,
         _ => {
-            return Err(ApiError::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "query_timeout",
-                "The query took too long.",
-            ));
+            return Err(query_timeout());
         }
     };
     if let Some(tx) = data.tx.lock().await.take() {
@@ -701,6 +714,7 @@ pub async fn preview_info(
         .await?
         .ok_or_else(ApiError::not_found)?;
     let token = preview_token(&headers).ok_or_else(invalid_preview_token)?;
+    let _slots = query_slots(&state, ws).await?;
     let (entry, expires_at) = preview_entry(&state, ws, &db, token).await?;
     let mut res = Json(PreviewInfo {
         entry_id: entry.id,

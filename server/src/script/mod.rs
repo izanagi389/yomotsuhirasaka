@@ -175,16 +175,10 @@ impl Engine {
         if docs.is_empty() {
             return Ok(std::collections::BTreeMap::default());
         }
-        let _permit = self
-            .running
-            .acquire()
-            .await
-            .map_err(|_| Failure::Internal)?;
-        let limits = self.limits_for(Mode::Sync);
         let docs = Value::Object(docs.clone()).to_string();
-        let out = tokio::task::spawn_blocking(move || run_render(limits, &nodes, &docs))
-            .await
-            .map_err(|_| Failure::Internal)??;
+        let out = self
+            .run_blocking(Mode::Sync, move |limits| run_render(limits, &nodes, &docs))
+            .await?;
         serde_json::from_value(out).map_err(|_| Failure::InvalidResult)
     }
 
@@ -199,16 +193,38 @@ impl Engine {
 
     /// デプロイの検査: ソースを読み込み、既定のエクスポートが関数であることを確かめる（関数は呼ばない）。
     pub async fn check(&self, script: &Script) -> Result<(), Failure> {
-        let _permit = self
-            .running
-            .acquire()
+        let source = script.source.clone();
+        self.run_blocking(Mode::Sync, move |limits| {
+            run(limits, &source, &[], None, None)
+        })
+        .await
+        .map(|_| ())
+    }
+
+    /// 実行の枠を取り、ブロッキング用のスレッドで `f` を動かす。
+    ///
+    /// 枠は実行するスレッドに持たせ、実行が終わったときに返す。待っている側が途中でやめても（接続を切られたなど）、
+    /// 始まった実行は止まらないので、待つ側に持たせると、動いている数が枠の数を超えてしまう。
+    async fn run_blocking<F>(&self, mode: Mode, f: F) -> Result<Value, Failure>
+    where
+        F: FnOnce(Limits) -> Result<Value, Failure> + Send + 'static,
+    {
+        let semaphore = match mode {
+            Mode::Sync => &self.running,
+            Mode::Async => &self.running_async,
+        };
+        let permit = semaphore
+            .clone()
+            .acquire_owned()
             .await
             .map_err(|_| Failure::Internal)?;
-        let (limits, source) = (self.limits_for(Mode::Sync), script.source.clone());
-        tokio::task::spawn_blocking(move || run(limits, &source, &[], None, None))
-            .await
-            .map_err(|_| Failure::Internal)?
-            .map(|_| ())
+        let limits = self.limits_for(mode);
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            f(limits)
+        })
+        .await
+        .map_err(|_| Failure::Internal)?
     }
 
     /// 実行の上限（`run` には time だけを使わせる）。
@@ -230,12 +246,6 @@ impl Engine {
         host: Option<Host>,
         input: &Value,
     ) -> Result<Value, Failure> {
-        let semaphore = match mode {
-            Mode::Sync => &self.running,
-            Mode::Async => &self.running_async,
-        };
-        let _permit = semaphore.acquire().await.map_err(|_| Failure::Internal)?;
-        let limits = self.limits_for(mode);
         // 同期の実行には、外部へ送る手段を渡さない（デプロイの検査に加えた二重の守り。INV-HOOK-01）
         let host = match mode {
             Mode::Sync => host.map(Host::without_fetch),
@@ -245,12 +255,11 @@ impl Engine {
         let permissions = script.permissions.clone();
         let input = input.to_string();
         let handle = tokio::runtime::Handle::current();
-        tokio::task::spawn_blocking(move || {
+        self.run_blocking(mode, move |limits| {
             let host = host.map(|h| h.bind(handle));
             run(limits, &source, &permissions, host, Some(&input))
         })
         .await
-        .map_err(|_| Failure::Internal)?
     }
 }
 
@@ -529,6 +538,30 @@ mod tests {
         .await;
         assert_eq!(out, Err(Failure::TimeLimit));
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    /// 待つ側が途中でやめても（接続を切られたなど）、実行が終わるまで枠を返さない。
+    #[tokio::test]
+    async fn an_abandoned_run_keeps_its_slot_until_it_ends() {
+        let e = engine(32, 1500);
+        let slots = e.running.available_permits();
+        // 待つ側が途中でやめる（接続を切られたときと同じ）
+        let abandoned = tokio::time::timeout(
+            Duration::from_millis(300),
+            call(
+                &e,
+                "export default function () { while (true) {} }",
+                Value::Null,
+            ),
+        )
+        .await;
+        assert!(abandoned.is_err());
+        assert_eq!(e.running.available_permits(), slots - 1);
+        // 実行が時間の上限で終われば、枠が返る
+        let all = u32::try_from(slots).unwrap();
+        let returned =
+            tokio::time::timeout(Duration::from_secs(10), e.running.acquire_many(all)).await;
+        assert!(returned.is_ok(), "the slot was never returned");
     }
 
     /// ホスト関数の失敗は、関数が `try/catch` で受けられる（rquickjs 0.15 で `InternalError` が受けられなくなったため）。
