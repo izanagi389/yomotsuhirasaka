@@ -182,30 +182,29 @@ fn entries(rows: Vec<Row>) -> Result<Vec<Entry>> {
     Ok(out)
 }
 
-/// プレビューする記事（下書きから作る。記事がない・削除済みなら None）。
+/// プレビューする記事の、DBから読んだ下書き。[`DraftEntry::render`] で配信の形にする。
 ///
-/// フィールドと本文の変換結果とURLは下書きから今計算する（変換やURLの計算に失敗したら、空・空文字にする）。
-/// 公開日時は、公開したことがあればその日時、なければ下書きの更新日時。
+/// 読むことと変換することを分けるのは、組み込みJSを待つ間、DBの接続を持ち続けないため（接続のプールは全体で共有する）。
+pub struct DraftEntry {
+    draft: entries::Draft,
+    published_at: Option<String>,
+    first_published_at: Option<String>,
+    include_in_ai_materials: bool,
+    opt_out_of_ai_training: bool,
+}
+
+/// プレビューする記事の下書きを読む（記事がない・削除済み・スキーマにない種類なら None）。
 pub async fn draft(
     conn: &mut PgConnection,
     manifest: &Manifest,
-    scripts: &Scripts<'_>,
     entry_id: Uuid,
-) -> Result<Option<Entry>> {
+) -> Result<Option<DraftEntry>> {
     let Some(d) = entries::draft(conn, manifest, entry_id).await? else {
         return Ok(None);
     };
-    let Some(ct) = manifest.content_type(&d.content_type) else {
+    if manifest.content_type(&d.content_type).is_none() {
         return Ok(None);
-    };
-    let rendered = match publishing::render(scripts, manifest, ct, &d.fields).await {
-        Ok(Value::Object(m)) => m,
-        _ => Map::new(),
-    };
-    let url = match publishing::compute_url(scripts, ct, d.id, &d.locale, &d.fields).await {
-        Ok(Some((url, _))) => url,
-        _ => String::new(),
-    };
+    }
     let (latest, first, include_in_ai_materials, opt_out_of_ai_training): (
         Option<String>,
         Option<String>,
@@ -222,20 +221,49 @@ pub async fn draft(
     .bind(entry_id)
     .fetch_one(conn)
     .await?;
-    Ok(Some(Entry {
-        id: d.id,
-        content_type: d.content_type,
-        locale: d.locale,
-        group_id: d.translation_group_id,
-        url,
-        published_at: latest.unwrap_or_else(|| d.updated_at.clone()),
-        first_published_at: first.unwrap_or_else(|| d.updated_at.clone()),
-        fields: d.fields,
-        rendered,
+    Ok(Some(DraftEntry {
+        draft: d,
+        published_at: latest,
+        first_published_at: first,
         include_in_ai_materials,
         opt_out_of_ai_training,
-        version_id: None,
     }))
+}
+
+impl DraftEntry {
+    /// 本文の変換結果とURLを下書きから今計算して、配信の形にする（計算に失敗したら、空・空文字にする）。
+    /// 公開日時は、公開したことがあればその日時、なければ下書きの更新日時。
+    ///
+    /// 組み込みJSを動かすので、DBの接続を持ったまま呼ばない。
+    pub async fn render(self, manifest: &Manifest, scripts: &Scripts<'_>) -> Entry {
+        let d = self.draft;
+        let (mut rendered, mut url) = (Map::new(), String::new());
+        if let Some(ct) = manifest.content_type(&d.content_type) {
+            if let Ok(Value::Object(m)) = publishing::render(scripts, manifest, ct, &d.fields).await
+            {
+                rendered = m;
+            }
+            if let Ok(Some((u, _))) =
+                publishing::compute_url(scripts, ct, d.id, &d.locale, &d.fields).await
+            {
+                url = u;
+            }
+        }
+        Entry {
+            id: d.id,
+            content_type: d.content_type,
+            locale: d.locale,
+            group_id: d.translation_group_id,
+            url,
+            published_at: self.published_at.unwrap_or_else(|| d.updated_at.clone()),
+            first_published_at: self.first_published_at.unwrap_or(d.updated_at),
+            fields: d.fields,
+            rendered,
+            include_in_ai_materials: self.include_in_ai_materials,
+            opt_out_of_ai_training: self.opt_out_of_ai_training,
+            version_id: None,
+        }
+    }
 }
 
 /// 公開URLで1件（いまのURL。公開中の記事のURLは重ならない）。

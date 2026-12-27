@@ -13,7 +13,7 @@ use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use super::AppState;
-use super::admin_entries::{entry_limit_reached, invalid, revision_conflict};
+use super::admin_entries::{entry_limit_reached, invalid, revision_conflict, writable};
 use super::error::ApiError;
 use crate::audit;
 use crate::content::entries::{self, Draft, Saved};
@@ -180,17 +180,31 @@ pub(super) async fn save(
         .content_type(&before.content_type)
         .ok_or_else(ApiError::not_found)?;
     fields::convert_all(manifest, ct, &changes.fields).map_err(invalid)?;
-    let entry = serde_json::json!({ "id": id, "contentType": ct.name, "locale": before.locale });
-    let (merged, hook_failure) = hooks::before_save(
-        &state.scripts,
-        Host::new(state.pool.clone(), author.db.clone()),
-        manifest,
-        ct,
-        entry.as_object().cloned().unwrap_or_default(),
-        &before.fields,
-        changes.fields,
-    )
-    .await;
+    let (merged, hook_failure) = if ct.hooks.before_save.is_some() {
+        // フックを待つ間は、DBの接続を持ち続けない（接続のプールは全体で共有する）。その間に下書きが変わっていれば、
+        // 下の `entries::save` がリビジョン番号で断る
+        tx.commit().await.map_err(anyhow::Error::from)?;
+        let entry =
+            serde_json::json!({ "id": id, "contentType": ct.name, "locale": before.locale });
+        let out = hooks::before_save(
+            &state.scripts,
+            Host::new(state.pool.clone(), author.db.clone()),
+            manifest,
+            ct,
+            entry.as_object().cloned().unwrap_or_default(),
+            &before.fields,
+            changes.fields,
+        )
+        .await;
+        // 待つ間にテンプレートが変わっていたら、古い形で書かずに、画面を読み直してもらう
+        if writable(state, author.workspace_id).await?.manifest != *manifest {
+            return Err(revision_conflict());
+        }
+        tx = workspace_db::begin(&state.pool, author.db).await?;
+        out
+    } else {
+        (changes.fields, None)
+    };
     let columns = fields::convert_all(manifest, ct, &merged).map_err(invalid)?;
     check_against_data(
         &mut tx,
@@ -206,6 +220,11 @@ pub(super) async fn save(
         .is_some()
     {
         return Err(super::admin_locks::entry_locked());
+    }
+    // フックに渡した下書きが、送った人の見ていたものと違えば断る（送られた番号のほうが新しく、フックを待つ間に
+    // 下書きがそこまで進んだときは、下の `entries::save` では気づけない）
+    if before.revision != changes.revision {
+        return Err(revision_conflict());
     }
     match entries::save(&mut tx, ct, id, changes.revision, &columns).await? {
         Saved::Ok(_) => {}
