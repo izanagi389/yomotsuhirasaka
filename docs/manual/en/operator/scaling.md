@@ -1,4 +1,4 @@
-<!-- source-sha256: c9cbd36cbd19bcc27c17c860be5c999af2df352f5ada99c2a19a72b11c5de953 -->
+<!-- source-sha256: 602f1d0fbd93052bcdf3d1bf3b2e27e5a1d647e81b8241b2bcb9e811b8c5cc7c -->
 # Running several processes
 
 One instance (one DB) can run as several CMS processes. If one process stops, the remaining ones keep the delivery API and the admin API available.
@@ -71,8 +71,10 @@ The following limits are per process. The limit for the whole instance grows wit
 
 ## When a process stops
 
-- Jobs that the stopped process was running are run again by the remaining processes after `lock_seconds` in `[jobs]` (300 seconds by default) has passed ([Configuration file](config.md#jobs-jobs)). If processes keep stopping while running the same job, it is given up after a number of attempts that depends on the kind of job, and recorded as failed.
-- **If a process stops right after sending a webhook but before recording it, the same event may be sent again.** On the receiving side, remove duplicates by the event ID (which is covered by the signature).
+- When a process is stopped normally (`SIGTERM`), for example for an update, it waits up to five seconds for its running jobs to finish, then stops the rest and returns them to the queue. Do not set the time between the signal and a forced stop to less than 10 seconds (the Docker default). The remaining processes (or the next one to start) run them again right away.
+- Jobs that a crashed or force-stopped process was running are run again by the remaining processes after `lock_seconds` in `[jobs]` (300 seconds by default) has passed ([Configuration file](config.md#jobs-jobs)).
+- If processes keep stopping while running the same job (normal stops count too), it is given up after a number of attempts that depends on the kind of job, and recorded as failed.
+- **If a process stops between sending a webhook and recording the result (including while it waits for the response), the same event may be sent again.** On the receiving side, remove duplicates by the event ID (which is covered by the signature).
 
 ## Metrics
 

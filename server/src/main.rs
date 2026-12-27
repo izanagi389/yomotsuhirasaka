@@ -1101,7 +1101,6 @@ async fn serve(config: Config) -> Result<()> {
         tracing::error!("cannot check the embedding models of workspaces: {e:#}");
     }
     yomi_server::http::realtime::spawn_listener(state.clone());
-    worker::spawn(&state);
     worker::spawn_sweeper(state.clone());
     yomi_server::search::batch::spawn_scheduler(state.clone());
     yomi_server::signing_backfill::spawn(state.clone());
@@ -1127,18 +1126,27 @@ async fn serve(config: Config) -> Result<()> {
             }
         });
     }
-    let app = http::router(state);
     let listener = tokio::net::TcpListener::bind(&listen)
         .await
         .with_context(|| format!("cannot listen on {listen}"))?;
+    // 止まる合図は、HTTP の受け付けとジョブの取り出し手に同時に伝える（長い接続が残っていても、ジョブを先に返せるように）
+    let (stop_tx, stop) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        shutdown_signal().await;
+        stop_tx.send_replace(true);
+    });
+    // 起動に失敗したときに、取り出したジョブを占有したまま終わらないよう、待ち受けを始めた後に動かす
+    let workers = worker::spawn(&state, &stop);
+    let app = http::router(state);
     tracing::info!("ready: listening on {}", listener.local_addr()?);
     http::serve::run(
         listener,
         app,
-        shutdown_signal(),
+        worker::stop_requested(stop),
         http::serve::HEADER_READ_TIMEOUT,
     )
     .await?;
+    workers.stopped().await;
     Ok(())
 }
 

@@ -251,6 +251,22 @@ pub async fn postpone(pool: &PgPool, job: &Claimed, reason: &str) -> Result<()> 
     Ok(())
 }
 
+/// 終わっていないジョブを、待たせずにほかのプロセスへ返す（このプロセスが止まるとき）。
+/// 返さないと、占有の時間が過ぎるまで実行中の数に入り、同じワークスペースと組織のほかのジョブまで待たせる。
+/// 数えた回数は戻さない（止まるたびに落ちるのと同じに扱い、際限なく繰り返さない）。
+pub async fn release(pool: &PgPool, job: &Claimed) -> Result<()> {
+    sqlx::query(
+        "UPDATE yomi.jobs SET locked_until = NULL, run_at = now()
+         WHERE id = $1 AND attempts = $2 AND failed_at IS NULL",
+    )
+    .bind(job.id)
+    .bind(job.attempts)
+    .execute(pool)
+    .await
+    .context("cannot return a job to the queue")?;
+    Ok(())
+}
+
 /// 結果を記録する。別の取り出し手が取り直した後（`attempts` が進んでいる）なら、何も書かない。
 pub async fn finish(pool: &PgPool, job: &Claimed, outcome: Outcome) -> Result<()> {
     match outcome {
