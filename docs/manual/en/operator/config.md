@@ -1,4 +1,4 @@
-<!-- source-sha256: 8c880d34d24082b499e4d181718fc44c2b2d8235549bda3c756013d9ab77ceeb -->
+<!-- source-sha256: b7601271f95c30f3e8c2e52adce8261a4328cfd1a186de01e64992a2016038cf -->
 # Configuration file
 
 This is the TOML file that `yomi-server init` creates (`./data/yomi/config.toml` with the official Docker Compose). The server does not start if the file has an unknown item. Restart the server after changing it.
@@ -325,6 +325,8 @@ See [LLM settings](llm.md).
 | `memory_limit_bytes` | 134217728 (128 MB) | Memory limit for one run |
 | `time_limit_ms` | 5000 | Time limit for synchronous runs (URL functions, and the hooks before saving and before publishing) |
 | `async_time_limit_ms` | 30000 | Time limit for asynchronous hooks |
+
+Each time a template function runs, `yomi-server` starts itself as a separate process to run it, and stops the whole process when a limit is exceeded. The server does not start under settings where it cannot start processes. If you limit the number of processes, for example with `TasksMax` in systemd, running functions alone may fail under load. The number running at the same time is at most the number of CPUs for synchronous runs (2 if there is only one CPU), and half of that for asynchronous hooks. The memory limit covers what the function uses. The program itself and the data passed between the processes come on top of it, so allow somewhat more than "the limit × the number running at the same time" in addition to the server itself.
 
 ## Jobs (`[jobs]`)
 

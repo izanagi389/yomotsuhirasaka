@@ -8,7 +8,7 @@ use rquickjs::{Function, Module, Value as JsValue};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::runner::{execute, to_json};
+use super::runner::{Task, execute, to_json};
 use super::{Engine, Failure, Limits, Mode};
 use crate::schema::manifest::Body;
 
@@ -35,24 +35,27 @@ impl Engine {
         body: &Body,
         current: Option<&Value>,
     ) -> Result<FromMarkdown, Failure> {
-        let nodes = body.all_nodes();
-        let input = json!({
-            "markdown": markdown,
-            "nodes": nodes.iter().map(|n| &n.name).collect::<Vec<_>>(),
-            "marks": body.marks.iter().map(|m| &m.name).collect::<Vec<_>>(),
-            "current": current,
-        })
-        .to_string();
-        let out = self
-            .run_blocking(Mode::Sync, move |limits| run(limits, &input))
-            .await?;
+        let input = input(markdown, body, current);
+        let out = self.run(Mode::Sync, Task::Markdown { input }, None).await?;
         serde_json::from_value(out).map_err(|_| Failure::InvalidResult)
     }
 }
 
-/// ブロッキング用のスレッドで呼ぶ。
-fn run(limits: Limits, input: &str) -> Result<Value, Failure> {
-    execute(limits, |ctx, _| {
+/// 変換に渡す値（JSON）。
+fn input(markdown: &str, body: &Body, current: Option<&Value>) -> String {
+    let nodes = body.all_nodes();
+    json!({
+        "markdown": markdown,
+        "nodes": nodes.iter().map(|n| &n.name).collect::<Vec<_>>(),
+        "marks": body.marks.iter().map(|m| &m.name).collect::<Vec<_>>(),
+        "current": current,
+    })
+    .to_string()
+}
+
+/// 子のプロセスで呼ぶ（`runner::perform`）。
+pub(super) fn run(limits: Limits, input: &str) -> Result<Value, Failure> {
+    execute(limits, |ctx| {
         let (module, promise) = Module::declare(ctx.clone(), "from-markdown", SOURCE)?.eval()?;
         promise.finish::<()>()?;
         let convert: Function = module.get("bodyFromMarkdown")?;
@@ -68,12 +71,21 @@ mod tests {
     use super::*;
     use crate::content::body::validate;
 
-    fn engine() -> Engine {
-        Engine::new(Limits {
-            memory_bytes: 128 * 1024 * 1024,
-            time: Duration::from_secs(5),
-            async_time: Duration::from_secs(5),
-        })
+    const LIMITS: Limits = Limits {
+        memory_bytes: 128 * 1024 * 1024,
+        time: Duration::from_secs(5),
+        async_time: Duration::from_secs(5),
+    };
+
+    /// 子のプロセスの中の処理を、このプロセスで動かす。
+    fn convert(
+        limits: Limits,
+        markdown: &str,
+        body: &Body,
+        current: Option<&Value>,
+    ) -> Result<FromMarkdown, Failure> {
+        let out = run(limits, &input(markdown, body, current))?;
+        serde_json::from_value(out).map_err(|_| Failure::InvalidResult)
     }
 
     fn body() -> Body {
@@ -91,14 +103,11 @@ mod tests {
         .unwrap()
     }
 
-    #[tokio::test]
-    async fn markdown_becomes_a_valid_body() {
+    #[test]
+    fn markdown_becomes_a_valid_body() {
         let markdown =
             "## 見出し {#h-keep}\n\n**重要。**次は[リンク](https://example.com/日本語)。\n";
-        let out = engine()
-            .body_from_markdown(markdown, &body(), None)
-            .await
-            .unwrap();
+        let out = convert(LIMITS, markdown, &body(), None).unwrap();
         let FromMarkdown::Doc(doc) = out else {
             panic!("{out:?}")
         };
@@ -110,22 +119,18 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn bodies_that_markdown_cannot_express_are_not_replaced() {
+    #[test]
+    fn bodies_that_markdown_cannot_express_are_not_replaced() {
         let current = json!({"type": "doc", "content": [
             {"type": "embed", "attrs": {"src": "https://www.youtube.com/embed/x"}},
         ]});
-        let out = engine()
-            .body_from_markdown("本文", &body(), Some(&current))
-            .await;
+        let out = convert(LIMITS, "本文", &body(), Some(&current));
         assert_eq!(out, Ok(FromMarkdown::Lossy(true)));
     }
 
-    #[tokio::test]
-    async fn unsupported_markup_is_reported() {
-        let out = engine()
-            .body_from_markdown("- 一覧\n\n<b>x</b>", &body(), None)
-            .await;
+    #[test]
+    fn unsupported_markup_is_reported() {
+        let out = convert(LIMITS, "- 一覧\n\n<b>x</b>", &body(), None);
         let Ok(FromMarkdown::Problems(problems)) = out else {
             panic!("{out:?}")
         };
@@ -137,8 +142,8 @@ mod tests {
     }
 
     /// 変換でリンクになっても、保存の前の検証が、使えないスキームを断る。
-    #[tokio::test]
-    async fn links_are_checked_before_saving() {
+    #[test]
+    fn links_are_checked_before_saving() {
         for url in [
             "data:text/html,x",
             "vbscript:x",
@@ -146,9 +151,7 @@ mod tests {
             "&#1;javascript:x",
             "foo:x",
         ] {
-            let out = engine()
-                .body_from_markdown(&format!("[a]({url})"), &body(), None)
-                .await;
+            let out = convert(LIMITS, &format!("[a]({url})"), &body(), None);
             if let Ok(FromMarkdown::Doc(doc)) = out {
                 let is_link = doc.to_string().contains("\"link\"");
                 assert_eq!(validate(&doc, &body()).is_err(), is_link, "{url}: {doc}");
@@ -157,14 +160,14 @@ mod tests {
     }
 
     /// ふつうより深い入れ子でも、スタックの上限に当たらない。
-    #[tokio::test]
-    async fn deep_nesting_is_converted_or_explained() {
+    #[test]
+    fn deep_nesting_is_converted_or_explained() {
         for (depth, problem) in [(40, false), (70, true)] {
             let markdown = format!("{}本文", "> ".repeat(depth));
             let mut body = body();
             body.nodes
                 .push(serde_json::from_value(json!({"name": "blockquote"})).unwrap());
-            let out = engine().body_from_markdown(&markdown, &body, None).await;
+            let out = convert(LIMITS, &markdown, &body, None);
             match out {
                 Ok(FromMarkdown::Doc(_)) => assert!(!problem),
                 Ok(FromMarkdown::Problems(p)) => {
@@ -176,18 +179,17 @@ mod tests {
     }
 
     /// 入れ子や記号を大量に重ねた入力でも、答えるか、上限（時間・メモリ・スタック。スタックは例外になる）で止まる。
-    #[tokio::test]
-    async fn hostile_input_stays_within_the_limits() {
+    #[test]
+    fn hostile_input_stays_within_the_limits() {
         let limits = Limits {
             memory_bytes: 128 * 1024 * 1024,
             time: Duration::from_millis(500),
             async_time: Duration::from_millis(500),
         };
-        let engine = Engine::new(limits);
         for unit in ["> ", "- ", "[", "**a", "*_", "<", "`a", "![a](", "&#"] {
             let markdown = unit.repeat(200_000 / unit.len());
             let started = Instant::now();
-            let out = engine.body_from_markdown(&markdown, &body(), None).await;
+            let out = convert(limits, &markdown, &body(), None);
             assert!(
                 matches!(
                     out,

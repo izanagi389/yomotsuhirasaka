@@ -9,7 +9,7 @@
 //! - `yomi-server llm-check`: LLMの接続先（`[llm]`）に埋め込みを1回頼み、届くかを確かめる
 
 use uuid::Uuid;
-use yomi_server::{audit, auth, config, db, http, keys, organizations, startup, worker};
+use yomi_server::{audit, auth, config, db, http, keys, organizations, script, startup, worker};
 
 use std::io::{BufRead as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -64,6 +64,9 @@ enum Command {
         #[arg(long)]
         config: PathBuf,
     },
+    /// Run one piece of embedded JavaScript for the server. Not for use by hand.
+    #[command(name = script::SUBCOMMAND, hide = true)]
+    RunScript,
     /// Set a new password for a user (the way to recover a server administrator).
     ///
     /// By default a strong password is generated and printed once.
@@ -279,6 +282,11 @@ fn main() -> ExitCode {
             }
         }
         Command::Serve { config } => serve_main(&config),
+        // 失敗の理由は本体が記録する（ここから出す文は捨てられる）
+        Command::RunScript => match script::child_main() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        },
         Command::LlmCheck { config } => llm_check_main(&config),
         Command::CreateServerAdmin {
             config,
@@ -1053,14 +1061,25 @@ async fn serve(config: Config) -> Result<()> {
     }
     auth::password::warm_up();
     let listen = config.listen.clone();
+    let program = script::own_program().context("cannot find the program file of this server")?;
+    let scripts = script::Engine::new(config.scripts.limits(), program);
+    if let Err(failure) = scripts.self_test().await {
+        bail!(
+            "embedded JavaScript cannot run: {}. This server starts itself as a separate process to run it.",
+            failure.describe()
+        );
+    }
     let state = http::AppState::new(
-        app_pool,
-        migration_pool,
-        app_role,
+        http::Database {
+            pool: app_pool,
+            migration: migration_pool,
+            app_role,
+        },
         config,
         ring,
         media_storage,
         egress,
+        scripts,
     );
     // 前の版のデプロイで消したフィールドの、版に残った値を消す（作り直しと検索用データの処理より先に）
     yomi_server::schema::leftovers::erase_all(&state).await;

@@ -16,11 +16,10 @@
 //!   関数がそのまま続けられないようにする。
 
 use std::rc::Rc;
-use std::time::{Duration, Instant};
 
 use rquickjs::function::Opt;
 use rquickjs::{Ctx, Exception, Function, Object, Value as JsValue};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::Permission;
@@ -28,6 +27,7 @@ use super::Permission;
 pub(super) const INVALID_FETCH_OPTIONS: &str = "invalid fetch options";
 
 /// 関数からの、ホスト関数の1回の呼び出し。
+#[derive(Debug, Serialize, Deserialize)]
 pub(super) enum HostCall {
     /// 記事のID。
     Entry(Uuid),
@@ -41,7 +41,19 @@ pub(super) enum HostCall {
     Secret(String),
 }
 
+impl HostCall {
+    /// 呼び出しに要る権限。
+    pub(super) fn permission(&self) -> Permission {
+        match self {
+            Self::Entry(_) | Self::Reference(_) => Permission::ContentRead,
+            Self::Fetch { .. } => Permission::HttpFetch,
+            Self::Secret(_) => Permission::SecretsRead,
+        }
+    }
+}
+
 /// 呼び出しの答え。
+#[derive(Debug, Serialize, Deserialize)]
 pub(super) enum HostReply {
     /// 関数に返す値（JSON）。
     Json(String),
@@ -53,11 +65,11 @@ pub(super) enum HostReply {
     TimeLimit,
 }
 
-/// 呼び出しを渡し、答えを待つ。2つ目は、待ってよい残りの時間。
-pub(super) type Ask = Rc<dyn Fn(HostCall, Duration) -> HostReply>;
+/// 呼び出しを渡し、答えを待つ。
+pub(super) type Ask = Rc<dyn Fn(HostCall) -> HostReply>;
 
 /// `yomi.http.fetch` の第2引数。
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct FetchOptions {
     pub(super) method: Option<String>,
@@ -66,13 +78,8 @@ pub(super) struct FetchOptions {
 }
 
 /// 許したホスト関数を、グローバルの `yomi` に置く（権限を1つも宣言していない関数には、呼ぶ側がこれを呼ばない）。
-pub(super) fn install(
-    ctx: &Ctx<'_>,
-    grants: &[Permission],
-    ask: Ask,
-    deadline: Instant,
-) -> rquickjs::Result<()> {
-    let caller = Caller { ask, deadline };
+pub(super) fn install(ctx: &Ctx<'_>, grants: &[Permission], ask: Ask) -> rquickjs::Result<()> {
+    let caller = Caller(ask);
     let yomi = Object::new(ctx.clone())?;
     if grants.contains(&Permission::HttpFetch) {
         yomi.set("http", http(ctx, caller.clone())?)?;
@@ -86,19 +93,12 @@ pub(super) fn install(
     ctx.globals().set("yomi", yomi)
 }
 
-/// 呼び出しの窓口と、関数の実行の上限の時刻。
 #[derive(Clone)]
-struct Caller {
-    ask: Ask,
-    deadline: Instant,
-}
+struct Caller(Ask);
 
 impl Caller {
     fn call<'js>(&self, ctx: &Ctx<'js>, call: HostCall) -> rquickjs::Result<JsValue<'js>> {
-        // 上限を過ぎていても渡す（読もうとした記事を、依存先として記録するため。`Host::answer` は、読まずに断る）
-        let left = self.deadline.saturating_duration_since(Instant::now());
-        let reply = (self.ask)(call, left);
-        match reply {
+        match (self.0)(call) {
             HostReply::Json(json) => ctx.json_parse(json),
             HostReply::Null => Ok(JsValue::new_null(ctx.clone())),
             HostReply::TypeError(message) => Err(Exception::throw_type(ctx, &message)),
