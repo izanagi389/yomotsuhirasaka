@@ -131,13 +131,25 @@ pub async fn set_password<'e>(
 
 /// 乗っ取りからの復旧: セッションとトークンをすべて失効させ、外部のアカウントのひも付けも消す
 /// （攻撃者が作ったものを残さない。必要なら本人がひも付け直す）。
+///
+/// パスワードのない人は、ひも付けがただ1つのログインの手段なので、いちばん古いものだけを残す（後から足されたものは消す。
+/// 2026-12-27、持ち主の判断）。その接続先が今も使えるかは見ない。後から足されたものを選ぶ余地を残さないため。
+/// 使えなければ、サーバー管理者がパスワードのリセットを発行する。
 pub async fn cut_off_after_recovery(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> Result<()> {
     super::session::revoke_all(&mut **tx, id).await?;
     super::personal_tokens::revoke_all(&mut **tx, id).await?;
-    sqlx::query("DELETE FROM yomi.external_identities WHERE user_id = $1")
-        .bind(id)
-        .execute(&mut **tx)
-        .await?;
+    sqlx::query(
+        "DELETE FROM yomi.external_identities x
+         WHERE x.user_id = $1
+           AND x.id IS DISTINCT FROM (
+             SELECT k.id FROM yomi.external_identities k JOIN yomi.users u ON u.id = k.user_id
+             WHERE k.user_id = $1 AND u.password_hash IS NULL
+             ORDER BY k.linked_at, k.id
+             LIMIT 1)",
+    )
+    .bind(id)
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }
 

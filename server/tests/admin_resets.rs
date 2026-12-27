@@ -582,6 +582,15 @@ async fn sso_only_people_recover_through_the_identity_provider() {
         assert_eq!(tokens(sso_only).await, 0);
         let res = send(&server, "POST", &in_a(sso_only, "mfa-reset"), &admin, None).await;
         assert_eq!(res.status, 201, "{}", res.body);
+        // ほかのワークスペースにも所属していても、同じ応答にする（所属を推測させない）
+        let b = create_ws(&server, &root, "B").await;
+        add_member(&server.pool, b, sso_only, "viewer").await;
+        let path = in_a(sso_only, "password-reset");
+        let res = send(&server, "POST", &path, &admin, None).await;
+        assert_eq!(
+            (res.status, res.json_str("error").as_deref()),
+            (403, Some("sso_only_user"))
+        );
 
         // サーバー管理者は発行できる
         let res = send(
@@ -602,6 +611,78 @@ async fn sso_only_people_recover_through_the_identity_provider() {
         )
         .await;
         assert_eq!(res.status, 201, "{}", res.body);
+    })
+    .await;
+}
+
+/// 多要素認証のリセットの後も、パスワードのない人は最初にひも付けたSSOのアカウントでログインでき、
+/// メールだけでパスワードを作ることはできない。後から足されたひも付けは残さない。
+#[tokio::test]
+async fn mfa_reset_keeps_the_oldest_link_of_people_without_a_password() {
+    with_scratch(|app, migration| async move {
+        let (port, smtp) = fake_smtp().await;
+        let mut cfg = config(&app, &migration);
+        cfg.smtp = Some(smtp_config(port));
+        let server = start(cfg).await;
+        let (_, root) = user(&server, "root@example.test", true, true).await;
+        let (sso_only, _) = user(&server, "sso-only@example.test", false, false).await;
+        let (both, _) = user(&server, "both@example.test", false, false).await;
+        for id in [sso_only, both] {
+            for (issuer, age) in [("added-later", 1), ("first", 10)] {
+                sqlx::query(
+                    "INSERT INTO yomi.external_identities (id, user_id, issuer, subject, linked_at)
+                     VALUES (gen_random_uuid(), $1, $2, $1::text, now() - make_interval(days => $3))",
+                )
+                .bind(id)
+                .bind(issuer)
+                .bind(age)
+                .execute(&server.pool)
+                .await
+                .unwrap();
+            }
+        }
+        sqlx::query("UPDATE yomi.users SET password_hash = NULL WHERE id = $1")
+            .bind(sso_only)
+            .execute(&server.pool)
+            .await
+            .unwrap();
+
+        for (id, kept) in [(sso_only, vec!["first"]), (both, vec![])] {
+            let path = format!("/api/admin/users/{id}/mfa-reset");
+            let res = send(&server, "POST", &path, &root, None).await;
+            assert_eq!(res.status, 201, "{}", res.body);
+            while worker::run_once(&server.state).await.unwrap() {}
+            let mail = smtp.lock().unwrap().received.last().unwrap().clone();
+            let token = token_from(&decoded_body(&mail));
+            assert_eq!(complete_mfa(&server, &token).await.status, 204);
+            let links: Vec<String> =
+                sqlx::query_scalar("SELECT issuer FROM yomi.external_identities WHERE user_id = $1")
+                    .bind(id)
+                    .fetch_all(&server.pool)
+                    .await
+                    .unwrap();
+            assert_eq!(links, kept);
+        }
+
+        // ひも付けが1つも残っていなくても、パスワードのない人には本人の申し込みで発行しない
+        sqlx::query("DELETE FROM yomi.external_identities")
+            .execute(&server.pool)
+            .await
+            .unwrap();
+        for (email, id, issued) in [
+            ("sso-only@example.test", sso_only, 0),
+            ("both@example.test", both, 1),
+        ] {
+            assert_eq!(request_reset(&server, email).await.status, 202);
+            let count: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM yomi.reset_tokens WHERE user_id = $1 AND used_at IS NULL",
+            )
+            .bind(id)
+            .fetch_one(&server.pool)
+            .await
+            .unwrap();
+            assert_eq!(count, issued, "{email}");
+        }
     })
     .await;
 }

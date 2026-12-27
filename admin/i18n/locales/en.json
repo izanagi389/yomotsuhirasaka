@@ -46,7 +46,7 @@
     "passwordTitle": "New password",
     "passwordDone": "Your password was changed. Sign in with the new password.",
     "mfaTitle": "Remove multi-factor authentication",
-    "mfaDescription": "This removes multi-factor authentication. Then sign in with your password and set it up again.",
+    "mfaDescription": "This removes multi-factor authentication. Then sign in with your password (or, if you only use single sign-on, with the account you linked first) and set it up again.",
     "mfaConfirm": "Remove",
     "mfaDone": "Multi-factor authentication was removed. Sign in and set it up again."
   },

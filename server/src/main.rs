@@ -778,9 +778,11 @@ fn reset_mfa_main(config_path: &Path, email: &str) -> ExitCode {
             .await?;
             tx.commit().await?;
             println!(
-                "Multi-factor authentication was removed for {email}. All sessions and personal tokens were revoked, and external account links were removed."
+                "Multi-factor authentication was removed for {email}. All sessions and personal tokens were revoked, and external account links were removed (for a user without a password, all but the oldest one)."
             );
-            println!("Sign in with the password and set it up again.");
+            println!(
+                "Sign in with the password, or with single sign-on if there is no password, and set it up again."
+            );
             Ok(())
         },
     )
