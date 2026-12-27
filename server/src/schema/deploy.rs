@@ -16,7 +16,7 @@ use serde::Serialize;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-use super::deploy_queue::{Busy, Turn};
+use super::deploy_queue::Busy;
 use super::diff::{Breaking, breaking_changes};
 use super::manifest::{self, Manifest};
 use super::{erasure, forget, migrate};
@@ -221,7 +221,7 @@ pub async fn deploy(
     with_deploy_lock(&migration, move |conn| {
         Box::pin(async move {
             // 相手が接続を切っても、この処理は続く。番も、終わるまで持つ
-            let _turn: Turn = turn;
+            let _turn = turn;
             let target = Target {
                 organization_id,
                 template: &template,

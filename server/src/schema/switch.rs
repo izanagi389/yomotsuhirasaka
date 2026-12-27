@@ -765,11 +765,14 @@ pub async fn switch(
     limits: crate::delivery::schema::QueryLimits,
     unused_days: u32,
     actor: uuid::Uuid,
+    slot: crate::http::LongRequestSlot,
 ) -> Result<std::result::Result<Outcome, Rejected>> {
     super::deploy::with_deploy_lock(migration, move |conn| {
-        Box::pin(
-            async move { switch_locked(conn, workspace_id, req, limits, unused_days, actor).await },
-        )
+        Box::pin(async move {
+            // 相手が接続を切っても、この処理は続く。枠も、終わるまで持つ
+            let _slot = slot;
+            switch_locked(conn, workspace_id, req, limits, unused_days, actor).await
+        })
     })
     .await
 }

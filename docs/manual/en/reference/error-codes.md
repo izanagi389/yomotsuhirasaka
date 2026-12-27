@@ -1,4 +1,4 @@
-<!-- source-sha256: a587dc53d72f424a60430d6ca37bc78f1d10792c856e3844f836e4c8a588ffbf -->
+<!-- source-sha256: e678db68c0e0fb0e2d82b72e9075fd69c594d0c49e7c50683632a6515e92450a -->
 # Error codes
 
 ## Errors from the admin API and the entry point of the delivery API
@@ -112,6 +112,7 @@ Other organizations, and organizations you do not manage, give the same `not_fou
 |---|---|---|
 | `invalid_manifest` | 422 | There is a problem in the template |
 | `deploy_busy` | 429 | Another deployment to the same organization (including a dry run) is in progress, or the checks are busy with deployments of other organizations. Try again after the number of seconds in `Retry-After` |
+| `too_many_long_requests` | 429 | Four deployments, imports and template switches by the same person are already in progress. Try again after the number of seconds in `Retry-After` (counted per server process) |
 | `destructive_change` | 409 | There is a destructive change. Split it into adding, migrating the data and removing, in that order, or force it explicitly. For a template switch, it means you have not explicitly accepted that unmapped data will be removed |
 | `breaks_registered_queries` | 409 | Registered queries would break. For a deploy, nothing was applied to any workspace. Fix the site's queries and register them again, or force it explicitly (which applies it to every workspace) |
 | `migration_failed` | 409 | During a deploy, the migration of one workspace failed. Nothing was applied to any workspace |

@@ -65,7 +65,7 @@ DB が同じホストの外にあるときは、URL に `sslmode` を書きま�
 | 項目 | 既定 | 意味 |
 |---|---|---|
 | `invalid_api_keys_per_ip_per_minute` | 600 | 接続元ごとの、無効な配信 API のキーの上限 |
-| `request_timeout_seconds` | 120 | リクエストの処理時間（本文の読み込みを含みます。デプロイと取り込みは除きます）。超えると `request_timeout`（503） |
+| `request_timeout_seconds` | 120 | リクエストの処理時間（本文の読み込みを含みます）。デプロイ、取り込み、テンプレートの切り替えでは、本文を受け取る時間だけを数えます。遅い回線から大きな取り込みを行うときは、分けて送るか、延ばしてください。超えると `request_timeout`（503） |
 | `max_concurrent_requests` | 2048 | 同時に処理するリクエストの数。超えると `server_busy`（503） |
 
 

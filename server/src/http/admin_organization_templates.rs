@@ -10,7 +10,7 @@
 //! ほかの組織や、トークンで選んでいない組織は、存在しない組織と同じ応答にする（INV-ORG-10）。
 
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Request, State};
 use uuid::Uuid;
 
 use super::AppState;
@@ -19,7 +19,7 @@ use super::admin_templates::{
     TemplateOption, bundled_in, deploy_bundled_in, run_deploy, templates_in, valid_target,
 };
 use super::error::ApiError;
-use super::extract::{AuthSession, JsonBody, require_cookie_session};
+use super::extract::{AuthSession, read_json, require_cookie_session};
 use crate::access;
 
 /// 組織にデプロイする。トークンで選んだ組織でなければ、存在しない組織と同じ404にする（組織の存在を知らせない）。
@@ -27,13 +27,14 @@ pub async fn deploy(
     State(state): State<AppState>,
     token: DeployToken,
     Path((org, name)): Path<(String, String)>,
-    JsonBody(req): JsonBody<DeployRequest>,
+    request: Request,
 ) -> Result<Json<DeployResponse>, ApiError> {
     let organization_id = Uuid::parse_str(&org).map_err(|_| ApiError::not_found())?;
     if organization_id != token.organization_id {
         return Err(ApiError::not_found());
     }
     valid_target(&name)?;
+    let req: DeployRequest = read_json(request).await?;
     let flags = req.flags();
     run_deploy(
         &state,
@@ -83,8 +84,10 @@ pub async fn deploy_bundled(
     State(state): State<AppState>,
     AuthSession(current): AuthSession,
     Path((org, name)): Path<(String, String)>,
-    JsonBody(req): JsonBody<BundledDeployRequest>,
+    request: Request,
 ) -> Result<Json<DeployResponse>, ApiError> {
     let organization_id = organization_session(&state, &current, &org).await?;
+    let _slot = state.long_request(&current)?;
+    let req: BundledDeployRequest = read_json(request).await?;
     deploy_bundled_in(&state, &current, organization_id, &name, req).await
 }

@@ -1,4 +1,4 @@
-<!-- source-sha256: b7601271f95c30f3e8c2e52adce8261a4328cfd1a186de01e64992a2016038cf -->
+<!-- source-sha256: 235ddccf99205c7959006988789a3256a001bbd598033c8c97473d42b02d9ba4 -->
 # Configuration file
 
 This is the TOML file that `yomi-server init` creates (`./data/yomi/config.toml` with the official Docker Compose). The server does not start if the file has an unknown item. Restart the server after changing it.
@@ -66,7 +66,7 @@ If you leave it out, it becomes `prefer`, which silently connects without encryp
 | Item | Default | Meaning |
 |---|---|---|
 | `invalid_api_keys_per_ip_per_minute` | 600 | Limit on invalid delivery API keys from one source address |
-| `request_timeout_seconds` | 120 | Time to process a request (including reading its body, but not for deploys and imports). Beyond this, the answer is `request_timeout` (503) |
+| `request_timeout_seconds` | 120 | Time to process a request (including reading its body). For deploys, imports and template switches, only the time to receive the body counts. For a large import over a slow connection, split it or raise this value. Beyond this, the answer is `request_timeout` (503) |
 | `max_concurrent_requests` | 2048 | Number of requests processed at the same time. Beyond this, the answer is `server_busy` (503) |
 
 
