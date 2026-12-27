@@ -165,6 +165,10 @@ pub fn check_config(config: &Config) -> Report {
             config.limits.login_attempts_per_ip_per_minute,
         ),
         (
+            "limits.account_mails_per_organization_per_hour",
+            config.limits.account_mails_per_organization_per_hour,
+        ),
+        (
             "media.max_concurrent_transforms",
             config.media.max_concurrent_transforms,
         ),

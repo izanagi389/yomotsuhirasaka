@@ -1,4 +1,4 @@
-<!-- source-sha256: 6ec9589d903e8a9d5d1b7b1a585fd4ace047c4d11da91796fc67d82c931b0e5c -->
+<!-- source-sha256: f135ccbb5334fc896de75fde194bd80575aa1cb73892d86d3cf02f688b56abc8 -->
 # Error codes
 
 ## Errors from the admin API and the entry point of the delivery API
@@ -55,6 +55,7 @@ How status codes are used: authentication failures are 401, permission and CSRF 
 | `deploy_forbidden` | 403 | Deploying needs a token with the deploy scope that belongs to a server administrator or organization administrator who has set up multi-factor authentication |
 | `smtp_required` | 403 | SMTP is not configured, so only server administrators can issue invitations and resets |
 | `sso_only_user` | 403 | This person signs in only with single sign-on. They recover access through the identity provider, or ask a server administrator |
+| `account_mail_rate_limited` | 429 | The invitations and resets sent in this workspace or organization have reached the hourly limit. Try again after the number of seconds in `Retry-After`, or ask a server administrator |
 | `account_exists` | 409 | An account with this email already exists. Sign in, then accept the invitation |
 | `already_member` | 409 | This person is already a member |
 | `last_admin` | 409 | A workspace needs at least one admin |

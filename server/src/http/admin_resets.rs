@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::AppState;
+use super::account_mail::{self, Sender};
 use super::error::ApiError;
 use super::extract::{AuthSession, ClientIp, JsonBody, check_origin};
 use crate::access;
@@ -312,6 +313,15 @@ impl Scope {
         }
     }
 
+    /// メールの数を、どこの管理者のものとして数えるか（サーバー管理者の操作は数えない）。
+    fn sender(self) -> Option<Sender> {
+        match self {
+            Scope::Instance => None,
+            Scope::Workspace(ws) => Some(Sender::Workspace(ws)),
+            Scope::Organization(org) => Some(Sender::Organization(org)),
+        }
+    }
+
     /// 発行する人が、対象の利用者を扱える立場か確かめる（存在を知らせないときは404）。
     async fn authorize(
         self,
@@ -428,6 +438,10 @@ async fn issue_reset(
             "sso_only_user",
             "This person signs in only with SSO. Recover access through the identity provider, or ask a server administrator.",
         ));
+    }
+    // 範囲の外の人にも知らせのメールが届くので、範囲を判定する前に数える（上限に達したかどうかで、範囲の内外を推測させない）
+    if let Some(sender) = scope.sender() {
+        account_mail::count(state, current, sender).await?;
     }
     // ワークスペース・組織の管理者には範囲がある（INV-AUTH-14、INV-ORG-06）。範囲の外（ほかのワークスペースや
     // ほかの組織にも所属する人、サーバー管理者）には発行しない。ただし、応答は発行したときと同じにする（他のワークスペースへの所属や、

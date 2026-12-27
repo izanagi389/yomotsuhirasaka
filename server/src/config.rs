@@ -937,6 +937,8 @@ pub struct LimitsConfig {
     pub query_registrations_per_workspace_per_minute: u32,
     /// 接続元のIPアドレス（IPv6は /64）ごとの、1分あたりの無効な配信APIのキーの上限。
     pub invalid_api_keys_per_ip_per_minute: u32,
+    /// 組織ごとの、1時間あたりに管理者が送れる招待とリセットのメールの上限（合わせて数える。サーバー管理者の操作は数えない）。
+    pub account_mails_per_organization_per_hour: u32,
     /// リクエストの処理時間の上限（秒。本文の読み込みを含む。ストリームの本文は含まない。デプロイと取り込みは除く）。
     pub request_timeout_seconds: u64,
     /// 同時に処理するリクエストの数の上限。超えたら待たせずに断る。
@@ -955,6 +957,7 @@ impl Default for LimitsConfig {
             max_queries_per_workspace: 1000,
             query_registrations_per_workspace_per_minute: 60,
             invalid_api_keys_per_ip_per_minute: 600,
+            account_mails_per_organization_per_hour: 100,
             request_timeout_seconds: 120,
             max_concurrent_requests: 2048,
         }
