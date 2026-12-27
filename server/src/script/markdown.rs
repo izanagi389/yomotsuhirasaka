@@ -8,7 +8,8 @@ use rquickjs::{Function, Module, Value as JsValue};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Engine, Failure, Limits, Mode, execute, to_json};
+use super::runner::{execute, to_json};
+use super::{Engine, Failure, Limits, Mode};
 use crate::schema::manifest::Body;
 
 /// Markdown を読む処理（`npm run sync:server -w @yomotsuhirasaka/converter` で更新する）。
