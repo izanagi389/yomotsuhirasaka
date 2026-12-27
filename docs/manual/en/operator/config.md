@@ -1,4 +1,4 @@
-<!-- source-sha256: 85dc33d3d00de5d96f42b4dab7cdd34ff9af7d68508d405fcac5885701ae1afd -->
+<!-- source-sha256: bf35b7c8f9dc1b7a5e6ca507ad3b788a77f97daf6b5ff5f18f77f1f40d3e5dfd -->
 # Configuration file
 
 This is the TOML file that `yomi-server init` creates (`./data/yomi/config.toml` with the official Docker Compose). The server does not start if the file has an unknown item. Restart the server after changing it.
@@ -234,7 +234,7 @@ When two or more organizations have workspaces, one organization can run at most
 | `build_key_requests_per_minute` | 600 | Requests with a key whose purpose is build |
 | `server_key_requests_per_minute` | 6000 | Requests with a key whose purpose is server |
 | `workspace_requests_per_minute` | 30000 | Requests for one workspace |
-| `max_response_bytes` | 5242880 (5 MB) | Limit on the size of a response |
+| `max_response_bytes` | 5242880 (5 MB) | Limit on the size of a response. Selecting the same field under the same name more than once (for example through fragments) appears once in the response, but a query is also refused when the total including the repeats exceeds four times this value |
 | `shared_cache` | `false` | Whether to allow shared caches |
 | `shared_cache_seconds` | 60 | How long a response stays in a shared cache |
 | `query_check_unused_days` | 90 | Which queries are validated on deploy (queries that have not been used for longer than this are not validated) |

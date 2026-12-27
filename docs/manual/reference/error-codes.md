@@ -89,7 +89,7 @@
 | `invalid_query` | 422 | クエリが正しくないか、深さや複雑さの上限を超えています |
 | `query_limit_reached` | 409 | 登録クエリの数の上限です |
 | `query_registration_rate_limited` | 429 | クエリの新規登録が多すぎます。少し待つと続きを登録できます |
-| `response_too_large` | 422 | 応答が大きさの上限を超えました |
+| `response_too_large` | 422 | 応答が大きさの上限を超えました。記事や項目を減らすか、同じ項目を何度も選んでいる箇所（フラグメントの重なりなど）を減らしてください |
 | `request_too_large` | 413 | MCP に送った本文が上限（64KB）を超えているか、途中で切れました |
 | `invalid_preview_token` | 401 | プレビュー用トークンが無効か、期限切れです |
 | `rate_limited` | 429 | 回数の制限です。`Retry-After` の秒数の後に送ります |
