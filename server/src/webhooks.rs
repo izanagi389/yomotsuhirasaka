@@ -503,6 +503,28 @@ pub async fn deliver(
     record(pool, &job, status, outcome, attempt, max_attempts).await
 }
 
+/// もうやり直さないジョブの送信がまだ待ちのままなら、失敗として記録する。
+pub async fn given_up(
+    pool: &PgPool,
+    payload: &[u8],
+    attempt: i32,
+    reason: &'static str,
+) -> Result<()> {
+    if let Ok(job) = serde_json::from_slice::<Job>(payload) {
+        sqlx::query(
+            "UPDATE yomi.webhook_deliveries
+             SET state = 'failed', attempts = $2, last_error = $3, last_attempt_at = now()
+             WHERE id = $1 AND state = 'pending'",
+        )
+        .bind(job.delivery_id)
+        .bind(attempt)
+        .bind(reason)
+        .execute(pool)
+        .await?;
+    }
+    Ok(())
+}
+
 /// 送信の記録を更新する。
 async fn record(
     pool: &PgPool,

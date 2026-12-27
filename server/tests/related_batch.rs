@@ -8,8 +8,9 @@ mod common;
 use std::sync::{Arc, Mutex};
 
 use common::content::*;
+use common::questions::{Provider, with_llm};
 use common::server::*;
-use common::with_scratch;
+use common::{with_scratch, with_scratch_at};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -18,6 +19,7 @@ use uuid::Uuid;
 use yomi_server::search::batch;
 use yomi_server::webhooks::{self, EntryRef};
 use yomi_server::worker;
+use yomi_server::workspace_db;
 
 /// 届いたリクエストの本文を記録し、200 を返す受け手。
 async fn receiver() -> (u16, Arc<Mutex<Vec<String>>>) {
@@ -302,6 +304,58 @@ async fn changed_entries_are_sent_in_parts_of_one_hundred() {
         }
         let expected: Vec<String> = refs.iter().map(|r| r.id.to_string()).collect();
         assert_eq!(sent, expected);
+    })
+    .await;
+}
+
+/// 記事が多いときは、時間の区切りで残りを次のジョブに回し、最後まで進む（埋め込みの作成と、関連記事の一括計算）。
+#[tokio::test]
+async fn long_calculations_continue_in_the_next_job() {
+    with_scratch_at("YOMI_TEST_PG_BIGM_URL", &["vector"], |app, migration| async move {
+        // 1回の埋め込みの呼び出しに入る数（32）より多くする
+        const ENTRIES: i64 = 34;
+        let provider = Provider::start().await;
+        let mut config = with_llm(config(&app, &migration), &provider, 1_000_000);
+        // 時間の区切りがすぐに来るようにする（1つのジョブで1回分だけ進む）
+        config.jobs.lock_seconds = 0;
+        let server = start(config).await;
+        let (root, token) = root_with_deploy_token(&server).await;
+        let title = r#"{"name": "title", "type": "text", "required": true"#;
+        let manifest = blog_manifest().replace(title, &format!(r#"{title}, "searchable": true"#));
+        let res = deploy(&server, &token, "blog", &manifest, "").await;
+        assert_eq!(res.status, 200, "{}", res.body);
+        let ws = workspace_with_template(&server, &root, "A", "blog").await;
+        let db = workspace_db::lookup(&server.pool, ws).await.unwrap().unwrap();
+        let entries = format!("/api/admin/workspaces/{ws}/entries");
+        let work = async || while worker::run_once(&server.state).await.unwrap() {};
+        let count = async |sql: &'static str| -> i64 {
+            let mut tx = workspace_db::begin(&server.pool, &db).await.unwrap();
+            sqlx::query_scalar(sql).fetch_one(&mut *tx).await.unwrap()
+        };
+        let embeddings = "SELECT count(*) FROM search_embeddings";
+        let related = "SELECT count(*) FROM related_entries";
+        for n in 0..ENTRIES {
+            let post = json!({"contentType": "post", "fields": {"title": format!("t{n}"), "slug": format!("s{n}")}});
+            let res = send(&server, "POST", &entries, &root, Some(&post.to_string())).await;
+            let id = res.json_str("id").unwrap_or_else(|| panic!("{}", res.body));
+            let publish = json!({"revision": 1}).to_string();
+            let res = send(&server, "POST", &format!("{entries}/{id}/publish"), &root, Some(&publish)).await;
+            assert_eq!(res.status, 200, "{}", res.body);
+        }
+        work().await;
+        assert_eq!(count(embeddings).await, ENTRIES);
+        assert_eq!(count(related).await, ENTRIES);
+
+        let mut tx = workspace_db::begin(&server.pool, &db).await.unwrap();
+        sqlx::query("DELETE FROM related_entries").execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+        assert!(batch::enqueue(&server.pool, &server.state.keys, ws).await.unwrap());
+        assert!(worker::run_once(&server.state).await.unwrap());
+        assert_eq!(count(related).await, 1);
+        assert_eq!(queued_batches(&server.pool, ws).await, 1);
+        work().await;
+        assert_eq!(count(related).await, ENTRIES);
+        assert_eq!(queued_batches(&server.pool, ws).await, 0);
     })
     .await;
 }

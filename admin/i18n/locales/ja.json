@@ -644,7 +644,11 @@
       "timeout": "時間切れ",
       "http_failed": "HTTPの通信に失敗",
       "response_too_large": "応答が大きすぎる",
-      "http_status": "成功以外の状態コード"
+      "http_status": "成功以外の状態コード",
+      "interrupted": "送信の処理が途中で止まり続けた",
+      "timed_out": "送信の処理が終わらなかった",
+      "panicked": "サーバーの内部エラー",
+      "internal_error": "サーバーの内部エラー"
     },
     "deleteTitle": "Webhookを削除します",
     "deleteDescription": "{url} への送信をやめます。"
@@ -1088,6 +1092,7 @@
     "cancel": "予約を取り消す",
     "failed": "{at} の予約公開は、公開できないまま24時間たったため失敗しました（{reason}）。",
     "failedByEnd": "{at} の予約公開は、公開できないまま公開を終える日時を過ぎたため、公開しませんでした。",
+    "failedByStop": "{at} の予約公開は、公開の処理が途中で止まり続けたため失敗しました。公開するには、予約し直してください。",
     "cancelledByCorrection": "訂正として公開したため、{at} の予約は取り消されました。",
     "errors": {
       "url_taken": "公開URLが、公開中の別の記事と重なっています",
@@ -1096,7 +1101,11 @@
       "cannot_publish": "公開できません",
       "reference_cycle": "親をたどると、この記事に戻ります",
       "reference_too_deep": "この記事か、その下の記事の親が10を超えます",
-      "unpublish_time_passed": "公開できないまま、公開を終える日時を過ぎました"
+      "unpublish_time_passed": "公開できないまま、公開を終える日時を過ぎました",
+      "interrupted": "公開の処理が途中で止まり続けました",
+      "timed_out": "公開の処理が終わりませんでした",
+      "panicked": "サーバーの内部エラーが起きました",
+      "internal_error": "サーバーの内部エラーが起きました"
     }
   },
   "unpublishSchedule": {

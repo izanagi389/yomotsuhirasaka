@@ -333,6 +333,16 @@ pub async fn take_due(
     )))
 }
 
+/// 開いている予約の記事。ロックは掛けず、予約版の中身も読まない。
+pub async fn pending_entry(conn: &mut PgConnection, id: Uuid) -> Result<Option<Uuid>> {
+    Ok(
+        sqlx::query_scalar("SELECT entry_id FROM schedules WHERE id = $1 AND state = 'pending'")
+            .bind(id)
+            .fetch_optional(conn)
+            .await?,
+    )
+}
+
 /// 予約版が、公開のときに計算し直すもの（[`Prepared::recompute`]）か。ロックは掛けない。
 pub async fn needs_recompute(conn: &mut PgConnection, id: Uuid) -> Result<bool> {
     Ok(sqlx::query_scalar(

@@ -302,10 +302,7 @@ pub fn check_config(config: &Config) -> Report {
             "`link_check.check_now_per_hour` must be at least 1",
         ));
     }
-    report.problems.extend(check_jobs(
-        &config.jobs,
-        config.egress.request_timeout_seconds,
-    ));
+    report.problems.extend(check_jobs(&config.jobs));
     if config.search.related_batch_hour_utc > 23 {
         report.problems.push(Problem::fatal(
             "`search.related_batch_hour_utc` must be between 0 and 23",
@@ -832,23 +829,14 @@ fn describe_db_error(e: &sqlx::Error) -> String {
     }
 }
 
-/// ジョブを隠しておく時間の検査。短すぎると、送っている途中のジョブを他のプロセスがやり直す。
-fn check_jobs(jobs: &JobsConfig, egress_timeout_seconds: u32) -> Option<Problem> {
-    let lock = jobs.lock_seconds;
-    if !(MIN_JOB_LOCK_SECONDS..=MAX_JOB_LOCK_SECONDS).contains(&lock) {
-        return Some(Problem::fatal(format!(
+/// ジョブを隠しておく時間の検査。実行している間は延ばし続けるので、外部への送信の上限より短くてもよい（`jobs::lease`）。
+fn check_jobs(jobs: &JobsConfig) -> Option<Problem> {
+    let allowed = MIN_JOB_LOCK_SECONDS..=MAX_JOB_LOCK_SECONDS;
+    (!allowed.contains(&jobs.lock_seconds)).then(|| {
+        Problem::fatal(format!(
             "`jobs.lock_seconds` must be between {MIN_JOB_LOCK_SECONDS} and {MAX_JOB_LOCK_SECONDS}"
-        )));
-    }
-    if lock <= egress_timeout_seconds {
-        // 止めはしない（Q8）。外部への送信が時間いっぱいかかると、同じジョブを2つのプロセスが実行しうる
-        tracing::warn!(
-            "`jobs.lock_seconds` ({lock}) is not longer than `egress.request_timeout_seconds` ({}); \
-             a slow job may be run again by another process",
-            egress_timeout_seconds
-        );
-    }
-    None
+        ))
+    })
 }
 
 #[cfg(test)]
@@ -869,9 +857,9 @@ mod tests {
 
     #[test]
     fn job_lock_seconds_must_be_in_range() {
-        let lock = |lock_seconds| check_jobs(&JobsConfig { lock_seconds }, 30);
+        let lock = |lock_seconds| check_jobs(&JobsConfig { lock_seconds });
         assert!(lock(300).is_none());
-        // 範囲の端は受け付ける。外部への送信の上限より短くても、警告だけで止めない（Q8）
+        // 範囲の端は受け付ける
         assert!(lock(10).is_none());
         assert!(lock(3600).is_none());
         for out in [0, 9, 3601] {

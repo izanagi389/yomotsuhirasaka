@@ -111,8 +111,16 @@ pub struct MetricsConfig {
 #[serde(deny_unknown_fields, default)]
 pub struct JobsConfig {
     /// 取り出したジョブを、他の取り出し手から隠しておく時間（秒）。取り出したプロセスが止まったら、この時間の後に
-    /// 残りのプロセスがやり直す（INV-HA-03）。ジョブ1つの実行にかかる時間より長くする。
+    /// 残りのプロセスがやり直す（INV-HA-03）。実行している間は延ばし続けるので、ジョブの実行にかかる時間より短くてよい。
     pub lock_seconds: u32,
+}
+
+impl JobsConfig {
+    /// 長くかかるジョブが、残りを次のジョブに回すまでの時間。1つのジョブが取り出し手をふさぎ続けず、続けて動かす時間の
+    /// 上限（`jobs::lease::MAX_RUNNING`）にも当たらないように区切る。
+    pub fn slice(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.lock_seconds.into()) / 2
+    }
 }
 
 impl Default for JobsConfig {

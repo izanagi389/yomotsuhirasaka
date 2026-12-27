@@ -7,9 +7,10 @@
 //!   実行中なら、新しく積まない。
 //! - ジョブは、記事のベクトルがあるすべての記事の関連記事を計算し直し、返す一覧（`related::listed`）が変わった記事を
 //!   Webhook（`entries.related_changed`）で知らせる。保存済みのベクトルを使うので、LLMの費用はかからない。
+//!   時間の区切り（`JobsConfig::slice`）が来たら、そこまでの分を知らせ、残りは次のジョブに回す。
 //!   途中で失敗してやり直したときは、前の試行で変わった記事は知らせない（便利のための通知で、一覧は正しく保たれる）。
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -32,6 +33,9 @@ const CHECK_INTERVAL: Duration = Duration::from_secs(300);
 #[serde(rename_all = "camelCase")]
 struct Job {
     workspace_id: Uuid,
+    /// 前のジョブが時間の区切りで止めた所（この記事の次から続ける）。始めからなら nil。
+    #[serde(default)]
+    after: Uuid,
 }
 
 /// ワークスペースの一括計算のジョブを積む。同じワークスペースのジョブが待っている・実行中なら積まずに false。
@@ -45,9 +49,34 @@ pub async fn enqueue<'e>(
         keys,
         Some(workspace_id),
         JOB_KIND,
-        &serde_json::to_vec(&Job { workspace_id })?,
+        &serde_json::to_vec(&Job {
+            workspace_id,
+            after: Uuid::nil(),
+        })?,
         MAX_ATTEMPTS,
-        &format!("{JOB_KIND}:{workspace_id}"),
+        &dedupe_key(workspace_id),
+    )
+    .await
+}
+
+fn dedupe_key(workspace_id: Uuid) -> String {
+    format!("{JOB_KIND}:{workspace_id}")
+}
+
+/// 残りを次のジョブに回す（今のジョブは取り出し済みなので、同じ `dedupe_key` でも別に積まれる）。
+async fn continue_later(pool: &PgPool, keys: &KeyRing, ws: Uuid, after: Uuid) -> Result<()> {
+    jobs::enqueue_debounced(
+        pool,
+        keys,
+        Some(ws),
+        JOB_KIND,
+        &serde_json::to_vec(&Job {
+            workspace_id: ws,
+            after,
+        })?,
+        MAX_ATTEMPTS,
+        &dedupe_key(ws),
+        0.0,
     )
     .await
 }
@@ -112,12 +141,21 @@ pub async fn run(
         return Ok(Outcome::Fail("invalid_payload"));
     };
     let ws = job.workspace_id;
-    let changed = run_workspace(pool, keys, config, ws).await?;
+    let (changed, stopped_at) = run_workspace(pool, keys, config, &job).await?;
+    notify(pool, keys, ws, changed).await?;
+    if let Some(after) = stopped_at {
+        continue_later(pool, keys, ws, after).await?;
+    }
+    Ok(Outcome::Done)
+}
+
+/// 返す一覧が変わった記事を、Webhook で知らせる。
+async fn notify(pool: &PgPool, keys: &KeyRing, ws: Uuid, changed: Vec<Uuid>) -> Result<()> {
     if changed.is_empty() {
-        return Ok(Outcome::Done);
+        return Ok(());
     }
     let Some(db) = workspace_db::lookup(pool, ws).await? else {
-        return Ok(Outcome::Done);
+        return Ok(());
     };
     let mut refs = Vec::with_capacity(changed.len());
     let mut tx = workspace_db::begin(pool, &db).await?;
@@ -127,29 +165,30 @@ pub async fn run(
         }
     }
     tx.commit().await?;
-    webhooks::emit_related_changed(pool, keys, ws, &refs).await?;
-    Ok(Outcome::Done)
+    webhooks::emit_related_changed(pool, keys, ws, &refs).await
 }
 
-/// ワークスペースの関連記事を計算し直し、返す一覧が変わった記事のIDを返す。計算できないワークスペースは空。
-pub async fn run_workspace(
+/// ワークスペースの関連記事を計算し直す（[`related::recompute_all`] の結果を返す）。計算できないワークスペースは空。
+async fn run_workspace(
     pool: &PgPool,
     keys: &KeyRing,
     config: &Config,
-    ws: Uuid,
-) -> Result<Vec<Uuid>> {
+    job: &Job,
+) -> Result<(Vec<Uuid>, Option<Uuid>)> {
+    let time_up = Instant::now() + config.jobs.slice();
+    let ws = job.workspace_id;
     let (Some(applied), Some(db)) = (
         crate::content::applied_schema(pool, ws).await?,
         workspace_db::lookup(pool, ws).await?,
     ) else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), None));
     };
     let setup = crate::workspace_llm::embedding(pool, keys, config, ws).await?;
     let mut tx = workspace_db::begin(pool, &db).await?;
     let serving = switch::serving(setup.as_ref().map(|s| &s.llm), &mut tx).await?;
     tx.commit().await?;
     let (Some(s), Some(vs)) = (serving, super::vector_schema(pool).await?) else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), None));
     };
     related::recompute_all(
         pool,
@@ -158,6 +197,8 @@ pub async fn run_workspace(
         &vs,
         &s.embedding_model,
         s.embedding_dimensions,
+        job.after,
+        time_up,
     )
     .await
 }

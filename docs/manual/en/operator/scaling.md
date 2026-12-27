@@ -1,4 +1,4 @@
-<!-- source-sha256: fdb915eb74f75edcc952da4f8393b43cc988a6e8b947c7b1093557a778f778eb -->
+<!-- source-sha256: c9cbd36cbd19bcc27c17c860be5c999af2df352f5ada99c2a19a72b11c5de953 -->
 # Running several processes
 
 One instance (one DB) can run as several CMS processes. If one process stops, the remaining ones keep the delivery API and the admin API available.
@@ -56,7 +56,7 @@ yomi.example.com {
 | Item | How it works |
 |---|---|
 | Rate limits | The total of all processes is counted in the DB. If the DB cannot be reached, requests are refused with 503 rather than let through uncounted |
-| Jobs (webhooks, email, recalculation and so on) | The workers of any process can run them. Two processes never run the same job at the same time, as long as one run does not take longer than `lock_seconds` in `[jobs]`. Across all processes, at most two jobs run at the same time for one workspace, and at most three for one organization when two or more organizations have workspaces |
+| Jobs (webhooks, email, recalculation and so on) | The workers of any process can run them. A running job stays reserved for as long as it runs, so other processes do not start the same job even if it is slow (runs can overlap briefly if a process is paused or loses its database connection). A job that runs for more than one hour is stopped and tried again. Across all processes, at most two jobs run at the same time for one workspace, and at most three for one organization when two or more organizations have workspaces |
 | Periodic tasks (deleting old records, exporting the audit log, detecting sudden increases, scheduling the batch calculation of related entries, link and source checks) | Only one process does each round |
 | Real-time updates in the admin UI | They go through the DB and reach people connected to any process |
 
@@ -71,7 +71,7 @@ The following limits are per process. The limit for the whole instance grows wit
 
 ## When a process stops
 
-- Jobs that the stopped process was running are run again by the remaining processes after `lock_seconds` in `[jobs]` (300 seconds by default) has passed ([Configuration file](config.md#jobs-jobs)).
+- Jobs that the stopped process was running are run again by the remaining processes after `lock_seconds` in `[jobs]` (300 seconds by default) has passed ([Configuration file](config.md#jobs-jobs)). If processes keep stopping while running the same job, it is given up after a number of attempts that depends on the kind of job, and recorded as failed.
 - **If a process stops right after sending a webhook but before recording it, the same event may be sent again.** On the receiving side, remove duplicates by the event ID (which is covered by the signature).
 
 ## Metrics

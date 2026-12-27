@@ -470,15 +470,7 @@ pub async fn run(state: &AppState, payload: &[u8], attempts: i32) -> anyhow::Res
         Err(_) => "cannot_publish",
     };
     if elapsed >= scheduling::GIVE_UP_AFTER_SECONDS {
-        let failed =
-            fail_publish_schedule(&mut tx, &db, entry_id, job.schedule_id, failure).await?;
-        admin_unpublish_schedule::cancel_if_idle(&mut tx, &db, entry_id, None).await?;
-        let entry = webhooks::entry_ref(&mut tx, entry_id).await?;
-        tx.commit().await?;
-        if failed && let Some(entry) = entry {
-            let event = ScheduleEvent::Cancelled { reason: "failed" };
-            webhooks::emit_schedule(&state.pool, &state.keys, ws, &entry, event).await?;
-        }
+        give_up(state, &db, tx, entry_id, job.schedule_id, failure).await?;
         return Ok(Outcome::Done);
     }
     // 次にやり直す時刻は、ジョブのやり直しの間隔と同じ
@@ -491,6 +483,45 @@ pub async fn run(state: &AppState, payload: &[u8], attempts: i32) -> anyhow::Res
     .await?;
     tx.commit().await?;
     Ok(Outcome::Retry(failure))
+}
+
+/// 予約を失敗にして確定し、Webhook で知らせる。
+async fn give_up(
+    state: &AppState,
+    db: &workspace_db::WorkspaceDb,
+    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    entry_id: Uuid,
+    schedule_id: Uuid,
+    failure: &str,
+) -> anyhow::Result<()> {
+    let failed = fail_publish_schedule(&mut tx, db, entry_id, schedule_id, failure).await?;
+    admin_unpublish_schedule::cancel_if_idle(&mut tx, db, entry_id, None).await?;
+    let entry = webhooks::entry_ref(&mut tx, entry_id).await?;
+    tx.commit().await?;
+    if failed && let Some(entry) = entry {
+        let event = ScheduleEvent::Cancelled { reason: "failed" };
+        webhooks::emit_schedule(&state.pool, &state.keys, db.workspace_id, &entry, event).await?;
+    }
+    Ok(())
+}
+
+/// もうやり直さないジョブの予約がまだ開いていれば、失敗にする。
+pub async fn given_up(state: &AppState, payload: &[u8], reason: &str) -> anyhow::Result<()> {
+    let Ok(job) = serde_json::from_slice::<Job>(payload) else {
+        return Ok(());
+    };
+    let Some(db) = workspace_db::lookup(&state.pool, job.workspace_id).await? else {
+        return Ok(());
+    };
+    let mut tx = workspace_db::begin(&state.pool, &db).await?;
+    let Some(entry_id) = scheduling::pending_entry(&mut tx, job.schedule_id).await? else {
+        return Ok(());
+    };
+    // 予約に触れる前に記事をロックする（ロックの順をそろえる）。削除した記事の予約は、削除のときに取り消されている
+    if !unpublish_schedule::lock(&mut tx, entry_id).await? {
+        return Ok(());
+    }
+    give_up(state, &db, tx, entry_id, job.schedule_id, reason).await
 }
 
 /// 予約を失敗にし、監査ログに残す（呼び出し側のトランザクションの中で）。もう閉じていれば false。

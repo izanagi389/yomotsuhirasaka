@@ -326,6 +326,17 @@ pub fn parse(reply: &str, fragments: usize) -> Vec<(usize, String)> {
     out
 }
 
+/// もうやり直さないジョブの結果が実行中のままなら、失敗にする（画面から始め直せるように）。
+pub async fn given_up(state: &AppState, payload: &[u8]) -> Result<()> {
+    let Ok(p) = serde_json::from_slice::<Payload>(payload) else {
+        return Ok(());
+    };
+    let Some(db) = workspace_db::lookup(&state.pool, p.workspace_id).await? else {
+        return Ok(());
+    };
+    finish(&state.pool, &db, &p, "failed", None, &[]).await
+}
+
 /// ジョブ: 矛盾の検知を1回行う。失敗は結果の `failed` に残し、やり直さない（編集者が始め直せる）。
 pub async fn run(state: &AppState, payload: &[u8]) -> Result<Outcome> {
     let Ok(p) = serde_json::from_slice::<Payload>(payload) else {

@@ -644,7 +644,11 @@
       "timeout": "Timed out",
       "http_failed": "HTTP exchange failed",
       "response_too_large": "Response too large",
-      "http_status": "Non-success status code"
+      "http_status": "Non-success status code",
+      "interrupted": "Sending kept stopping partway",
+      "timed_out": "Sending did not finish",
+      "panicked": "Internal server error",
+      "internal_error": "Internal server error"
     },
     "deleteTitle": "Delete the webhook",
     "deleteDescription": "Stops sending to {url}."
@@ -1088,6 +1092,7 @@
     "cancel": "Cancel the schedule",
     "failed": "The publication scheduled for {at} failed after 24 hours of retrying ({reason}).",
     "failedByEnd": "The publication scheduled for {at} did not happen because the end of publication passed before it could be published.",
+    "failedByStop": "The publication scheduled for {at} failed because the process kept stopping partway. Schedule again to publish it.",
     "cancelledByCorrection": "The publication scheduled for {at} was cancelled because a correction was published.",
     "errors": {
       "url_taken": "Another published entry uses the same URL",
@@ -1096,7 +1101,11 @@
       "cannot_publish": "Cannot publish",
       "reference_cycle": "Following the parents leads back to this entry",
       "reference_too_deep": "This entry or an entry under it would have more than 10 parents",
-      "unpublish_time_passed": "The end of publication passed before it could be published"
+      "unpublish_time_passed": "The end of publication passed before it could be published",
+      "interrupted": "Publishing kept stopping partway",
+      "timed_out": "Publishing did not finish",
+      "panicked": "An internal server error occurred",
+      "internal_error": "An internal server error occurred"
     }
   },
   "unpublishSchedule": {

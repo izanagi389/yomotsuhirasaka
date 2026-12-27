@@ -38,7 +38,7 @@ Nuxt モジュールを使うなら、受け口は [モジュールが持って�
 
 次の2つは、本文の形が違います。`entryId` などは一番上の階層にありません。
 
-- `entries.related_changed`: `type`、`workspaceId`、`runId`（1回の計算ごとの ID。分けて送ったものはすべて同じ）、`part` と `parts`（何通目か、全部で何通か）、`entries`（`entryId`、`translationGroupId`、`locale`、あれば `url` の配列）。
+- `entries.related_changed`: `type`、`workspaceId`、`runId`（1回の計算ごとの ID。分けて送ったものはすべて同じ。記事が多く、計算を何回かに区切ったときは、区切りごとに別の ID になります）、`part` と `parts`（何通目か、全部で何通か）、`entries`（`entryId`、`translationGroupId`、`locale`、あれば `url` の配列）。
 - `webhook.test`: `type` と `workspaceId` だけ。
 
 ## 署名の書式
