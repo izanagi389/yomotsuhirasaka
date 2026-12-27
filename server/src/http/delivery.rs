@@ -53,7 +53,7 @@ use crate::content::publishing::Scripts;
 use crate::delivery::data;
 use crate::delivery::names::{ANSWER_FIELD, ANSWER_STREAM_FIELD, SEARCH_FIELD};
 use crate::delivery::queries;
-use crate::delivery::schema::{QueryLimits, RequestData};
+use crate::delivery::schema::{QueryLimits, RequestData, ResponseMeter};
 use crate::rate_limit::{AnswerLimited, Subject};
 use crate::script::Host;
 use crate::workspace_db::{self, WorkspaceDb};
@@ -537,6 +537,7 @@ async fn execute(
         db: Some(db.clone()),
         resolved: std::sync::atomic::AtomicUsize::default(),
         max_resolved: state.config.delivery.max_resolved_entries,
+        response: ResponseMeter::new(state.config.delivery.max_response_bytes),
     });
     let request = async_graphql::Request::new(query)
         .variables(async_graphql::Variables::from_json(variables))
@@ -546,12 +547,15 @@ async fn execute(
     // 上限を少し過ぎても結果が返ることがある）
     let deadline =
         tokio::time::Instant::now() + Duration::from_secs(state.config.delivery.max_query_seconds);
-    let response = match tokio::time::timeout_at(deadline, schema.execute(request)).await {
+    let execution = data.response.watch(schema.execute(request));
+    let response = match tokio::time::timeout_at(deadline, execution).await {
         Ok(r) if tokio::time::Instant::now() < deadline => r,
         _ => {
             return Err(query_timeout());
         }
     };
+    // 応答の大きさの上限。途中まで返すことはしない。組み立てている間に超えたら、実行ごと捨てている
+    let response = response.ok_or_else(response_too_large)?;
     if let Some(tx) = data.tx.lock().await.take() {
         tx.rollback().await.map_err(anyhow::Error::from)?;
     }
@@ -563,13 +567,9 @@ async fn execute(
         ));
     }
     let body = serde_json::to_vec(&response).map_err(anyhow::Error::from)?;
-    // 応答の大きさの上限。途中まで返すことはしない
+    // 組み立てながら数えるのは下限なので、正確な大きさも確かめる
     if body.len() > state.config.delivery.max_response_bytes {
-        return Err(ApiError::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "response_too_large",
-            "The response is larger than this server allows. Request fewer entries or fields.",
-        ));
+        return Err(response_too_large());
     }
     let mut res = (StatusCode::OK, body).into_response();
     let h = res.headers_mut();
@@ -591,6 +591,14 @@ async fn execute(
     };
     h.insert(header::CACHE_CONTROL, cache);
     Ok(res)
+}
+
+fn response_too_large() -> ApiError {
+    ApiError::new(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "response_too_large",
+        "The response is larger than this server allows. Request fewer entries or fields.",
+    )
 }
 
 /// 訪問者の識別子の長さの上限（文字）。
@@ -659,6 +667,7 @@ fn answer_stream(
         db: None,
         resolved: std::sync::atomic::AtomicUsize::default(),
         max_resolved: usize::MAX,
+        response: ResponseMeter::new(usize::MAX),
     });
     let request = async_graphql::Request::new(query)
         .variables(async_graphql::Variables::from_json(variables))
