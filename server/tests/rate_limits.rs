@@ -94,6 +94,52 @@ async fn windows_restart_and_expired_counters_are_swept() {
     .await;
 }
 
+/// 全体の中の取り分は、全体と同じ区切りで数える。断った試行は、全体も取り分も減らさない。
+#[tokio::test]
+async fn a_share_follows_the_window_of_the_whole() {
+    with_scratch(|app, migration| async move {
+        let server = start(config(&app, &migration)).await;
+        let limiter = RateLimiter::new(server.pool.clone());
+        let whole = (Subject::AccountMail(Uuid::new_v4()), 4);
+        let (a, b) = (
+            (Subject::AccountMailWorkspace(Uuid::new_v4()), 3),
+            (Subject::AccountMailWorkspace(Uuid::new_v4()), 3),
+        );
+        let shift = |sql: &'static str| {
+            let pool = server.pool.clone();
+            async move { sqlx::query(sql).execute(&pool).await.unwrap() }
+        };
+        assert!(limiter.check_within(whole, b).await.unwrap().is_ok());
+        // 全体の区切りの途中で始めても、取り分の区切りは全体と同時に終わる
+        shift("UPDATE yomi.rate_limits SET expires_at = now() + interval '10 minutes'").await;
+        for _ in 0..3 {
+            assert!(limiter.check_within(whole, a).await.unwrap().is_ok());
+        }
+        for _ in 0..3 {
+            let wait = limiter.check_within(whole, a).await.unwrap().unwrap_err();
+            assert!((1..=600).contains(&wait), "{wait}");
+            // 全体が埋まっている間に断られた試行は、取り分に数えない
+            assert!(limiter.check_within(whole, b).await.unwrap().is_err());
+        }
+        let (rows, windows, counted): (i64, i64, i64) = sqlx::query_as(
+            "SELECT count(*), count(DISTINCT expires_at), sum(count)::bigint FROM yomi.rate_limits",
+        )
+        .fetch_one(&server.pool)
+        .await
+        .unwrap();
+        assert_eq!((rows, windows, counted), (3, 1, 8));
+
+        // 全体の区切りが変わると、取り分もそろって数え直す
+        shift("UPDATE yomi.rate_limits SET expires_at = now() - interval '1 second'").await;
+        for _ in 0..3 {
+            assert!(limiter.check_within(whole, a).await.unwrap().is_ok());
+        }
+        assert!(limiter.check_within(whole, a).await.unwrap().is_err());
+        assert!(limiter.check_within(whole, b).await.unwrap().is_ok());
+    })
+    .await;
+}
+
 // 訪問者の識別子。DBに書かれていないことを確かめるため、ハッシュに偶然含まれない長さにする
 // （2文字では、32バイトのハッシュに偶然同じ並びが現れてテストがときどき落ちた）
 const VISITOR_1: &str = "visitor-identifier-1";

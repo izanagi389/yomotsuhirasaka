@@ -37,6 +37,9 @@ export function validServerConfigFromEnv(): ServerConfig {
     // 舞台の準備のログインは同じ接続元（127.0.0.1）に集まる。接続元ごとのログインの回数はDBで全プロセスの合計を数えるので
     // （INV-HA-01）、同じDBを使うどのサーバーでも上限を大きくする（回数制限を確かめるテストは、接続元を名乗るか、上限を指定する）
     loginAttemptsPerIpPerMinute: 100_000,
+    // 舞台の準備の招待も、同じ組織（初めからある組織）に集まる。組織ごとの数はDBで数えるので、同じように上限を大きくする
+    // （上限そのものは、サーバー側のテスト server/tests/account_mail_limit.rs で確かめる）
+    accountMailsPerOrganizationPerHour: 100_000,
     // 擬似LLM（global-setup.ts が起動する。テストの実行環境のアドレスなので、上の例外で http も届く）
     ...(process.env["YOMI_TEST_MOCK_LLM_URL"] ? { llm: stageLlm(process.env["YOMI_TEST_MOCK_LLM_URL"]) } : {}),
   };
@@ -115,7 +118,12 @@ export function renderConfig(config: ServerConfig, listen: string, mediaRoot?: s
   if (config.encryptionKeyFile !== null) lines.push(`encryption_key_file = ${tomlString(config.encryptionKeyFile)}`);
   lines.push("", "[database]", `url = ${tomlString(db.url)}`, `password = ${tomlString(db.password)}`);
   lines.push("", "[migration_database]", `url = ${tomlString(migration.url)}`, `password = ${tomlString(migration.password)}`);
-  if (config.loginAttemptsPerIpPerMinute !== undefined) lines.push("", "[limits]", `login_attempts_per_ip_per_minute = ${config.loginAttemptsPerIpPerMinute}`);
+  const limits: string[] = [];
+  if (config.loginAttemptsPerIpPerMinute !== undefined) limits.push(`login_attempts_per_ip_per_minute = ${config.loginAttemptsPerIpPerMinute}`);
+  if (config.accountMailsPerOrganizationPerHour !== undefined) {
+    limits.push(`account_mails_per_organization_per_hour = ${config.accountMailsPerOrganizationPerHour}`);
+  }
+  if (limits.length > 0) lines.push("", "[limits]", ...limits);
   // メールの送信: テスト環境の準備が起動したSMTPの受け手（ループバックなので暗号化なし）
   const smtpPort = process.env["YOMI_TEST_SMTP_PORT"];
   if (smtpPort) lines.push("", "[smtp]", `host = "127.0.0.1"`, `port = ${Number(smtpPort)}`, `security = "none"`, `from = "CMS <yomi@inv.test>"`);

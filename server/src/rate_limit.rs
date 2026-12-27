@@ -4,8 +4,10 @@
 //! 数えた回数の正本はDBの `yomi.rate_limits` に置き、プロセスをまたいで合計で数える（INV-HA-01）。1回のリクエストで
 //! 1回、DBの数えを1つ進める。区切り（1分・1時間・1日）は、最初に数えたときから始まる。
 //!
-//! - 数えるもののキーには必ずワークスペースIDを含めるので、あるワークスペースが上限に達しても、他のワークスペースは
+//! - ワークスペースの操作を数えるキーには必ずワークスペースIDを含めるので、あるワークスペースが上限に達しても、他のワークスペースは
 //!   制限されない（INV-TEN-03）。DBには、数えるものを並べた値のハッシュだけを書く（訪問者の識別子やIPアドレスは書かない）。
+//!   例外は、招待とリセットのメール（[`Subject::AccountMail`]）。ワークスペースを増やして上限を増やせないよう、組織でも数え、
+//!   1つのワークスペースの分はその一部に抑える（`http::account_mail`）。
 //! - プロセスのメモリには「区切りの終わりまで上限に達している」ことだけを写しとして持ち、その間はDBに問い合わせずに断る。
 //!   写しは断る方向にしか働かないので、古くても上限より多くは通さない。
 //! - DBに届かず数えられないときは、数えずに通すのではなく断る（呼ぶ側が 503 にする）。
@@ -64,13 +66,17 @@ pub enum Subject {
     MediaIp(IpAddr),
     /// ワークスペースごとの、リンクの見張りを今すぐ始める操作の回数（1時間あたり）。
     LinkCheckNow(Uuid),
+    /// 組織ごとの、管理者が送る招待とリセットのメールの数（1時間あたり）。
+    AccountMail(Uuid),
+    /// そのうち、1つのワークスペースの管理者が送る数（1時間あたり）。
+    AccountMailWorkspace(Uuid),
 }
 
 impl Subject {
     fn window(&self) -> Duration {
         match self {
             Self::Visitor { day: true, .. } => DAY,
-            Self::LinkCheckNow(_) => HOUR,
+            Self::LinkCheckNow(_) | Self::AccountMail(_) | Self::AccountMailWorkspace(_) => HOUR,
             _ => MINUTE,
         }
     }
@@ -107,7 +113,9 @@ impl Subject {
             | Self::AdminUser(a)
             | Self::AdminWorkspace(a)
             | Self::QueryRegistration(a)
-            | Self::LinkCheckNow(a) => h.update(a.as_bytes()),
+            | Self::LinkCheckNow(a)
+            | Self::AccountMail(a)
+            | Self::AccountMailWorkspace(a) => h.update(a.as_bytes()),
             Self::Visitor {
                 workspace,
                 visitor,
@@ -141,6 +149,8 @@ impl Subject {
             Self::MediaIp(_) => 12,
             Self::AdminEntranceUser { .. } => 13,
             Self::LinkCheckNow(_) => 14,
+            Self::AccountMail(_) => 15,
+            Self::AccountMailWorkspace(_) => 16,
         }
     }
 }
@@ -190,6 +200,22 @@ const COUNT: &str = "INSERT INTO yomi.rate_limits AS r (key, expires_at, count)
          expires_at = CASE WHEN r.expires_at <= now() THEN EXCLUDED.expires_at ELSE r.expires_at END
      RETURNING count, GREATEST(extract(epoch FROM r.expires_at - now())::float8, 0)";
 
+/// 全体の行を、進めずに用意してロックする（区切りが終わっていれば0から）。返すのは、数えた回数と区切りの残りの秒数。
+const OPEN_WHOLE: &str = "INSERT INTO yomi.rate_limits AS r (key, expires_at, count)
+     VALUES ($1, now() + make_interval(secs => $2), 0)
+     ON CONFLICT (key) DO UPDATE SET
+         count = CASE WHEN r.expires_at <= now() THEN 0 ELSE r.count END,
+         expires_at = CASE WHEN r.expires_at <= now() THEN EXCLUDED.expires_at ELSE r.expires_at END
+     RETURNING count, GREATEST(extract(epoch FROM r.expires_at - now())::float8, 0)";
+
+/// 取り分の行を、進めずに用意する。区切りの終わりは全体と同じにし、違っていれば（全体が次の区切りに移った）0から数える。
+const OPEN_PART: &str = "INSERT INTO yomi.rate_limits AS r (key, expires_at, count)
+     SELECT $1, w.expires_at, 0 FROM yomi.rate_limits w WHERE w.key = $2
+     ON CONFLICT (key) DO UPDATE SET
+         count = CASE WHEN r.expires_at = EXCLUDED.expires_at THEN r.count ELSE 0 END,
+         expires_at = EXCLUDED.expires_at
+     RETURNING count";
+
 /// メモリの写し（上限に達している数えと、その区切りの終わり）。
 struct Blocked {
     until: HashMap<[u8; 32], Instant>,
@@ -237,6 +263,50 @@ impl RateLimiter {
         } else {
             Ok(())
         })
+    }
+
+    /// 全体（`whole`）と、その中の1つの取り分（`part`）の両方に収まるときだけ、両方を1つ進める。
+    ///
+    /// - 取り分は、全体と同じ区切りで数える。別々に区切ると、取り分だけが先に数え直しになり、1つで全体を使い切れる。
+    /// - 断ったときは、どちらも進めない（断られた試行で、ほかの分や、次の試行の分を減らさない）。
+    pub async fn check_within(
+        &self,
+        (whole, whole_limit): (Subject, u32),
+        (part, part_limit): (Subject, u32),
+    ) -> Result<Result<(), u64>> {
+        let (whole_key, part_key) = (whole.digest(), part.digest());
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .context("begin counting toward a shared rate limit")?;
+        // 全体の行のロックで、同じ全体を数える処理を1つずつにする
+        let (used, remaining): (i64, f64) = sqlx::query_as(OPEN_WHOLE)
+            .bind(&whole_key[..])
+            .bind(whole.window().as_secs_f64())
+            .fetch_one(&mut *tx)
+            .await
+            .context("read a shared rate limit")?;
+        let part_used: i64 = sqlx::query_scalar(OPEN_PART)
+            .bind(&part_key[..])
+            .bind(&whole_key[..])
+            .fetch_one(&mut *tx)
+            .await
+            .context("read the share of a rate limit")?;
+        if used >= i64::from(whole_limit) || part_used >= i64::from(part_limit) {
+            let remaining = Duration::try_from_secs_f64(remaining).unwrap_or_default();
+            return Ok(Err(retry_after(remaining)));
+        }
+        sqlx::query("UPDATE yomi.rate_limits SET count = count + 1 WHERE key IN ($1, $2)")
+            .bind(&whole_key[..])
+            .bind(&part_key[..])
+            .execute(&mut *tx)
+            .await
+            .context("count toward a shared rate limit")?;
+        tx.commit()
+            .await
+            .context("commit a shared rate limit count")?;
+        Ok(Ok(()))
     }
 
     /// このプロセスが上限に達していると知っていれば、次に試せるまでの秒数（数えない。DBにも問い合わせない）。
@@ -330,11 +400,15 @@ fn retry_after(remaining: Duration) -> u64 {
 }
 
 /// 期限の切れた数えを消す（常駐の片付けの処理から呼ぶ）。
+/// 数えている途中の行は飛ばす（2行をロックする [`RateLimiter::check_within`] と待ち合わない）。
 pub async fn sweep(pool: &PgPool) -> Result<u64> {
-    let done = sqlx::query("DELETE FROM yomi.rate_limits WHERE expires_at <= now()")
-        .execute(pool)
-        .await
-        .context("remove expired rate limit counters")?;
+    let done = sqlx::query(
+        "DELETE FROM yomi.rate_limits WHERE key IN (
+             SELECT key FROM yomi.rate_limits WHERE expires_at <= now() FOR UPDATE SKIP LOCKED)",
+    )
+    .execute(pool)
+    .await
+    .context("remove expired rate limit counters")?;
     Ok(done.rows_affected())
 }
 
@@ -362,6 +436,9 @@ mod tests {
             Subject::Workspace(a),
             Subject::AdminWorkspace(a),
             Subject::QueryRegistration(a),
+            Subject::LinkCheckNow(a),
+            Subject::AccountMail(a),
+            Subject::AccountMailWorkspace(a),
             Subject::AdminUser(k),
             Subject::AdminEntranceUser {
                 organization: a,

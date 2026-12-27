@@ -1235,6 +1235,8 @@ export interface ServerConfig {
    * テストの舞台のCMSでは、接続元を名乗らないログイン（舞台の準備など）が同じアドレスに集まるので大きくする。
    */
   loginAttemptsPerIpPerMinute?: number;
+  /** 組織ごとの、1時間あたりに管理者が送れる招待とリセットのメールの上限（`limits.account_mails_per_organization_per_hour`）。省略時は既定値。 */
+  accountMailsPerOrganizationPerHour?: number;
   /** 共有キャッシュを許すか（Q125）。 */
   sharedCache?: boolean;
   /** 出口のプロキシ（Q128）。 */

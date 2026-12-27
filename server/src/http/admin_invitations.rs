@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::AppState;
+use super::account_mail::{self, Sender};
 use super::error::ApiError;
 use super::extract::{AuthSession, ClientIp, JsonBody, check_origin, require_cookie_session};
 use crate::access::{self, Role};
@@ -154,6 +155,11 @@ pub async fn send_invitation(
     email: &str,
     place: mail::InvitationPlace<'_>,
 ) -> Result<Sent, ApiError> {
+    let sender = match target.workspace {
+        Some((ws, _)) => Sender::Workspace(ws),
+        None => Sender::Organization(target.organization_id),
+    };
+    account_mail::count(state, current, sender).await?;
     let mut tx = state.pool.begin().await.map_err(anyhow::Error::from)?;
     let created = invitations::create(
         &mut tx,
