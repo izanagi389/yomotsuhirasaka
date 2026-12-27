@@ -157,7 +157,7 @@ pub async fn put_schedule(
     }
     let db = db(&state, ws).await?;
     crate::signing::ensure(&state.pool, &state.keys, ws).await?;
-    let _hook_slot = state.hook_slot().await?;
+    let _hook_slot = state.hook_slot(ws).await?;
     // 公開の終了の日時を過ぎて、まだ非公開にしていなければ、先に終わらせる（終わった予約が、新しい予約を失敗にしないように）
     admin_unpublish_schedule::finish(&state, &db, id).await?;
     let mut tx = workspace_db::begin(&state.pool, &db).await?;
@@ -402,9 +402,12 @@ pub async fn run(state: &AppState, payload: &[u8], attempts: i32) -> anyhow::Res
     let recompute = scheduling::needs_recompute(&mut tx, job.schedule_id).await?;
     tx.commit().await?;
     let _hook_slot = if recompute {
-        match state.hook_slot().await {
+        match state.hook_slot(ws).await {
             Ok(permit) => Some(permit),
-            Err(_) => return Ok(Outcome::Retry("server_busy")),
+            Err(e) if e.status == axum::http::StatusCode::SERVICE_UNAVAILABLE => {
+                return Ok(Outcome::Retry("server_busy"));
+            }
+            Err(_) => return Ok(Outcome::Retry("internal_error")),
         }
     } else {
         None

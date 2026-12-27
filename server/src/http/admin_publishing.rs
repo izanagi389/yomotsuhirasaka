@@ -34,7 +34,9 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use super::AppState;
-use super::admin_entries::{db, invalid, parse, readable, reader, revision_conflict, writable};
+use super::admin_entries::{
+    db, editor, invalid, parse, readable, reader, revision_conflict, writable,
+};
 use super::admin_unpublish_schedule::{self, Change};
 use super::error::ApiError;
 use super::extract::{AuthSession, JsonBody};
@@ -278,7 +280,7 @@ pub async fn publish(
     let db = db(&state, ws).await?;
     // 署名の鍵がなければ作る（公開のトランザクションの中では作らない）
     crate::signing::ensure(&state.pool, &state.keys, ws).await?;
-    let _hook_slot = state.hook_slot().await?;
+    let _hook_slot = state.hook_slot(ws).await?;
     let mut tx = workspace_db::begin(&state.pool, &db).await?;
     // 使っている鍵を読んで共有のロックを掛ける（公開の途中で入れ替えさせない）
     let signer = crate::signing::locked(&mut tx, &db, &state.keys, ws).await?;
@@ -503,10 +505,11 @@ pub async fn publish_check(
     Path((ws, id)): Path<(String, String)>,
 ) -> Result<Json<PublishCheck>, ApiError> {
     let (ws, id) = (parse(&ws)?, parse(&id)?);
-    reader(&state, &current, ws).await?;
+    // フックの枠を使うので、読むだけの人には実行させない（2026-12-27、持ち主の判断）
+    editor(&state, &current, ws).await?;
     let applied = readable(&state, ws).await?;
     let db = db(&state, ws).await?;
-    let _hook_slot = state.hook_slot().await?;
+    let _hook_slot = state.hook_slot(ws).await?;
     let mut tx = workspace_db::begin(&state.pool, &db).await?;
     let scripts = Scripts {
         engine: &state.scripts,

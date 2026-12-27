@@ -271,6 +271,17 @@ async fn publish_check_reports_what_publishing_would_record() {
         let entry = format!("{entries}/{id}");
         let check_path = format!("{entry}/publish-check");
         assert_eq!(get(&server, &check_path, &outsider).await.status, 404);
+        // フックを動かすので、記事を編集できない人には実行させない。執筆者は使える
+        for (email, role, status) in [
+            ("viewer@example.test", "viewer", 403),
+            ("author@example.test", "author", 200),
+        ] {
+            create_user(&server.pool, email, false).await;
+            add_member(&server, ws, email, role).await;
+            let member = login(&server, email, PASSWORD).await;
+            let res = get(&server, &check_path, &member).await;
+            assert_eq!(res.status, status, "{role}: {}", res.body);
+        }
         let c = parse(&get(&server, &check_path, &editor).await);
         assert_eq!(c["revision"], revision(&server, &entry, &editor).await);
         assert_eq!(c["problems"], json!(["fields.slug: required to publish"]));

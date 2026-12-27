@@ -1,4 +1,4 @@
-<!-- source-sha256: b447857b2e1d44f7e164f60e358422c0267c1db545b016d2a2c83031f3e8430c -->
+<!-- source-sha256: bb11fe864787b90d142d7bac105dec2dbe65ea830ed78847e3719c13c2e67a14 -->
 # Running several processes
 
 One instance (one DB) can run as several CMS processes. If one process stops, the remaining ones keep the delivery API and the admin API available.
@@ -56,7 +56,7 @@ yomi.example.com {
 | Item | How it works |
 |---|---|
 | Rate limits | The total of all processes is counted in the DB. If the DB cannot be reached, requests are refused with 503 rather than let through uncounted |
-| Jobs (webhooks, email, recalculation and so on) | The workers of any process can run them. Two processes never run the same job at the same time, as long as one run does not take longer than `lock_seconds` in `[jobs]` |
+| Jobs (webhooks, email, recalculation and so on) | The workers of any process can run them. Two processes never run the same job at the same time, as long as one run does not take longer than `lock_seconds` in `[jobs]`. Across all processes, at most two jobs run at the same time for one workspace, and at most three for one organization when two or more organizations have workspaces |
 | Periodic tasks (deleting old records, exporting the audit log, detecting sudden increases, scheduling the batch calculation of related entries, link and source checks) | Only one process does each round |
 | Real-time updates in the admin UI | They go through the DB and reach people connected to any process |
 
@@ -65,6 +65,7 @@ yomi.example.com {
 The following limits are per process. The limit for the whole instance grows with the number of processes.
 
 - The number of requests processed at the same time (`limits.max_concurrent_requests`), the number of queries run at the same time, and the numbers of media files served and images converted at the same time.
+- The number of publishes, schedulings, publish checks and imports running at the same time: at most four in total, and at most three for one organization when two or more organizations have workspaces. Imports are limited to one per organization.
 - **DB connections**: One process uses up to 17 (16 for normal processing, 1 for migrations and creating roles). Check that `max_connections` in PostgreSQL (100 in the official image) is greater than `number of processes × 17` plus other connections such as backups.
 
 ## When a process stops

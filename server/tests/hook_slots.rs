@@ -1,6 +1,7 @@
 //! フックを動かす処理の枠と、関数を待つ間のDBの接続の結合テスト。
 //!
 //! - 公開などの、接続を持ったまま関数を動かす処理は、枠が空かなければ、接続を取らずに断る。
+//! - 組織が2つ以上あるときは、1つの組織が枠を使い切れない。取り込みは、1つの組織で同時に1件まで。
 //! - 下書きの保存とプレビューは、関数が終わるのを待つ間、接続を持たない（1つのワークスペースの遅い関数で、
 //!   全体で共有する接続のプールを使い切らせない）。
 //!
@@ -9,6 +10,7 @@
 mod common;
 
 use common::content::*;
+use common::organizations::{create_org, create_ws_in};
 use common::server::*;
 use common::with_scratch;
 use serde_json::{Value, json};
@@ -175,12 +177,130 @@ async fn publishing_is_refused_when_no_hook_slot_is_free() {
         let id = res.json_str("id").unwrap();
         let publish = format!("{entries}/{id}/publish");
 
-        let all = server.state.hook_slots.acquire_many(4).await.unwrap();
+        // 組織が1つだけなら、1つの組織ですべての枠を使える
+        let mut all = Vec::new();
+        for _ in 0..4 {
+            all.push(server.state.hook_slot(ws).await.unwrap());
+        }
         let res = send(&server, "POST", &publish, &root, Some(r#"{"revision":1}"#)).await;
         assert_eq!((res.status, res.json_str("error").as_deref()), (503, Some("server_busy")), "{}", res.body);
         drop(all);
         let res = send(&server, "POST", &publish, &root, Some(r#"{"revision":1}"#)).await;
         assert!(res.status < 300, "{}", res.body);
+    })
+    .await;
+}
+
+async fn api_key(server: &Server, root: &Login, ws: uuid::Uuid) -> String {
+    let path = format!("/api/admin/workspaces/{ws}/api-keys");
+    let scopes = r#"{"scopes":["read","register"]}"#;
+    let res = send(server, "POST", &path, root, Some(scopes)).await;
+    assert_eq!(res.status, 201, "{}", res.body);
+    res.json_str("key").unwrap()
+}
+
+/// 1つの組織が、複数のワークスペースを使っても、ほかの組織の分の枠は残る（13-security.md「組織ごとの上限」）。
+#[tokio::test]
+async fn one_organization_cannot_take_every_slot() {
+    with_scratch(|app, migration| async move {
+        let server = start(config(&app, &migration)).await;
+        let (root, token) = root_with_deploy_token(&server).await;
+        let res = deploy(&server, &token, "blog", &blog_manifest(), "").await;
+        assert_eq!(res.status, 200, "{}", res.body);
+        let first = workspace_with_template(&server, &root, "A", "blog").await;
+        let second = workspace_with_template(&server, &root, "B", "blog").await;
+        let org = create_org(&server, &root, "other", "{}").await;
+        let res = create_ws_in(&server, &root, org, "C").await;
+        assert_eq!(res.status, 201, "{}", res.body);
+        let other = res.json_str("id").unwrap().parse().unwrap();
+
+        // フックの枠（全体で4つ）
+        let state = &server.state;
+        let mut held = Vec::new();
+        for ws in [first, second, first] {
+            held.push(state.hook_slot(ws).await.unwrap());
+        }
+        let (refused, others) = tokio::join!(state.hook_slot(second), state.hook_slot(other));
+        let refused = refused.err().expect("over the share");
+        assert_eq!(
+            (refused.status.as_u16(), refused.code),
+            (503, "server_busy")
+        );
+        assert!(others.is_ok());
+
+        // 配信のクエリの枠（全体で12）。1つの組織は9まで
+        let tenant = state.tenant(first).await.unwrap();
+        let mut queries = Vec::new();
+        for _ in 0..9 {
+            queries.push(state.query_slots.shared.acquire(tenant).await.unwrap());
+        }
+        let auth = format!("Bearer {}", api_key(&server, &root, second).await);
+        let auth = [("Authorization", auth.as_str())];
+        let query = json!({"query": "{ __typename }"}).to_string();
+        let path = format!("/ws/{second}/graphql");
+        let register = format!("{path}/queries");
+        let res = request(&server, "POST", &register, &auth, Some(&query)).await;
+        assert_eq!(res.status, 201, "{}", res.body);
+        let run = format!("{path}?id={}", res.json_str("id").unwrap());
+        let res = request(&server, "GET", &run, &auth, None).await;
+        assert_eq!(
+            (res.status, res.json_str("error").as_deref()),
+            (503, Some("delivery_busy")),
+            "{}",
+            res.body
+        );
+        // ほかの組織の分は残っている
+        let tenant = state.tenant(other).await.unwrap();
+        for _ in 0..3 {
+            queries.push(state.query_slots.shared.acquire(tenant).await.unwrap());
+        }
+        drop(queries);
+        let res = request(&server, "GET", &run, &auth, None).await;
+        assert_eq!(res.status, 200, "{}", res.body);
+    })
+    .await;
+}
+
+/// 取り込みは時間の上限がないので、1つの組織で同時に1件までにする。
+#[tokio::test]
+async fn an_organization_imports_one_at_a_time() {
+    with_scratch(|app, migration| async move {
+        let server = start(config(&app, &migration)).await;
+        let (root, token) = root_with_deploy_token(&server).await;
+        let res = deploy(&server, &token, "blog", &slow_manifest(), "").await;
+        assert_eq!(res.status, 200, "{}", res.body);
+        let first = workspace_with_template(&server, &root, "A", "blog").await;
+        let second = workspace_with_template(&server, &root, "B", "blog").await;
+        let import = |ws: uuid::Uuid, slug: &str| {
+            let body = json!({"entries": [{
+                "key": slug, "locale": "ja", "originalUrl": format!("https://old.example.test/{slug}"),
+                "fields": {"title": slug, "slug": slug, "body": {"type": "doc", "content": [
+                    {"type": "paragraph", "content": [{"type": "text", "text": "本文"}]}
+                ]}}
+            }]})
+            .to_string();
+            let path = format!("/api/admin/workspaces/{ws}/imports");
+            let (server, root) = (&server, &root);
+            async move { send(server, "POST", &path, root, Some(&body)).await }
+        };
+        // 1件目の URL生成関数が動いている間に、同じ組織の別のワークスペースから始める
+        let (slow, refused) = tokio::join!(import(first, "slow"), async {
+            // 1件目が枠を取る（取り込みを始める）まで待つ
+            while server.state.hook_slots.available() == 4 {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            import(second, "b").await
+        });
+        assert_eq!(slow.status, 201, "{}", slow.body);
+        assert_eq!(
+            (refused.status, refused.json_str("error").as_deref()),
+            (429, Some("import_busy")),
+            "{}",
+            refused.body
+        );
+        // 終われば、次を始められる
+        let res = import(second, "b").await;
+        assert_eq!(res.status, 201, "{}", res.body);
     })
     .await;
 }

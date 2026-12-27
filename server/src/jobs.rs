@@ -4,7 +4,8 @@
 //! - 終わったジョブは消す。送れなかったジョブは中身を消し、失敗の種類だけを残す。
 //! - 失敗したら、間隔を延ばしながらやり直す（30秒から2倍ずつ、上限1時間）。
 //! - 1つのワークスペースが取り出し手を占めないよう、同時に実行する数をワークスペースごとに制限する
-//!   （13-security.md「ワークスペースごとの上限」、Q120）。インスタンス全体のジョブ（ワークスペースなし）は制限しない。
+//!   （13-security.md「ワークスペースごとの上限」、Q120）。ワークスペースのある組織が2つ以上あるときは、組織ごとにも
+//!   制限する。インスタンス全体のジョブ（ワークスペースなし）は制限しない。
 
 use anyhow::{Context, Result};
 use sqlx::{PgExecutor, PgPool};
@@ -19,6 +20,10 @@ pub const ONE_AT_A_TIME_PER_WORKSPACE: &str = crate::content::hooks::JOB_KIND;
 
 /// ワークスペースごとに同時に実行するジョブの数（取り出し手は `worker::WORKERS` の4つ）。
 pub const MAX_RUNNING_PER_WORKSPACE: i64 = 2;
+
+/// 組織ごとに同時に実行するジョブの数（全プロセスの合計）。プロセスが1つのときの取り出し手の4分の3。
+/// ワークスペースのある組織が1つだけなら、かけない（`organization_slots` と同じ）。
+pub const MAX_RUNNING_PER_ORGANIZATION: i64 = 3;
 
 pub(crate) fn aad(id: Uuid, kind: &str) -> Vec<u8> {
     format!("yomi:job:{kind}:{id}").into_bytes()
@@ -127,6 +132,7 @@ type ClaimRow = (Uuid, Option<Uuid>, String, Option<Vec<u8>>, i32, i32);
 
 /// 実行できるジョブを1つ取り出す（他の取り出し手と重ならない）。
 /// 同時に実行している数が [`MAX_RUNNING_PER_WORKSPACE`] に達したワークスペースのジョブは後に回す。
+/// 組織が2つ以上あるときの [`MAX_RUNNING_PER_ORGANIZATION`] も同じ。
 /// フックのジョブ（[`ONE_AT_A_TIME_PER_WORKSPACE`]）は、同じワークスペースで実行中のものがあれば後に回す（Q120）。
 /// 実行中の数を数えてから取り出すまでを、取り出し手の間で1つずつ行う（同時に数えると上限を超える）。
 /// 取り出したジョブは `lock_seconds` の間、他の取り出し手から隠す（`jobs.lock_seconds`）。この間に終わらなければ、
@@ -142,6 +148,12 @@ pub async fn claim(pool: &PgPool, keys: &KeyRing, lock_seconds: u32) -> Result<O
              FROM yomi.jobs
              WHERE workspace_id IS NOT NULL AND failed_at IS NULL AND locked_until >= now()
              GROUP BY workspace_id
+         ), full_organizations AS (
+             SELECT w.organization_id
+             FROM running r JOIN yomi.workspaces w ON w.id = r.workspace_id
+             GROUP BY w.organization_id
+             HAVING sum(r.n) >= $4
+                AND EXISTS (SELECT 1 FROM yomi.workspaces o WHERE o.organization_id <> w.organization_id)
          )
          UPDATE yomi.jobs SET attempts = attempts + 1,
                 locked_until = now() + make_interval(secs => $1)
@@ -151,6 +163,10 @@ pub async fn claim(pool: &PgPool, keys: &KeyRing, lock_seconds: u32) -> Result<O
              WHERE j.failed_at IS NULL AND j.run_at <= now()
                AND (j.locked_until IS NULL OR j.locked_until < now())
                AND COALESCE(r.n, 0) < $3
+               AND NOT EXISTS (
+                   SELECT 1 FROM yomi.workspaces w JOIN full_organizations f USING (organization_id)
+                   WHERE w.id = j.workspace_id
+               )
                AND (j.kind <> $2 OR COALESCE(r.hooks, 0) = 0)
              ORDER BY j.run_at
              FOR UPDATE OF j SKIP LOCKED
@@ -161,6 +177,7 @@ pub async fn claim(pool: &PgPool, keys: &KeyRing, lock_seconds: u32) -> Result<O
     .bind(f64::from(lock_seconds))
     .bind(ONE_AT_A_TIME_PER_WORKSPACE)
     .bind(MAX_RUNNING_PER_WORKSPACE)
+    .bind(MAX_RUNNING_PER_ORGANIZATION)
     .fetch_optional(&mut *tx)
     .await?;
     tx.commit().await?;

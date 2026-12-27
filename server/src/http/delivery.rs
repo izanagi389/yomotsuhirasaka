@@ -54,6 +54,7 @@ use crate::delivery::data;
 use crate::delivery::names::{ANSWER_FIELD, ANSWER_STREAM_FIELD, SEARCH_FIELD};
 use crate::delivery::queries;
 use crate::delivery::schema::{QueryLimits, RequestData, ResponseMeter};
+use crate::organization_slots::OrganizationSlot;
 use crate::rate_limit::{AnswerLimited, Subject};
 use crate::script::Host;
 use crate::workspace_db::{self, WorkspaceDb};
@@ -206,12 +207,12 @@ fn shared_cacheable(state: &AppState, grant: &Grant) -> bool {
 pub(super) async fn query_slots(
     state: &AppState,
     ws: Uuid,
-) -> Result<(OwnedSemaphorePermit, OwnedSemaphorePermit), ApiError> {
+) -> Result<(OwnedSemaphorePermit, OrganizationSlot), ApiError> {
+    let tenant = state.tenant(ws).await?;
     let per_workspace = state.query_slots.for_workspace(
         ws,
         state.config.delivery.max_concurrent_queries_per_workspace,
     );
-    let total = state.query_slots.total.clone();
     let busy = || {
         ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -222,7 +223,7 @@ pub(super) async fn query_slots(
     let wait = Duration::from_secs(QUERY_SLOT_WAIT_SECONDS);
     let acquire = async {
         let a = per_workspace.acquire_owned().await?;
-        let b = total.acquire_owned().await?;
+        let b = state.query_slots.shared.acquire(tenant).await?;
         Ok::<_, tokio::sync::AcquireError>((a, b))
     };
     tokio::time::timeout(wait, acquire)

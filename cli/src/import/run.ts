@@ -9,6 +9,7 @@
 
 import { readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { setTimeout } from "node:timers/promises";
 import { parse as parseYaml } from "yaml";
 import { ApiError, Client } from "../api.js";
 import type { ImportConfig } from "./config.js";
@@ -47,6 +48,24 @@ interface Manifest {
   defaultLocale: string;
   body: { nodes: { name: string }[]; marks: { name: string }[] };
   contentTypes: ContentType[];
+}
+
+/** 同じ組織の別の取り込みが終わるのを待って、やり直す間隔と回数（合わせて5分まで）。 */
+const BUSY_WAIT_MS = 10_000;
+const BUSY_RETRIES = 30;
+
+/** 取り込みを送る。同じ組織の別の取り込みが進んでいる間は、待ってからやり直す（画像を送り直させないため）。 */
+async function sendImport(client: Client, workspaceId: string, json: { contentType: string; entries: Item[] }, log: Logger): Promise<unknown> {
+  for (let retries = 0; ; retries++) {
+    try {
+      return await client.request("POST", `/api/admin/workspaces/${encodeURIComponent(workspaceId)}/imports`, { json });
+    } catch (e) {
+      const busy = e instanceof ApiError && e.code === "import_busy";
+      if (!busy || retries >= BUSY_RETRIES) throw e;
+      if (retries === 0) log.info("another import for the same organization is in progress; waiting for it to finish");
+      await setTimeout(BUSY_WAIT_MS);
+    }
+  }
 }
 
 interface Item {
@@ -329,9 +348,7 @@ export async function runImport(client: Client, options: ImportOptions, log: Log
   // --- 3. 取り込み ---
   let result: { entries: { key: string; id: string; url: string }[] };
   try {
-    result = (await client.request("POST", `/api/admin/workspaces/${encodeURIComponent(options.workspaceId)}/imports`, {
-      json: { contentType: ct.name, entries: items },
-    })) as typeof result;
+    result = (await sendImport(client, options.workspaceId, { contentType: ct.name, entries: items }, log)) as typeof result;
   } catch (e) {
     log.error(`the CMS refused the import: ${(e as Error).message}`);
     await removeUploaded();
