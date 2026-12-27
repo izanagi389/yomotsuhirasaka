@@ -184,6 +184,8 @@ pub struct Inner {
     pub events: realtime::Events,
     /// トランザクションを持ったままフックを動かす処理の枠（[`AppState::hook_slot`]）。
     pub hook_slots: tokio::sync::Semaphore,
+    /// デプロイの順番。
+    pub deploy_queue: crate::schema::deploy_queue::DeployQueue,
     /// メディアの同時配信の枠。
     pub media_serves: Arc<tokio::sync::Semaphore>,
     /// 同時に行う画像の変換の枠（INV-MED-08）。
@@ -298,6 +300,7 @@ impl AppState {
         Self(Arc::new(Inner {
             events: realtime::Events::default(),
             hook_slots: tokio::sync::Semaphore::new(HOOK_SLOTS),
+            deploy_queue: crate::schema::deploy_queue::DeployQueue::default(),
             media_serves,
             media_transforms: Arc::new(tokio::sync::Semaphore::new(
                 config.media.max_concurrent_transforms as usize,

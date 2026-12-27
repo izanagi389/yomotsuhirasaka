@@ -20,6 +20,10 @@ const MAX_ALLOWED_HOSTS: usize = 50;
 const MAX_DECLARED_SECRETS: usize = 20;
 const MAX_CUSTOM_ATTRS: usize = 50;
 const MAX_BODY_NODES: usize = 100;
+/// カスタムノードの数の上限（2026-12-27、持ち主の判断）。
+const MAX_CUSTOM_NODES: usize = 100;
+/// 1つのテンプレートに書ける関数の合計の上限（同上）。デプロイのときに1つずつ読み込んで確かめるため。
+const MAX_FUNCTIONS: usize = 200;
 const MAX_TEXT_CHARS: usize = 2000;
 /// 表示名の長さの上限（文字数）。
 const MAX_LABEL_CHARS: usize = 50;
@@ -807,6 +811,14 @@ pub fn validate(m: &Manifest) -> Vec<String> {
     if body.nodes.len() > MAX_BODY_NODES || body.marks.len() > MAX_BODY_NODES {
         problems.push(format!("body: at most {MAX_BODY_NODES} nodes and marks"));
     }
+    if body.custom_nodes.len() > MAX_CUSTOM_NODES {
+        problems.push(format!("body.customNodes: at most {MAX_CUSTOM_NODES}"));
+    }
+    if scripts(m).len() > MAX_FUNCTIONS {
+        problems.push(format!(
+            "a template can have at most {MAX_FUNCTIONS} functions"
+        ));
+    }
     let mut node_names = BTreeSet::new();
     for (i, n) in body.nodes.iter().enumerate() {
         if !valid_node_name(&n.name) {
@@ -1418,6 +1430,33 @@ mod tests {
             .iter_mut()
             .for_each(|f| f.searchable = matches!(f.kind, FieldType::Text | FieldType::Richtext));
         assert!(!validate(&m).iter().any(|p| p.contains(".searchable")));
+    }
+
+    /// カスタムノードと関数の数には上限がある（デプロイの検査で1つずつ動かすため）。
+    #[test]
+    fn custom_nodes_and_functions_are_limited() {
+        let with = |nodes: usize, content_types: usize| {
+            let mut v = serde_json::to_value(sample()).unwrap();
+            let function = serde_json::json!({"source": "export default () => ''"});
+            v["body"]["customNodes"] = (0..nodes)
+                .map(|i| {
+                    serde_json::json!({
+                        "name": format!("custom{i}"), "toMarkdown": function, "toHtml": function,
+                    })
+                })
+                .collect();
+            let mut content_type = v["contentTypes"][0].clone();
+            content_type["hooks"] = serde_json::json!({"beforeSave": function});
+            v["contentTypes"] = vec![content_type; content_types].into();
+            let m: Manifest = serde_json::from_value(v).unwrap();
+            validate(&m)
+                .into_iter()
+                .filter(|p| p.contains("at most"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(with(99, 2), Vec::<String>::new());
+        assert_eq!(with(100, 1), ["a template can have at most 200 functions"]);
+        assert_eq!(with(101, 0)[0], "body.customNodes: at most 100");
     }
 
     /// 表示名は管理画面の言語（ja・en）だけを書け、空・長すぎる・改行を含むものはデプロイを止める。

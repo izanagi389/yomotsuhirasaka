@@ -83,7 +83,7 @@ async fn check_admin_rate(
     count_admin_request(state, current, workspace_in_path(parts.uri.path())).await
 }
 
-/// 管理APIと同じ枠で、1回を数える（[`check_admin_rate`]。MCP の書く道具も、個人トークンの回数をこの枠で数える）。
+/// 管理APIと同じ枠で、1回を数える（[`check_admin_rate`]。MCP の書く道具と、デプロイの範囲のトークンの回数も、この枠で数える）。
 pub(super) async fn count_admin_request(
     state: &AppState,
     current: &session::Current,

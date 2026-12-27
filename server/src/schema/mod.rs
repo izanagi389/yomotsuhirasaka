@@ -2,6 +2,7 @@
 
 pub mod bundled;
 pub mod deploy;
+pub mod deploy_queue;
 pub mod diff;
 pub mod erasure;
 mod forget;

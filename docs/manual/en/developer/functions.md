@@ -1,4 +1,4 @@
-<!-- source-sha256: 602b708d03453897563b33147492a7247078665b890dd873213566079eaf2563 -->
+<!-- source-sha256: bbf3a22a0591faeb91ae38605c6f4088dad791f47ba02f2470bc622efb862720 -->
 # Functions (URL functions, hooks, conversion functions)
 
 You can write functions in TypeScript in a template. The CLI bundles them into JavaScript, and they run in the server's embedded JS runtime (based on QuickJS).
@@ -101,6 +101,8 @@ Each run has the following limits. A run that exceeds one is aborted. The values
 | Memory | 128 MB |
 | Time for synchronous runs (URL functions, before saving, before publishing) | 5 seconds |
 | Time for asynchronous hooks | 30 seconds |
+
+One template can have at most 100 custom nodes, and at most 200 functions in total. The check for a deployment loads every function, and the deployment is refused if this takes more than 60 seconds in total. Do not put slow work at the top level of a function file.
 
 To be ready for future changes to the runtime, write functions that take JSON and return JSON (for conversion functions, pure functions that take JSON and return a string). Do not rely on features specific to QuickJS or on global variables.
 

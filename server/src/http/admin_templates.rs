@@ -24,10 +24,11 @@ use uuid::Uuid;
 
 use super::AppState;
 use super::error::ApiError;
-use super::extract::{AuthSession, JsonBody, require_cookie_session};
+use super::extract::{AuthSession, JsonBody, count_admin_request, require_cookie_session};
 use crate::access;
 use crate::auth::{personal_tokens, session};
 use crate::schema::deploy::{self, Outcome, Rejected};
+use crate::schema::deploy_queue::Busy;
 use crate::schema::manifest::{Manifest, valid_template_name};
 
 /// デプロイの範囲を持つ個人トークン。Cookieのセッションでは受け付けない。
@@ -47,6 +48,14 @@ fn deploy_forbidden() -> ApiError {
     )
 }
 
+fn deploy_busy() -> ApiError {
+    ApiError::too_many(
+        "deploy_busy",
+        "Another deployment is in progress. Try again shortly.",
+        DEPLOY_RETRY_SECONDS,
+    )
+}
+
 impl FromRequestParts<AppState> for DeployToken {
     type Rejection = ApiError;
 
@@ -63,6 +72,7 @@ impl FromRequestParts<AppState> for DeployToken {
         let current = personal_tokens::resolve(&state.pool, presented)
             .await?
             .ok_or_else(ApiError::unauthenticated)?;
+        count_admin_request(state, &current, None).await?;
         let organization_id = current
             .grant
             .as_ref()
@@ -106,6 +116,8 @@ pub enum DeployResponse {
     Checked(deploy::Check),
 }
 
+/// ほかのデプロイを処理しているときに、やり直すまで待ってもらう時間（秒）。
+const DEPLOY_RETRY_SECONDS: u64 = 10;
 /// 応答に載せる問題の数の上限。
 const MAX_REPORTED: usize = 50;
 
@@ -174,15 +186,9 @@ pub(super) async fn run_deploy(
         unused_days: state.config.delivery.query_check_unused_days,
     };
     if req.dry_run {
-        let checked = deploy::check(
-            &state.scripts,
-            &state.migration,
-            organization_id,
-            name,
-            &manifest,
-            queries,
-        )
-        .await?;
+        let checked = deploy::check(state, organization_id, name, &manifest, queries)
+            .await?
+            .map_err(|Busy| deploy_busy())?;
         return Ok(Json(DeployResponse::Checked(checked)));
     }
     match deploy::deploy(
@@ -222,6 +228,7 @@ pub(super) async fn run_deploy(
             }
             Ok(Json(DeployResponse::Applied(outcome)))
         }
+        Err(Rejected::Busy) => Err(deploy_busy()),
         Err(Rejected::Invalid(problems)) => Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             "invalid_manifest",
