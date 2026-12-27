@@ -12,9 +12,13 @@ use common::content::*;
 use common::server::*;
 use common::with_scratch;
 use serde_json::json;
-use tokio::time::sleep;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::TcpListener;
+use tokio::sync::watch;
+use tokio::time::{sleep, timeout};
 use uuid::Uuid;
-use yomi_server::jobs::{self, Claimed, Outcome, lease};
+use yomi_server::config::{Config, DatabaseConfig};
+use yomi_server::jobs::{self, Claimed, Outcome, lease, lease::Interrupted};
 use yomi_server::{worker, workspace_db};
 
 /// テストを短くするための、短い占有の時間。
@@ -117,12 +121,144 @@ async fn a_lost_job_stops_and_writes_nothing() {
 async fn endless_and_panicking_jobs_are_stopped() {
     let endless = std::future::pending::<Outcome>();
     let limit = Duration::from_millis(300);
-    assert_eq!(lease::limited(limit, endless).await, Err("timed_out"));
+    let never = std::future::pending::<()>;
+    assert_eq!(
+        lease::limited(limit, never(), endless).await,
+        Err(Interrupted::Broken("timed_out"))
+    );
     let panicking = async { panic!("a bug in a job") };
     assert_eq!(
-        lease::limited(lease::MAX_RUNNING, panicking).await,
-        Err("panicked")
+        lease::limited(lease::MAX_RUNNING, never(), panicking).await,
+        Err(Interrupted::Broken("panicked"))
     );
+}
+
+/// 送信のジョブを1つ積み、送信先の待ち受けを返す（応答は呼び出し側が決める）。
+async fn queue_webhook(server: &Server) -> TcpListener {
+    let (root, token) = root_with_deploy_token(server).await;
+    let res = deploy(server, &token, "blog", &blog_manifest(), "").await;
+    assert_eq!(res.status, 200, "{}", res.body);
+    let ws = workspace_with_template(server, &root, "site", "blog").await;
+    let destination = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/hook", destination.local_addr().unwrap());
+    let hooks = format!("/api/admin/workspaces/{ws}/webhooks");
+    let hook = json!({ "url": url }).to_string();
+    let res = send(server, "POST", &hooks, &root, Some(&hook)).await;
+    let id = res.json_str("id").unwrap();
+    let test = format!("{hooks}/{id}/test");
+    let res = send(server, "POST", &test, &root, None).await;
+    assert!(res.status < 300, "{}", res.body);
+    destination
+}
+
+fn config_with_local_webhooks(app: &DatabaseConfig, migration: &DatabaseConfig) -> Config {
+    let mut cfg = config(app, migration);
+    cfg.egress.workspace_internal_destination_exceptions = vec!["127.0.0.1".to_owned()];
+    cfg
+}
+
+/// 普通に止めた（`SIGTERM`）プロセスは、終わらないジョブを途中でやめて返す。
+/// ほかのプロセスは、占有の時間を待たずに取り出せる。
+#[cfg(unix)]
+#[tokio::test]
+async fn a_stopped_process_returns_its_running_job() {
+    with_scratch(|app, migration| async move {
+        let dir = std::env::temp_dir().join(format!("yomi-stop-{}", Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = dir.join("encryption.key");
+        std::fs::write(&key, yomi_server::keys::generate_key_file()).unwrap();
+        let mut cfg = config_with_local_webhooks(&app, &migration);
+        cfg.encryption_key_file = Some(key);
+        let server = start(cfg.clone()).await;
+        // 接続だけ受けて、応答しない送信先
+        let silent = queue_webhook(&server).await;
+
+        cfg.trusted_proxies = Vec::new();
+        cfg.production = false;
+        let path = dir.join("config.toml");
+        std::fs::write(&path, toml::to_string(&cfg).unwrap()).unwrap();
+        let mut process = tokio::process::Command::new(env!("CARGO_BIN_EXE_yomi-server"))
+            .args(["serve", "--config"])
+            .arg(&path)
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let connection = timeout(Duration::from_secs(60), silent.accept()).await;
+        // `kill` のプログラムがない環境でも動くよう、シェルに組み込みのものを使う
+        let kill = format!("kill -TERM {}", process.id().unwrap());
+        let sent = std::process::Command::new("sh")
+            .args(["-c", &kill])
+            .status();
+        assert!(sent.unwrap().success());
+        let ended = timeout(Duration::from_secs(20), process.wait()).await;
+        assert!(ended.unwrap().unwrap().success());
+        drop(connection.unwrap().unwrap());
+
+        // 起動のときに積まれるほかのジョブ（検索用データの作り直しなど）は見ない
+        let returned: Vec<(i32, bool)> = sqlx::query_as(
+            "SELECT attempts, locked_until IS NULL AND run_at <= now() FROM yomi.jobs WHERE kind = 'webhook'",
+        )
+        .fetch_all(&server.pool)
+        .await
+        .unwrap();
+        assert_eq!(returned, [(1, true)]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    })
+    .await;
+}
+
+/// 止まる合図の後でも、すぐに終わるジョブは、最後まで動かして結果を記録する。
+#[tokio::test]
+async fn stopping_waits_for_a_job_that_is_almost_done() {
+    with_scratch(|app, migration| async move {
+        let server = start(config_with_local_webhooks(&app, &migration)).await;
+        let destination = queue_webhook(&server).await;
+        let (stop, stopped) = watch::channel(false);
+        let workers = worker::spawn(&server.state, &stopped);
+        let (mut connection, _) = destination.accept().await.unwrap();
+        stop.send_replace(true);
+        let answer = async {
+            sleep(Duration::from_secs(1)).await;
+            let ok = b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+            connection.write_all(ok).await.unwrap();
+            // 送信側が読み終えて閉じるまで、接続を残しておく
+            let _ = connection.read_to_end(&mut Vec::new()).await;
+        };
+        tokio::join!(answer, workers.stopped());
+        assert!(rows(&server).await.is_empty());
+    })
+    .await;
+}
+
+/// 止まる合図の後は、待っているジョブを新しく取り出さない。
+#[tokio::test]
+async fn stopping_workers_take_no_new_job() {
+    with_scratch(|app, migration| async move {
+        let server = start(config(&app, &migration)).await;
+        enqueue(&server, 3).await;
+        let (_stop, stopped) = watch::channel(true);
+        worker::spawn(&server.state, &stopped).stopped().await;
+        assert_eq!(rows(&server).await, [(0, None, false)]);
+    })
+    .await;
+}
+
+/// 別の取り出し手が取り直した後は、返しても、その占有を外さない。
+#[tokio::test]
+async fn returning_a_lost_job_changes_nothing() {
+    with_scratch(|app, migration| async move {
+        let server = start(config(&app, &migration)).await;
+        enqueue(&server, 3).await;
+        let first = claim(&server).await.unwrap();
+        expire(&server).await;
+        let second = jobs::claim(&server.pool, &server.state.keys, 60).await;
+        let second = second.unwrap().unwrap();
+        jobs::release(&server.pool, &first).await.unwrap();
+        assert!(claim(&server).await.is_none());
+        jobs::release(&server.pool, &second).await.unwrap();
+        assert_eq!(claim(&server).await.unwrap().attempts, 3);
+    })
+    .await;
 }
 
 /// 実行中に何度もプロセスが落ちるジョブは、種類ごとの回数に3回を足した回数でやめる。

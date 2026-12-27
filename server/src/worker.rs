@@ -6,11 +6,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
+use tokio::sync::watch;
+use tokio::task::JoinSet;
+use tokio::time::{sleep, timeout};
 
 use crate::assist::{conflicts, tasks};
 use crate::content::hooks;
 use crate::http::{AppState, admin_scheduling};
-use crate::jobs::{self, Claimed, Outcome, lease};
+use crate::jobs::{self, Claimed, Outcome, lease, lease::Interrupted};
 use crate::mail;
 use crate::periodic::{self, Task};
 use crate::webhooks;
@@ -20,8 +23,20 @@ const IDLE_WAIT: Duration = Duration::from_secs(1);
 /// 並べて動かす取り出し手の数。
 const WORKERS: usize = 4;
 
+/// 止まるときに、実行中のジョブが終わるのを待つ時間。過ぎたら途中でやめて、ほかのプロセスに返す。
+/// Docker が止める合図から強制終了までに待つ時間（既定は10秒）より短くする。
+const STOP_GRACE: Duration = Duration::from_secs(5);
+/// 取り出し手がすべて止まるのを待つ時間の上限。DB が応答しなくても、プロセスを終われるようにする
+/// （返せなかったジョブは、占有の時間が過ぎた後にやり直される）。
+const STOP_LIMIT: Duration = Duration::from_secs(8);
+
 /// ジョブを1つ取り出して実行する。実行したら true。
 pub async fn run_once(state: &AppState) -> Result<bool> {
+    run_next(state, std::future::pending()).await
+}
+
+/// [`run_once`] と同じ。実行中に `stopping` が終わったら、途中でやめてジョブを返す。
+async fn run_next(state: &AppState, stopping: impl Future<Output = ()>) -> Result<bool> {
     let lock_seconds = state.config.jobs.lock_seconds;
     let Some(job) = jobs::claim(&state.pool, &state.keys, lock_seconds).await? else {
         return Ok(false);
@@ -29,19 +44,23 @@ pub async fn run_once(state: &AppState) -> Result<bool> {
     let job = Arc::new(job);
     let work = Box::pin(async {
         let result = if job.interrupted_too_often() {
-            Err("interrupted")
+            Err(Interrupted::Broken("interrupted"))
         } else {
             let (state, job) = (state.clone(), Arc::clone(&job));
             let work = async move { execute(&state, &job).await };
-            lease::limited(lease::MAX_RUNNING, work).await
+            lease::limited(lease::MAX_RUNNING, stopping, work).await
         };
-        let outcome = result.unwrap_or_else(|reason| {
-            if job.interrupted_too_often() {
-                Outcome::Fail(reason)
-            } else {
-                Outcome::Retry(reason)
+        let outcome = match result {
+            Ok(outcome) => outcome,
+            Err(Interrupted::Stopping) => {
+                tracing::info!(job_id = %job.id, kind = %job.kind, "stopping: returned a running job to the queue");
+                return jobs::release(&state.pool, &job).await;
             }
-        });
+            Err(Interrupted::Broken(reason)) if job.interrupted_too_often() => {
+                Outcome::Fail(reason)
+            }
+            Err(Interrupted::Broken(reason)) => Outcome::Retry(reason),
+        };
         record(state, &job, outcome).await
     });
     match lease::hold(&state.pool, &job, lock_seconds, work).await {
@@ -195,25 +214,53 @@ async fn execute(state: &AppState, job: &Claimed) -> Outcome {
     }
 }
 
-/// 常駐の処理を始める。
-pub fn spawn(state: &AppState) -> Vec<tokio::task::JoinHandle<()>> {
-    (0..WORKERS)
-        .map(|_| {
-            let state = state.clone();
-            tokio::spawn(async move {
-                loop {
-                    match run_once(&state).await {
-                        Ok(true) => {}
-                        Ok(false) => tokio::time::sleep(IDLE_WAIT).await,
-                        Err(e) => {
-                            tracing::error!("job worker: {e:#}");
-                            tokio::time::sleep(IDLE_WAIT).await;
-                        }
-                    }
-                }
-            })
-        })
-        .collect()
+/// 動いている取り出し手。
+pub struct Workers(JoinSet<()>);
+
+impl Workers {
+    /// 取り出し手がすべて止まるのを待つ（止まるのは [`spawn`] に渡した合図の後）。
+    /// 待つのは [`STOP_LIMIT`] まで。
+    pub async fn stopped(mut self) {
+        let all = async { while self.0.join_next().await.is_some() {} };
+        if timeout(STOP_LIMIT, all).await.is_err() {
+            tracing::warn!("some jobs were not returned to the queue before stopping");
+        }
+    }
+}
+
+/// 取り出し手を始める。`stop` が true になったら、新しいジョブを取り出さない。
+/// 実行中のジョブは [`STOP_GRACE`] だけ待ち、終わらなければほかのプロセスに返す。
+pub fn spawn(state: &AppState, stop: &watch::Receiver<bool>) -> Workers {
+    Workers(
+        (0..WORKERS)
+            .map(|_| work(state.clone(), stop.clone()))
+            .collect(),
+    )
+}
+
+async fn work(state: AppState, stop: watch::Receiver<bool>) {
+    while !*stop.borrow() {
+        let stopping = async {
+            stop_requested(stop.clone()).await;
+            sleep(STOP_GRACE).await;
+        };
+        match run_next(&state, stopping).await {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(e) => tracing::error!("job worker: {e:#}"),
+        }
+        tokio::select! {
+            () = sleep(IDLE_WAIT) => {}
+            () = stop_requested(stop.clone()) => {}
+        }
+    }
+}
+
+/// 止まる合図を待つ。合図を送る側がなくなったら、合図は来ないものとして待ち続ける。
+pub async fn stop_requested(mut stop: watch::Receiver<bool>) {
+    if stop.wait_for(|stop| *stop).await.is_err() {
+        std::future::pending::<()>().await;
+    }
 }
 
 /// 保存期間を過ぎたログインの履歴と監査ログ（と、復元できる期間を過ぎた記事の中身）を、設定の間隔で削除する常駐の処理（INV-AUD-07、計画の14番）。
