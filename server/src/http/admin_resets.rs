@@ -95,20 +95,19 @@ async fn handle_password_reset_request(
         return Ok(accepted);
     };
     let row: Option<(Uuid, bool, bool, Option<String>, bool)> = sqlx::query_as(
-        "SELECT id, disabled, is_server_admin, locale, \
-                (password_hash IS NULL AND EXISTS (SELECT 1 FROM yomi.external_identities x WHERE x.user_id = u.id)) \
-         FROM yomi.users u WHERE email = $1",
+        "SELECT id, disabled, is_server_admin, locale, password_hash IS NULL
+         FROM yomi.users WHERE email = $1",
     )
     .bind(&email)
     .fetch_optional(&state.pool)
     .await
     .map_err(anyhow::Error::from)?;
-    let Some((user_id, disabled, server_admin, locale, sso_only)) = row else {
+    let Some((user_id, disabled, server_admin, locale, no_password)) = row else {
         return Ok(accepted);
     };
     // 無効にされた利用者と、サーバー管理者（ネットワーク越しには回復させない）と、
-    // SSOだけでログインする人（IdPから外された後に、メールだけでパスワードを作らせない）には送らない
-    if disabled || server_admin || sso_only {
+    // パスワードのない人（SSOだけでログインする。IdPから外された後に、メールだけでパスワードを作らせない）には送らない
+    if disabled || server_admin || no_password {
         return Ok(accepted);
     }
     let mut tx = state.pool.begin().await.map_err(anyhow::Error::from)?;
@@ -209,7 +208,7 @@ pub struct CompleteMfaReset {
     token: String,
 }
 
-/// 多要素認証のリセットのリンクから、多要素認証を解除する。本人はパスワードでログインし、設定し直す。
+/// 多要素認証のリセットのリンクから、多要素認証を解除する。本人はパスワード（なければSSO）でログインし、設定し直す。
 pub async fn complete_mfa_reset(
     State(state): State<AppState>,
     ClientIp(ip): ClientIp,
@@ -411,17 +410,25 @@ async fn issue_reset(
         ));
     }
     let row: Option<(String, bool, Option<String>, bool)> = sqlx::query_as(
-        "SELECT email, is_server_admin, locale, \
-                (password_hash IS NULL AND EXISTS (SELECT 1 FROM yomi.external_identities x WHERE x.user_id = u.id)) \
-         FROM yomi.users u WHERE id = $1",
+        "SELECT email, is_server_admin, locale, password_hash IS NULL FROM yomi.users WHERE id = $1",
     )
     .bind(target)
     .fetch_optional(&state.pool)
     .await
     .map_err(anyhow::Error::from)?;
-    let Some((email, target_is_server_admin, locale, sso_only)) = row else {
+    let Some((email, target_is_server_admin, locale, no_password)) = row else {
         return Err(ApiError::not_found());
     };
+    // SSOだけでログインする人にパスワードを作らせると、IdPから外された後も入れてしまう。
+    // IdPで回復してもらう。どうしても要るときはサーバー管理者が発行する。
+    // 範囲を判定する前に断る（範囲の外の人への応答と違うと、ほかへの所属を推測できる）
+    if kind == Kind::Password && no_password && !by_server_admin {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "sso_only_user",
+            "This person signs in only with SSO. Recover access through the identity provider, or ask a server administrator.",
+        ));
+    }
     // ワークスペース・組織の管理者には範囲がある（INV-AUTH-14、INV-ORG-06）。範囲の外（ほかのワークスペースや
     // ほかの組織にも所属する人、サーバー管理者）には発行しない。ただし、応答は発行したときと同じにする（他のワークスペースへの所属や、
     // サーバー管理者であることを推測させない。第三者の確認の R27）。ここに来るのは SMTP があるときだけなので、
@@ -437,16 +444,6 @@ async fn issue_reset(
     if target_is_server_admin {
         return Err(server_admin_target());
     }
-    // SSOだけでログインする人にパスワードを作らせると、IdPから外された後も入れてしまう。
-    // IdPで回復してもらう。どうしても要るときはサーバー管理者が発行する
-    if kind == Kind::Password && sso_only && !by_server_admin {
-        return Err(ApiError::new(
-            StatusCode::FORBIDDEN,
-            "sso_only_user",
-            "This person signs in only with SSO. Recover access through the identity provider, or ask a server administrator.",
-        ));
-    }
-
     let mut tx = state.pool.begin().await.map_err(anyhow::Error::from)?;
     let issued = resets::issue(
         &mut tx,

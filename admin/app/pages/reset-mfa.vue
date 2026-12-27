@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 多要素認証のリセットのリンクから、多要素認証を解除する。その後、パスワードでログインして設定し直す。
+// 多要素認証のリセットのリンクから、多要素認証を解除する。その後、パスワード（なければSSO）でログインして設定し直す。
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 
