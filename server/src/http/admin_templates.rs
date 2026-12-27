@@ -16,7 +16,7 @@
 //! デプロイの範囲のトークンは、多要素認証で再認証してから、組織を1つ選んで発行する。
 
 use axum::Json;
-use axum::extract::{FromRequestParts, Path, State};
+use axum::extract::{FromRequestParts, Path, Request, State};
 use axum::http::request::Parts;
 use axum::http::{StatusCode, header};
 use serde::{Deserialize, Serialize};
@@ -24,7 +24,9 @@ use uuid::Uuid;
 
 use super::AppState;
 use super::error::ApiError;
-use super::extract::{AuthSession, JsonBody, count_admin_request, require_cookie_session};
+use super::extract::{
+    AuthSession, JsonBody, count_admin_request, read_json, require_cookie_session,
+};
 use crate::access;
 use crate::auth::{personal_tokens, session};
 use crate::schema::deploy::{self, Outcome, Rejected};
@@ -38,6 +40,8 @@ pub struct DeployToken {
     pub current: session::Current,
     /// トークンで選んだ組織。
     pub organization_id: Uuid,
+    /// 時間のかかる操作の枠（本文を受け取る前に取り、終わるまで持つ）。
+    _slot: super::LongRequestSlot,
 }
 
 fn deploy_forbidden() -> ApiError {
@@ -86,9 +90,11 @@ impl FromRequestParts<AppState> for DeployToken {
         if !admin {
             return Err(deploy_forbidden());
         }
+        let slot = state.long_request(&current)?;
         Ok(Self {
             current,
             organization_id,
+            _slot: slot,
         })
     }
 }
@@ -390,9 +396,11 @@ pub async fn deploy_bundled_template(
     State(state): State<AppState>,
     AuthSession(current): AuthSession,
     Path(name): Path<String>,
-    JsonBody(req): JsonBody<BundledDeployRequest>,
+    request: Request,
 ) -> Result<Json<DeployResponse>, ApiError> {
     server_admin_session(&current)?;
+    let _slot = state.long_request(&current)?;
+    let req = read_json(request).await?;
     let organization_id = crate::organizations::default_id(&state.pool).await?;
     deploy_bundled_in(&state, &current, organization_id, &name, req).await
 }
@@ -539,10 +547,12 @@ pub async fn switch_template(
     State(state): State<AppState>,
     AuthSession(current): AuthSession,
     Path(ws): Path<String>,
-    JsonBody(req): JsonBody<SwitchRequest>,
+    request: Request,
 ) -> Result<Json<crate::schema::switch::Outcome>, ApiError> {
     let id = Uuid::parse_str(&ws).map_err(|_| ApiError::not_found())?;
     switcher(&state, &current, id).await?;
+    let slot = state.long_request(&current)?;
+    let req: SwitchRequest = read_json(request).await?;
     valid_target(&req.template)?;
     if !req.dry_run && !current.reauth_fresh {
         return Err(ApiError::reauth_required());
@@ -568,6 +578,7 @@ pub async fn switch_template(
         limits,
         state.config.delivery.query_check_unused_days,
         current.user_id,
+        slot,
     )
     .await?
     .map_err(switch_rejected)?;

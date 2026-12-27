@@ -228,6 +228,8 @@
     "domain_used_by_instance": "このドメインは、サーバーの設定ファイルのシングルサインオン（auth.oidc.jit_domains）で使っているため、組織に割り当てられません。",
     "too_many_domains": "これ以上ドメインを割り当てられません。",
     "request_timeout": "時間内に終わりませんでした。処理の一部は終わっていることがあります。もう一度実行してください。",
+    "deploy_busy": "同じ組織への別のデプロイが進んでいるか、サーバーが混んでいます。少し待ってからやり直してください。",
+    "too_many_long_requests": "時間のかかる操作が、同時に4つ進んでいます。終わるのを待ってからやり直してください。",
     "llm_override_not_allowed": "サーバー管理者が、LLMの接続設定の変更を許していません。",
     "llm_override_forbidden_by_organization": "組織の管理者が、ワークスペースごとのLLMの設定を禁止しています。",
     "unknown_llm_endpoint": "この接続先は、サーバー管理者の許可の一覧にありません。",

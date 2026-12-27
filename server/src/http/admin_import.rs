@@ -11,14 +11,14 @@
 //! - 監査ログに、取り込んだ記事のIDを残す。確定の後に、記事ごとに公開のWebhookを送る。
 
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Request, State};
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 
 use super::AppState;
 use super::admin_entries::{db, invalid, parse, reader, writable};
 use super::error::ApiError;
-use super::extract::{AuthSession, JsonBody};
+use super::extract::{AuthSession, read_json};
 use crate::access::{self, Role};
 use crate::audit::action;
 use crate::content::entries;
@@ -46,13 +46,15 @@ pub async fn import(
     State(state): State<AppState>,
     AuthSession(current): AuthSession,
     Path(ws): Path<String>,
-    JsonBody(req): JsonBody<ImportRequest>,
+    request: Request,
 ) -> Result<(StatusCode, Json<ImportResult>), ApiError> {
     let ws = parse(&ws)?;
     let access = reader(&state, &current, ws).await?;
     if !(access.server_admin || matches!(access.role, Some(Role::Admin | Role::Editor))) {
         return Err(access::Denied::Forbidden.into());
     }
+    let _slot = state.long_request(&current)?;
+    let req: ImportRequest = read_json(request).await?;
     let db = db(&state, ws).await?;
     // 署名の鍵がなければ作る（公開のトランザクションの中では作らない）
     crate::signing::ensure(&state.pool, &state.keys, ws).await?;

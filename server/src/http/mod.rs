@@ -45,6 +45,7 @@ pub mod admin_unpublish_schedule;
 pub mod admin_webhooks;
 pub mod admin_workspace_llm;
 pub mod admin_workspaces;
+mod body_deadline;
 pub mod delivery;
 mod entry_write;
 pub mod error;
@@ -67,6 +68,7 @@ use sqlx::PgPool;
 use crate::config::Config;
 use crate::db::Ident;
 use crate::keys::KeyRing;
+use crate::slots::{KeyedSlot, KeyedSlots};
 use error::ApiError;
 
 /// リクエストの処理で共有する状態。
@@ -110,6 +112,7 @@ struct RequestLimits {
 }
 
 /// 処理時間の上限をかけない経路（デプロイと取り込みは長くかかり、途中で切ると移行が中断する）。
+/// 本文を受け取る時間にだけ上限をかけ、1人が同時に行える数を [`LONG_REQUESTS_PER_USER`] までにする。
 fn long_running(path: &str) -> bool {
     path.starts_with("/api/admin/templates/")
         || path.ends_with("/deploy")
@@ -132,18 +135,23 @@ async fn limit_requests(
         )
         .into_response();
     };
-    if long_running(request.uri().path()) {
-        return next.run(request).await;
-    }
-    match tokio::time::timeout(limits.timeout, next.run(request)).await {
-        Ok(response) => response,
-        Err(_) => error::ApiError::new(
+    let response = if long_running(request.uri().path()) {
+        let (request, expired) = body_deadline::limit(request, limits.timeout);
+        let response = next.run(request).await;
+        (!expired.load(std::sync::atomic::Ordering::Relaxed)).then_some(response)
+    } else {
+        tokio::time::timeout(limits.timeout, next.run(request))
+            .await
+            .ok()
+    };
+    response.unwrap_or_else(|| {
+        error::ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
             "request_timeout",
             "The request took too long.",
         )
-        .into_response(),
-    }
+        .into_response()
+    })
 }
 
 pub struct Inner {
@@ -184,6 +192,8 @@ pub struct Inner {
     pub events: realtime::Events,
     /// トランザクションを持ったままフックを動かす処理の枠（[`AppState::hook_slot`]）。
     pub hook_slots: tokio::sync::Semaphore,
+    /// 時間のかかる操作（デプロイ、取り込み、テンプレートの切り替え）の、利用者ごとの枠。
+    long_requests: KeyedSlots<LongRequestKey>,
     /// デプロイの順番。
     pub deploy_queue: crate::schema::deploy_queue::DeployQueue,
     /// メディアの同時配信の枠。
@@ -211,6 +221,15 @@ pub struct Database {
 /// トランザクションを持ったままフックを動かす処理の枠の数。フックの `yomi.content.get` は2本目の接続を使うので、
 /// 接続のプールを埋め尽くして互いに待ち続けないよう、接続を取る前に数を絞る（プールは16本）。
 const HOOK_SLOTS: usize = 4;
+/// 時間のかかる操作の枠を分けるキー: 組織の入口のセッションならその組織と、利用者。
+/// 入口のセッションは分けて数える（ある組織のログインの仕組みから、同じ人のほかのセッションを止めさせない。`extract` の回数と同じ）。
+type LongRequestKey = (Option<uuid::Uuid>, uuid::Uuid);
+/// 時間のかかる操作の枠（[`AppState::long_request`]）。
+pub type LongRequestSlot = KeyedSlot<LongRequestKey>;
+/// 1人が同時に行える、時間のかかる操作の数（2026-12-27、持ち主の判断）。
+const LONG_REQUESTS_PER_USER: usize = 4;
+/// 上の数を超えたときに、やり直すまで待ってもらう時間（秒）。
+const LONG_REQUEST_RETRY_SECONDS: u64 = 10;
 /// 枠を待つ時間の上限。
 const HOOK_SLOT_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -236,6 +255,21 @@ impl AppState {
         )
         .await?
         .map_err(error::ApiError::rate_limited)
+    }
+
+    /// 時間のかかる操作の枠を取る。権限を確かめた後、本文を受け取る前に取り、終わるまで持つ。
+    fn long_request(
+        &self,
+        current: &crate::auth::session::Current,
+    ) -> Result<LongRequestSlot, ApiError> {
+        let key = (current.entrance_organization_id, current.user_id);
+        self.long_requests.try_acquire(key).ok_or_else(|| {
+            ApiError::too_many(
+                "too_many_long_requests",
+                "Too many deployments, imports or template switches are in progress for this user. Try again shortly.",
+                LONG_REQUEST_RETRY_SECONDS,
+            )
+        })
     }
 
     /// フックを動かす処理の枠を取る（トランザクションを始める前に呼ぶ）。空かなければ `server_busy` にする。
@@ -300,6 +334,7 @@ impl AppState {
         Self(Arc::new(Inner {
             events: realtime::Events::default(),
             hook_slots: tokio::sync::Semaphore::new(HOOK_SLOTS),
+            long_requests: KeyedSlots::new(LONG_REQUESTS_PER_USER),
             deploy_queue: crate::schema::deploy_queue::DeployQueue::default(),
             media_serves,
             media_transforms: Arc::new(tokio::sync::Semaphore::new(

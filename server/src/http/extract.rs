@@ -244,6 +244,12 @@ where
     }
 }
 
+/// 本文を JSON として読む（[`JsonBody`] と同じ）。権限を確かめてから本文を受け取りたい操作で使う。
+pub async fn read_json<T: DeserializeOwned>(request: Request) -> Result<T, ApiError> {
+    let JsonBody(value) = <JsonBody<T> as FromRequest<()>>::from_request(request, &()).await?;
+    Ok(value)
+}
+
 /// 本文がなくてもよい操作では `Option<JsonBody<T>>` で受け取る。本文があるのに `Content-Type` がなければ、黙って捨てずに断る。
 impl<T, S> OptionalFromRequest<S> for JsonBody<T>
 where

@@ -228,6 +228,8 @@
     "domain_used_by_instance": "This domain is used by the server's own single sign-on (auth.oidc.jit_domains) and cannot be assigned to an organization.",
     "too_many_domains": "No more domains can be assigned to this organization.",
     "request_timeout": "This did not finish in time. Part of it may already be done. Try again.",
+    "deploy_busy": "Another deployment to this organization is in progress, or the server is busy. Wait a moment and try again.",
+    "too_many_long_requests": "Four long operations are already in progress. Wait for one to finish and try again.",
     "llm_override_not_allowed": "The server administrator does not allow changing the LLM connection here.",
     "llm_override_forbidden_by_organization": "An organization administrator has forbidden LLM settings per workspace.",
     "unknown_llm_endpoint": "This endpoint is not on the server administrator's allowlist.",

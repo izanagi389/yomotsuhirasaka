@@ -8,14 +8,13 @@
 //! - 関数の検査は、このサーバーのプロセスで同時に1件だけ動かす。別の組織の分は、順番を待たせる
 //! - 1件にかけてよい時間は、合計で [`TIME_LIMIT`] まで
 
-use std::collections::HashSet;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use uuid::Uuid;
 
 use super::manifest::{self, Manifest};
 use crate::script::{Engine, Script};
+use crate::slots::{KeyedSlot, KeyedSlots};
 
 /// 1つのテンプレートのすべての関数を読み込むのに、かけてよい時間。
 const TIME_LIMIT: Duration = Duration::from_secs(60);
@@ -32,7 +31,7 @@ pub struct DeployQueue {
     time_limit: Duration,
     checking: tokio::sync::Semaphore,
     /// デプロイを処理している組織。
-    organizations: Arc<Mutex<HashSet<Uuid>>>,
+    organizations: KeyedSlots<Uuid>,
 }
 
 impl Default for DeployQueue {
@@ -47,19 +46,13 @@ impl DeployQueue {
         Self {
             time_limit,
             checking: tokio::sync::Semaphore::new(1),
-            organizations: Arc::default(),
+            organizations: KeyedSlots::new(1),
         }
     }
 
     /// 組織のデプロイの番を取る。デプロイの処理が終わるまで持つ。
-    pub fn enter(&self, organization_id: Uuid) -> Result<Turn, Busy> {
-        if !lock(&self.organizations).insert(organization_id) {
-            return Err(Busy);
-        }
-        Ok(Turn {
-            organizations: self.organizations.clone(),
-            organization_id,
-        })
+    pub fn enter(&self, organization_id: Uuid) -> Result<KeyedSlot<Uuid>, Busy> {
+        self.organizations.try_acquire(organization_id).ok_or(Busy)
     }
 
     /// すべての関数を読み込み、読み込めない関数の一覧を返す（空なら正しい）。
@@ -89,22 +82,6 @@ impl DeployQueue {
             ));
         }
         Ok(problems)
-    }
-}
-
-fn lock(organizations: &Mutex<HashSet<Uuid>>) -> MutexGuard<'_, HashSet<Uuid>> {
-    organizations.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// 組織のデプロイの番。途中でやめたとき（接続を切られたなど）も、捨てれば返る。
-pub struct Turn {
-    organizations: Arc<Mutex<HashSet<Uuid>>>,
-    organization_id: Uuid,
-}
-
-impl Drop for Turn {
-    fn drop(&mut self) {
-        lock(&self.organizations).remove(&self.organization_id);
     }
 }
 
