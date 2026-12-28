@@ -7,7 +7,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AdminOperation, AnswerError, AnswerSettings, AssistBudget, AssistSettings, ConflictCheck, EntryAssistKind, EntryAssistResult, WorkspaceLlm, QuestionCandidate, QuestionGroup, QuestionLogSettings, AnswerEvent, AnswerResult, AnswerSource, AnswerStatus, ApiKeyScope, AuditEntry, AuditFilter, Auth, YomiClient, Credentials, Draft, EmbeddingBudget, EmbeddingSwitchStatus, EntryInput, HeavyPermission, ListConditions, McpCall, McpDraft, McpFields, QuerySpec, RegisteredQuery, IssuedSecret, SearchHit, SearchMode, SearchResult, RelatedEntry, RelatedSettings, LoginOptions, Member, OperationTarget, Organization, OrganizationCaps, PasskeyHandle, RequestExtras, Session, SitemapEntry, TokenScope, SourceDiff, TemplateMapping, TodoItem, TranslationInfo, UploadFile, UrlChange, VersionInfo, WorkspaceLimits, WorkspaceRole } from "./driver.js";
+import type { AdminOperation, AnswerError, AnswerSettings, AssistBudget, AssistSettings, ConflictCheck, EntryAssistKind, EntryAssistResult, WorkspaceLlm, QuestionCandidate, QuestionGroup, QuestionLogSettings, AnswerEvent, AnswerResult, AnswerSource, AnswerStatus, ApiKeyScope, AuditEntry, AuditFilter, Auth, YomiClient, Credentials, Draft, EmbeddingBudget, EmbeddingSwitchStatus, EntryInput, HeavyPermission, ListConditions, McpCall, McpDraft, McpFields, QuerySpec, RegisteredQuery, IssuedSecret, SearchHit, SearchMode, SearchResult, RelatedEntry, RelatedSettings, LoginOptions, OidcLinkOptions, Member, OperationTarget, Organization, OrganizationCaps, PasskeyHandle, RequestExtras, Session, SitemapEntry, TokenScope, SourceDiff, TemplateMapping, TodoItem, TranslationInfo, UploadFile, UrlChange, VersionInfo, WorkspaceLimits, WorkspaceRole } from "./driver.js";
 import type { TiptapDoc } from "./body.js";
 import { mailCursor, waitForToken } from "./mail.js";
 import { isSuccess, parseSetCookie, toHttpResponse, type HttpResponse } from "./http.js";
@@ -1910,11 +1910,11 @@ export function connectAdmin(baseUrl: string, todo: (what: string) => never): Yo
       ensure("パスキーでの再認証", await request("POST", `${ADMIN}/session/reauth`, { auth: session(s), body: { passkey: assertion } }));
     },
     loginWithOidcRaw,
-    async startOidcLinkRaw(auth: Auth, options: { organizationSlug?: string } = {}): Promise<HttpResponse> {
-      const body = options.organizationSlug === undefined ? undefined : { organizationSlug: options.organizationSlug };
+    async startOidcLinkRaw(auth: Auth, options: OidcLinkOptions = {}): Promise<HttpResponse> {
+      const body = options.organizationSlug === undefined ? undefined : { organizationSlug: options.organizationSlug, invitationToken: options.invitationToken };
       return request("POST", `${ADMIN}/me/identities/oidc/start`, { auth, body });
     },
-    async linkOidcIdentity(s: Session, options: { organizationSlug?: string } = {}): Promise<void> {
+    async linkOidcIdentity(s: Session, options: OidcLinkOptions = {}): Promise<void> {
       const start = ensure("SSOのひも付けの開始", await implemented.startOidcLinkRaw(session(s), options));
       // IdPからの戻り（別のサイトからの移動）では、SameSite=Strict のセッションのCookieは送られない
       const flowCookies = new Map<string, string>();

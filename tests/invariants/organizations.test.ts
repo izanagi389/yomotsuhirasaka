@@ -14,8 +14,9 @@ import { expectIndistinguishable } from "./support/compare.js";
 import { env } from "./support/env.js";
 import { mailCursor, newMailWithin, waitForToken } from "./support/mail.js";
 import { startReceiver } from "./support/net.js";
-import { startOidcIdp, type MockIdp } from "./support/oidc-idp.js";
+import { startOidcIdp } from "./support/oidc-idp.js";
 import { operationsOf } from "./support/operations.js";
+import { connectIdp } from "./support/organization-idp.js";
 import { cloneTemplate, postType, type TemplateSpec } from "./support/template.js";
 import { lazyWorld, makeOrganization, makeWorkspace, marker, sleep, uniqueIp, type OrganizationFixture, type World } from "./support/world.js";
 
@@ -380,24 +381,6 @@ inv(
   },
   180_000,
 );
-
-/** 組織 X のIdPを起動し、X の接続先に設定して、X にドメインを割り当てる（INV-ORG-12・13）。 */
-async function connectIdp(w: World, x: OrganizationFixture, domain: string): Promise<MockIdp> {
-  const { yomi, serverAdmin, serverAdminSession } = w;
-  const port = env.oidc.port + 1;
-  const client = { clientId: "yomi-inv-org", clientSecret: randomBytes(24).toString("hex") };
-  const idp = await startOidcIdp({ port, issuer: `http://127.0.0.1:${port}`, ...client });
-  try {
-    await yomi.reauthenticate(serverAdminSession, serverAdmin);
-    expectSuccess(await yomi.assignOrganizationDomainRaw(asSession(serverAdminSession), x.id, domain), "サーバー管理者による X へのドメインの割り当て");
-    await yomi.reauthenticate(x.adminSession, x.admin);
-    expectSuccess(await yomi.setOrganizationOidcRaw(asSession(x.adminSession), x.id, { issuer: idp.issuer, ...client }), "X の管理者による組織のOIDCの接続先の設定");
-    return idp;
-  } catch (e) {
-    await idp.close();
-    throw e;
-  }
-}
 
 inv(
   "inv_org_12",
