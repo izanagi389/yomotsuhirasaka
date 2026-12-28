@@ -1,4 +1,4 @@
-//! 組織のSSO必須（INV-ORG-14・15・17）の結合テスト（本物のPostgreSQL。13-security.md「OIDC/SSO」の「SSO必須」）。
+//! 組織のSSO必須（INV-ORG-14〜17）の結合テスト（本物のPostgreSQL。13-security.md「OIDC/SSO」の「SSO必須」）。
 //! 組織の入口でログインしたセッションは、DBに直接作る。本物の IdP でのログインからの約束は
 //! `tests/invariants/sso-required.test.ts` で確かめる。
 //!
@@ -12,6 +12,7 @@ use common::server::*;
 use common::{insert_membership, with_scratch};
 use serde_json::{Value, json};
 use uuid::Uuid;
+use yomi_server::auth::session;
 
 const NOT_FOUND: (u16, Option<&str>) = (404, Some("not_found"));
 
@@ -385,6 +386,237 @@ async fn preview_tokens_from_before_the_switch_stop_working() {
         let refused = (401, Some("invalid_preview_token"));
         assert_error(&preview(&before).await, refused, "issued before the switch");
         assert_ok(&preview(&issue().await).await, "issued after the switch");
+    })
+    .await;
+}
+
+/// このセッションで、CMS側のパスキーで再認証したことにする（署名の照合はこのテストでは使わない）。
+async fn confirm_with_passkey(server: &Server, s: &Login) {
+    let id: Uuid = sqlx::query_scalar("SELECT id FROM yomi.sessions WHERE token_hash = $1")
+        .bind(yomi_server::auth::token::digest(&s.cookie))
+        .fetch_one(&server.pool)
+        .await
+        .unwrap();
+    session::mark_reauthenticated(&server.pool, id, session::Method::Passkey)
+        .await
+        .unwrap();
+    // 後からコードで再認証しても、確かめたことは消えない
+    session::mark_reauthenticated(&server.pool, id, session::Method::Totp)
+        .await
+        .unwrap();
+}
+
+/// 今から `days` 日後（RFC 3339）。
+async fn in_days(server: &Server, days: i32) -> String {
+    sqlx::query_scalar(
+        r#"SELECT to_char((now() + make_interval(days => $1)) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')"#,
+    )
+    .bind(days)
+    .fetch_one(&server.pool)
+    .await
+    .unwrap()
+}
+
+async fn exempt(server: &Server, s: &Login, org: Uuid, user: Uuid, days: i32) -> Resp {
+    let body = json!({"expiresAt": in_days(server, days).await});
+    let path = format!("/organizations/{org}/sso-exemptions/{user}");
+    call(server, s, "PUT", &path, Some(body)).await
+}
+
+#[tokio::test]
+async fn exempt_people_need_a_passkey_and_tokens_issued_after_the_designation() {
+    with_scratch(|app, migration| async move {
+        let server = start(config(&app, &migration)).await;
+        let (_, root) = user(&server, "root@example.test", true, true).await;
+        let (admin, _) = user(&server, "admin@example.test", false, true).await;
+        let (guest, by_code) = user(&server, "guest@example.test", false, true).await;
+        let x = organization(&server, &root, "xorg").await;
+        administers(&server, &x, admin).await;
+        insert_membership(&server.pool, x.ws, guest, "editor").await;
+        for id in [admin, guest] {
+            pretend_passkey(&server, id).await;
+        }
+        let entrance = entrance_session(&server, admin, x.id, "passkey").await;
+        let ws = format!("/workspaces/{}", x.ws);
+        let media = format!("{ws}/media");
+        let own = async |s: &Login| {
+            let all = parse(&read(&server, s, "/me/organizations").await);
+            (
+                all[0]["ssoSignInRequired"].clone(),
+                all[0]["ssoExempt"].clone(),
+            )
+        };
+
+        // 指定される前に発行したトークン（1つは、パスキーで確かめた後に発行したことにする）
+        let old = issue_token(&server, &by_code, &[x.ws]).await;
+        let old_with_passkey = issue_token(&server, &by_code, &[x.ws]).await;
+        sqlx::query(
+            "UPDATE yomi.personal_tokens SET passkey_confirmed = true WHERE token_hash = $1",
+        )
+        .bind(yomi_server::auth::token::digest(&old_with_passkey))
+        .execute(&server.pool)
+        .await
+        .unwrap();
+        assert_ok(&switch(&server, &entrance, x.id, true).await, "turn on");
+        assert_ok(
+            &exempt(&server, &entrance, x.id, guest, 30).await,
+            "designate",
+        );
+
+        // 指定されただけでは届かない
+        assert_error(
+            &read(&server, &by_code, &ws).await,
+            NOT_FOUND,
+            "confirmed with a code",
+        );
+        assert_eq!(own(&by_code).await, (json!(true), json!(true)));
+        // パスキーで確かめると届き、そこで発行したトークンも届く。前からあるトークンは届かないまま
+        confirm_with_passkey(&server, &by_code).await;
+        assert_ok(
+            &read(&server, &by_code, &ws).await,
+            "confirmed with a passkey",
+        );
+        assert_eq!(own(&by_code).await, (json!(false), json!(true)));
+        let new = issue_token(&server, &by_code, &[x.ws]).await;
+        assert_ok(&read_with_token(&server, &new, &media).await, "a new token");
+        for (token, what) in [
+            (&old, "an old token"),
+            (
+                &old_with_passkey,
+                "an old token issued after a passkey check",
+            ),
+        ] {
+            assert_error(
+                &read_with_token(&server, token, &media).await,
+                NOT_FOUND,
+                what,
+            );
+        }
+        // 使えるままのものは、影響の件数に数えない
+        let path = format!("/organizations/{}/sso-required", x.id);
+        let impact = parse(&read(&server, &entrance, &path).await)["impact"].clone();
+        assert_eq!(
+            impact,
+            json!({"sessions": 1, "personalTokens": 2, "unlinkedMembers": 1, "apiKeys": 0})
+        );
+
+        // 延長しても、指定の後に発行したトークンは使える。期限が切れた後の指定では、その前のトークンは使えない
+        assert_ok(&exempt(&server, &entrance, x.id, guest, 60).await, "extend");
+        assert_ok(
+            &read_with_token(&server, &new, &media).await,
+            "after extending",
+        );
+        sqlx::query("UPDATE yomi.sso_exemptions SET expires_at = now() - interval '1 second'")
+            .execute(&server.pool)
+            .await
+            .unwrap();
+        assert_error(
+            &read(&server, &by_code, &ws).await,
+            NOT_FOUND,
+            "after the expiry",
+        );
+        assert_error(
+            &read_with_token(&server, &new, &media).await,
+            NOT_FOUND,
+            "a token after the expiry",
+        );
+        assert_eq!(own(&by_code).await, (json!(true), json!(false)));
+        assert_ok(
+            &exempt(&server, &entrance, x.id, guest, 30).await,
+            "designate again",
+        );
+        assert_ok(&read(&server, &by_code, &ws).await, "designated again");
+        assert_error(
+            &read_with_token(&server, &new, &media).await,
+            NOT_FOUND,
+            "a token of the ended designation",
+        );
+
+        // 組織から外れると指定も消え、入り直しても例外に戻らない
+        let member = format!("/organizations/{}/members/{guest}", x.id);
+        assert_ok(
+            &call(&server, &entrance, "DELETE", &member, None).await,
+            "remove the member",
+        );
+        insert_membership(&server.pool, x.ws, guest, "editor").await;
+        assert_error(
+            &read(&server, &by_code, &ws).await,
+            NOT_FOUND,
+            "after rejoining",
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn exemptions_are_set_from_the_entrance_and_always_expire() {
+    with_scratch(|app, migration| async move {
+        let server = start(config(&app, &migration)).await;
+        let (_, root) = user(&server, "root@example.test", true, true).await;
+        let (admin, password) = user(&server, "admin@example.test", false, true).await;
+        let (guest, by_code) = user(&server, "guest@example.test", false, true).await;
+        let (outsider, _) = user(&server, "outsider@example.test", false, false).await;
+        let x = organization(&server, &root, "xorg").await;
+        administers(&server, &x, admin).await;
+        insert_membership(&server.pool, x.ws, guest, "editor").await;
+        pretend_passkey(&server, admin).await;
+        let entrance = entrance_session(&server, admin, x.id, "passkey").await;
+        let just_signed_in = entrance_session(&server, admin, x.id, "oidc").await;
+        let list = format!("/organizations/{}/sso-exemptions", x.id);
+        let of_guest = format!("{list}/{guest}");
+        let needs_sign_in = (403, Some("organization_sign_in_needed"));
+
+        // 有効にする前から指定できる。パスワードの管理者と、パスキーで確かめていない管理者は指定できない
+        assert_error(&exempt(&server, &password, x.id, guest, 30).await, needs_sign_in, "password session");
+        assert_error(&exempt(&server, &just_signed_in, x.id, guest, 30).await, (403, Some("reauth_required")), "no passkey check");
+        assert_error(&exempt(&server, &by_code, x.id, guest, 30).await, NOT_FOUND, "not an administrator");
+        assert_error(&exempt(&server, &entrance, x.id, outsider, 30).await, NOT_FOUND, "not a member");
+        for body in [json!({}), json!({"expiresAt": null}), json!({"expiresAt": "infinity"})] {
+            let res = call(&server, &entrance, "PUT", &of_guest, Some(body)).await;
+            assert_eq!(res.status, 400, "{}", res.body);
+        }
+        for days in [-1, 366] {
+            assert_eq!(exempt(&server, &entrance, x.id, guest, days).await.status, 400, "{days} days");
+        }
+        assert_ok(&exempt(&server, &entrance, x.id, guest, 365).await, "designate");
+        let seen = parse(&read(&server, &entrance, &list).await);
+        assert_eq!((&seen["defaultDays"], &seen["maxDays"]), (&json!(90), &json!(365)));
+        assert_eq!(seen["exemptions"].as_array().unwrap().len(), 1);
+        assert_eq!(seen["exemptions"][0]["userId"], json!(guest));
+        assert_eq!(seen["exemptions"][0]["hasPasskey"], json!(false));
+
+        // 例外の管理者は、パスキーで確かめても、自分の期限を延ばせない
+        assert_ok(&switch(&server, &entrance, x.id, true).await, "turn on");
+        assert_error(
+            &exempt(&server, &entrance, x.id, admin, 30).await,
+            (403, Some("self_exemption_not_allowed")),
+            "oneself",
+        );
+        assert_ok(&exempt(&server, &root, x.id, admin, 30).await, "exempt the administrator");
+        confirm_with_passkey(&server, &password).await;
+        assert_ok(&read(&server, &password, &list).await, "an exempt administrator reads the list");
+        assert_error(&exempt(&server, &password, x.id, admin, 60).await, needs_sign_in, "an exempt administrator");
+
+        // 取り消しは1回だけ。サーバー管理者も取り消せる
+        assert_ok(&call(&server, &root, "DELETE", &of_guest, None).await, "remove");
+        assert_error(&call(&server, &root, "DELETE", &of_guest, None).await, NOT_FOUND, "remove again");
+        let records: Vec<(String, Vec<Uuid>)> = sqlx::query_as(
+            "SELECT action, target_ids::uuid[] FROM yomi.audit_log
+             WHERE organization_id = $1 AND action LIKE 'organization.sso_exemption%' ORDER BY created_at",
+        )
+        .bind(x.id)
+        .fetch_all(&server.pool)
+        .await
+        .unwrap();
+        let set = "organization.sso_exemption_set".to_owned();
+        assert_eq!(
+            records,
+            [
+                (set.clone(), vec![x.id, guest]),
+                (set, vec![x.id, admin]),
+                ("organization.sso_exemption_removed".to_owned(), vec![x.id, guest]),
+            ]
+        );
     })
     .await;
 }

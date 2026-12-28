@@ -92,8 +92,23 @@ async fn require_passkey_enrollment(
     {
         refuse_organization_session(current)?;
     }
+    require_own_passkey(current)?;
     if !current.may_enroll_passkey() {
         return Err(ApiError::reauth_required());
+    }
+    Ok(())
+}
+
+/// 既にパスキーを持っている人には、パスキーを足す・外す前に、パスキーで確かめさせる（2026-12-28、持ち主の判断）。
+/// 盗んだTOTPや復旧コードで、自分のパスキーを足されないようにするため。足されると、後でSSO必須の例外に指定された
+/// ときにも届いてしまう（13-security.md「SSO必須」、INV-ORG-14）。パスキーを失くした人は、多要素認証のリセットを頼む。
+fn require_own_passkey(current: &session::Current) -> Result<(), ApiError> {
+    if current.has_passkey && !current.passkey_confirmed {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "passkey_confirmation_required",
+            "Confirm with one of your passkeys before you change your passkeys.",
+        ));
     }
     Ok(())
 }
@@ -361,6 +376,10 @@ pub async fn confirm_passkey(
         }
     };
     session::revoke_others(&mut *tx, current.user_id, current.id).await?;
+    // 同時の別の登録が先に終わっていれば、このセッションは失効している（前の確認をすり抜けて2つ目を足させない）
+    if !session::lock_active(&mut *tx, current.id).await? {
+        return Err(ApiError::unauthenticated());
+    }
     notify(&state, &mut *tx, &current, Event::PasskeyAdded).await?;
     audit::record(
         &mut *tx,
@@ -389,6 +408,7 @@ pub async fn remove_passkey(
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     require_cookie_session(&current)?;
+    require_own_passkey(&current)?;
     require_mfa_change(&current)?;
     let id = uuid::Uuid::parse_str(&id).map_err(|_| ApiError::not_found())?;
     let mut tx = state.pool.begin().await.map_err(anyhow::Error::from)?;

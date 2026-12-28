@@ -16,6 +16,7 @@
 | `invalid_passkey` | 422 | パスキーを確認できません |
 | `no_passkeys` | 409 | パスキーが登録されていません |
 | `passkey_already_registered` | 409 | 登録済みのパスキーです |
+| `passkey_confirmation_required` | 403 | 登録済みのパスキーでの確認が必要です（パスキーの追加と削除） |
 | `too_many_passkeys` | 409 | パスキーの数の上限です |
 | `passkeys_unavailable` | 503 | このサーバーではパスキーを使えません |
 | `mfa_required` | 403 | 管理の操作に必要な多要素認証を設定していません |

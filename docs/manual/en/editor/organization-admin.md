@@ -1,4 +1,4 @@
-<!-- source-sha256: 424fef1efb03fd9021e509d5a122a58b07aff0745cbefc919724574514837033 -->
+<!-- source-sha256: 023cc3acd4f7c77e83a3fd81ed183a7bf3ecc112ae9468b3d42b7f2060cea1d1 -->
 # For organization administrators
 
 An organization is a unit that groups workspaces and members (such as a company or a department). Organization administrators manage the organization from "Organization settings" in their account menu. If you are an administrator of several organizations, choose one in "Organization" at the top of the screen. Server administrators open it from "Server administration" → "Organization".
@@ -112,7 +112,7 @@ To do the following, log in again another way.
 - Linking and unlinking external accounts
 - Changing your password
 
-To change multi-factor authentication, you need to confirm with a passkey, authenticator app or recovery code of this CMS. Logging in at the IdP alone is not enough to change it. If you have not set up multi-factor authentication yet, log in with a password or another way to set it up (only people with no other way to log in can register their first passkey).
+To change multi-factor authentication, you need to confirm with a passkey, authenticator app or recovery code of this CMS. Logging in at the IdP alone is not enough to change it. If you have a passkey, you need to confirm with a passkey before you add or remove one. If you have not set up multi-factor authentication yet, log in with a password or another way to set it up (only people with no other way to log in can register their first passkey).
 
 Personal tokens you issue also work only within that organization.
 

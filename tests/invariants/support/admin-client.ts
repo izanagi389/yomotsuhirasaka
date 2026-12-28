@@ -749,6 +749,32 @@ export function connectAdmin(baseUrl: string, todo: (what: string) => never): Yo
   const auditPath = (workspaceId: string | null) => (workspaceId === null ? `${ADMIN}/audit-log` : `${ADMIN}/workspaces/${workspaceId}/audit-log`);
   const auditPageRaw = (auth: Auth, workspaceId: string | null, before?: string, extras?: RequestExtras): Promise<HttpResponse> =>
     request("GET", auditPath(workspaceId), { auth, extras: { ...extras, query: { ...(extras?.query ?? {}), limit: "500", ...(before ? { before } : {}) } } });
+  /** 監査ログを、続きがなくなるまで読む。`page` は1ページを読む。 */
+  const allAuditEntries = async (page: (before?: string) => Promise<HttpResponse>): Promise<AuditEntry[]> => {
+    const out: AuditEntry[] = [];
+    let before: string | undefined;
+    for (;;) {
+      const res = ensure("監査ログの読み取り", await page(before));
+      const { entries, nextBefore } = JSON.parse(res.text) as { entries?: unknown; nextBefore?: unknown };
+      if (!Array.isArray(entries)) throw new SetupError("監査ログの応答の読み取り", res);
+      for (const raw of entries as Record<string, unknown>[]) {
+        const { id, action, actorUserId, targetIds } = raw;
+        if (
+          typeof id !== "string" ||
+          typeof action !== "string" ||
+          !(typeof actorUserId === "string" || actorUserId === null) ||
+          !Array.isArray(targetIds) ||
+          !targetIds.every((t) => typeof t === "string")
+        ) {
+          throw new SetupError("監査ログの記録の読み取り", res);
+        }
+        out.push({ id, action, actorUserId, targetIds: targetIds as string[], raw });
+      }
+      if (nextBefore === null || nextBefore === undefined) return out;
+      if (typeof nextBefore !== "string") throw new SetupError("監査ログの続きの読み取り", res);
+      before = nextBefore;
+    }
+  };
   const auditFilterQuery = (f?: AuditFilter): Record<string, string> => ({
     ...(f?.action ? { action: f.action } : {}),
     ...(f?.actorUserId ? { actor: f.actorUserId } : {}),
@@ -1742,6 +1768,10 @@ export function connectAdmin(baseUrl: string, todo: (what: string) => never): Yo
       request("DELETE", `${ADMIN}/organizations/${organizationId}/oidc`, { auth }),
     setSsoRequiredRaw: (auth: Auth, organizationId: string, required: boolean) =>
       request("PUT", `${ADMIN}/organizations/${organizationId}/sso-required`, { auth, body: { required } }),
+    setSsoExemptionRaw: (auth: Auth, organizationId: string, userId: string, expiresAt: Date | null) =>
+      request("PUT", `${ADMIN}/organizations/${organizationId}/sso-exemptions/${userId}`, { auth, body: { expiresAt: expiresAt?.toISOString() ?? null } }),
+    removeSsoExemptionRaw: (auth: Auth, organizationId: string, userId: string) =>
+      request("DELETE", `${ADMIN}/organizations/${organizationId}/sso-exemptions/${userId}`, { auth }),
     assignOrganizationDomainRaw: (auth: Auth, organizationId: string, domain: string) =>
       request("POST", `${ADMIN}/organizations/${organizationId}/jit-domains`, { auth, body: { domain } }),
     inviteToOrganization: (s: Session, organizationId: string, email: string): Promise<string> =>
@@ -1859,31 +1889,14 @@ export function connectAdmin(baseUrl: string, todo: (what: string) => never): Yo
       if (typeof id !== "string" || typeof secret !== "string") throw new SetupError("監査ログの書き出し先の読み取り", res);
       return { id, secret };
     },
-    async readAuditLog(s: Session, workspaceId: string | null): Promise<AuditEntry[]> {
-      const out: AuditEntry[] = [];
-      let before: string | undefined;
-      for (;;) {
-        const res = ensure("監査ログの読み取り", await auditPageRaw(session(s), workspaceId, before));
-        const page = JSON.parse(res.text) as { entries?: unknown; nextBefore?: unknown };
-        if (!Array.isArray(page.entries)) throw new SetupError("監査ログの応答の読み取り", res);
-        for (const raw of page.entries as Record<string, unknown>[]) {
-          const { id, action, actorUserId, targetIds } = raw;
-          if (
-            typeof id !== "string" ||
-            typeof action !== "string" ||
-            !(typeof actorUserId === "string" || actorUserId === null) ||
-            !Array.isArray(targetIds) ||
-            !targetIds.every((t) => typeof t === "string")
-          ) {
-            throw new SetupError("監査ログの記録の読み取り", res);
-          }
-          out.push({ id, action, actorUserId, targetIds: targetIds as string[], raw });
-        }
-        if (page.nextBefore === null || page.nextBefore === undefined) return out;
-        if (typeof page.nextBefore !== "string") throw new SetupError("監査ログの続きの読み取り", res);
-        before = page.nextBefore;
-      }
-    },
+    readAuditLog: (s: Session, workspaceId: string | null) => allAuditEntries((before) => auditPageRaw(session(s), workspaceId, before)),
+    readOrganizationAuditLog: (s: Session, organizationId: string) =>
+      allAuditEntries((before) =>
+        request("GET", `${ADMIN}/organizations/${organizationId}/audit-log`, {
+          auth: session(s),
+          extras: { query: { limit: "500", ...(before ? { before } : {}) } },
+        }),
+      ),
     async createWebhook(s: Session, workspaceId: string, url: string): Promise<{ id: string; secret: string }> {
       const res = ensure("Webhookの登録", await createWebhookRaw(session(s), workspaceId, url));
       const { id, secret } = JSON.parse(res.text) as { id?: unknown; secret?: unknown };

@@ -3,6 +3,7 @@
 //! - 必須の組織に届くのは、その組織の入口でログインしたセッションと、そこで発行した個人トークンだけ。
 //!   セッションやトークンは失効させず、届かない組織をリクエストのたびに読む（[`closed_to`]）。ほかの組織での使い方は変わらない。
 //! - サーバー管理者（組織の入口を使っていないとき）は対象にしない。
+//! - 例外に指定された人は、CMS側のパスキーで確かめたときだけ届く（`sso_exemptions`）。
 //! - 有効にできるのは、その組織の入口のセッションでパスキーで確かめた管理者だけ。立場の確認は `http::admin_sso_required`。
 //! - 今の接続先（秘密の値を含む）でログインし直した後でなければ、有効にできない（[`enable`]）。
 //! - 有効な間は、接続先の変更と削除を断る（`organization_oidc`）。
@@ -18,19 +19,43 @@ use crate::auth::session;
 use crate::config::SessionConfig;
 use crate::organization_oidc::lock_organization;
 
+/// 照合するもの（例外の人が、パスキーで確かめたかを読むため）。
+#[derive(Debug, Clone, Copy)]
+pub enum Credential {
+    Session(Uuid),
+    PersonalToken(Uuid),
+}
+
 /// SSO必須のために届かない組織。所属しているかによらず、すべて返す（既定は通さない）。
+/// 期限内の例外の人は、パスキーで確かめたセッションと、指定された後にそのセッションから発行したトークンなら通す。
 /// 組織の入口のセッションとトークンが届くのは入口の組織だけ（`Current::reaches_organization`）で、そこは必ず通すので、空になる。
 pub async fn closed_to(
     executor: impl PgExecutor<'_>,
+    credential: Credential,
     entrance_organization_id: Option<Uuid>,
     is_server_admin: bool,
 ) -> Result<Vec<Uuid>> {
     if entrance_organization_id.is_some() || is_server_admin {
         return Ok(Vec::new());
     }
+    let (session, token) = match credential {
+        Credential::Session(id) => (Some(id), None),
+        Credential::PersonalToken(id) => (None, Some(id)),
+    };
     Ok(sqlx::query_scalar(
-        "SELECT organization_id FROM yomi.organization_oidc WHERE sso_required_since IS NOT NULL",
+        "SELECT c.organization_id FROM yomi.organization_oidc c
+         WHERE c.sso_required_since IS NOT NULL
+           AND NOT EXISTS (
+               SELECT 1 FROM yomi.sso_exemptions e
+               WHERE e.organization_id = c.organization_id AND e.expires_at > now()
+                 AND (EXISTS (SELECT 1 FROM yomi.sessions s
+                              WHERE s.id = $1 AND s.user_id = e.user_id AND s.passkey_confirmed)
+                      OR EXISTS (SELECT 1 FROM yomi.personal_tokens t
+                                 WHERE t.id = $2 AND t.user_id = e.user_id AND t.passkey_confirmed
+                                   AND t.created_at > e.designated_at)))",
     )
+    .bind(session)
+    .bind(token)
     .fetch_all(executor)
     .await?)
 }
@@ -94,24 +119,31 @@ pub async fn view(pool: &PgPool, session: &SessionConfig, organization: Uuid) ->
     })
 }
 
+/// 有効にしても届く、例外の人のものは数えない。
 /// ほかの組織の入口のセッションとトークンは、もともとこの組織に届かないので数えない（ほかの組織への所属も推測させない）。
 async fn impact(pool: &PgPool, session: &SessionConfig, organization: Uuid) -> Result<Impact> {
     let (sessions, personal_tokens, unlinked_members, api_keys) = sqlx::query_as(
         "WITH affected AS (
-             SELECT u.id FROM yomi.organization_members om JOIN yomi.users u ON u.id = om.user_id
+             SELECT u.id, e.designated_at AS exempt_since
+             FROM yomi.organization_members om JOIN yomi.users u ON u.id = om.user_id
+             LEFT JOIN yomi.sso_exemptions e
+                 ON e.organization_id = om.organization_id AND e.user_id = om.user_id AND e.expires_at > now()
              WHERE om.organization_id = $1 AND NOT u.is_server_admin AND NOT u.disabled
          )
          SELECT
              (SELECT count(*) FROM yomi.sessions s JOIN affected a ON a.id = s.user_id
               WHERE s.entrance_organization_id IS NULL AND NOT s.mfa_pending
                 AND s.revoked_at IS NULL AND s.expires_at > now()
-                AND s.last_seen_at > now() - make_interval(secs => $2)),
+                AND s.last_seen_at > now() - make_interval(secs => $2)
+                AND NOT (s.passkey_confirmed AND a.exempt_since IS NOT NULL)),
              (SELECT count(*) FROM yomi.personal_tokens t JOIN affected a ON a.id = t.user_id
               WHERE t.entrance_organization_id IS NULL AND t.revoked_at IS NULL AND t.expires_at > now()
+                AND NOT (t.passkey_confirmed AND coalesce(t.created_at > a.exempt_since, false))
                 AND (t.organization_id = $1
                      OR t.workspace_ids && ARRAY(SELECT w.id FROM yomi.workspaces w WHERE w.organization_id = $1))),
              (SELECT count(*) FROM affected a
-              WHERE NOT EXISTS (SELECT 1 FROM yomi.external_identities x
+              WHERE a.exempt_since IS NULL
+                AND NOT EXISTS (SELECT 1 FROM yomi.external_identities x
                                 JOIN yomi.organization_oidc c ON c.organization_id = $1 AND c.issuer = x.issuer
                                 WHERE x.user_id = a.id AND x.entrance_organization_id = $1)),
              (SELECT count(*) FROM yomi.api_keys k JOIN yomi.workspaces w ON w.id = k.workspace_id

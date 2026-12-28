@@ -201,6 +201,9 @@ pub mod action {
     /// 組織のSSO必須を有効・無効にした（組織の管理者に知らせる。INV-ORG-15）。
     pub const SSO_REQUIRED_ENABLED: &str = "organization.sso_required_enabled";
     pub const SSO_REQUIRED_DISABLED: &str = "organization.sso_required_disabled";
+    /// 組織のSSO必須の例外を、指定・延長した（詳細は期限）、取り消した（組織の管理者に知らせる。INV-ORG-16）。
+    pub const SSO_EXEMPTION_SET: &str = "organization.sso_exemption_set";
+    pub const SSO_EXEMPTION_REMOVED: &str = "organization.sso_exemption_removed";
     /// サーバー管理者が、組織にJITのドメインを割り当てた・外した（詳細はドメイン。組織の管理者に知らせる）。
     pub const ORGANIZATION_JIT_DOMAIN_ASSIGNED: &str = "organization.jit_domain_assigned";
     pub const ORGANIZATION_JIT_DOMAIN_UNASSIGNED: &str = "organization.jit_domain_unassigned";

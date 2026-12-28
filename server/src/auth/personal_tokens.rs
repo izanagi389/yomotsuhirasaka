@@ -113,6 +113,8 @@ pub struct Scope<'a> {
     pub organization_id: Option<Uuid>,
     /// 組織の入口のセッションから発行するときの、入口の組織。使えるのもその組織の中だけになる（INV-ORG-12）。
     pub entrance_organization_id: Option<Uuid>,
+    /// CMS側のパスキーで確かめたセッションから発行するか（SSO必須の例外の人のトークンは、これが要る。INV-ORG-14）。
+    pub passkey_confirmed: bool,
 }
 
 /// トークンを発行する。有効期限は [`check_expiry`] で確かめておくこと。
@@ -127,8 +129,8 @@ pub async fn issue<'e>(
     let id = Uuid::new_v4();
     let display_prefix: String = secret.chars().take(PREFIX.len() + 4).collect();
     let expires_at: String = sqlx::query_scalar(crate::sql!(
-        "INSERT INTO yomi.personal_tokens (id, user_id, name, token_hash, display_prefix, scopes, workspace_ids, organization_id, entrance_organization_id, expires_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::timestamptz)
+        "INSERT INTO yomi.personal_tokens (id, user_id, name, token_hash, display_prefix, scopes, workspace_ids, organization_id, entrance_organization_id, passkey_confirmed, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::timestamptz)
          RETURNING to_char(expires_at AT TIME ZONE 'UTC', {RFC3339})"
     ))
     .bind(id)
@@ -140,6 +142,7 @@ pub async fn issue<'e>(
     .bind(scope.workspaces)
     .bind(scope.organization_id)
     .bind(scope.entrance_organization_id)
+    .bind(scope.passkey_confirmed)
     .bind(expires_at)
     .fetch_one(executor)
     .await?;
@@ -352,8 +355,13 @@ pub async fn resolve(pool: &PgPool, presented: &str) -> Result<Option<Current>> 
             .execute(pool)
             .await?;
     }
-    let closed_organizations =
-        crate::sso_required::closed_to(pool, entrance_organization_id, is_server_admin).await?;
+    let closed_organizations = crate::sso_required::closed_to(
+        pool,
+        crate::sso_required::Credential::PersonalToken(token_id),
+        entrance_organization_id,
+        is_server_admin,
+    )
+    .await?;
     Ok(Some(Current::from_token(
         user_id,
         email,

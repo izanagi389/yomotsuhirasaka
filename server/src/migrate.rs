@@ -325,6 +325,11 @@ pub const MIGRATIONS: &[(i32, &str, &str)] = &[
         "sso_required",
         include_str!("../migrations/0066_sso_required.sql"),
     ),
+    (
+        67,
+        "sso_exemptions",
+        include_str!("../migrations/0067_sso_exemptions.sql"),
+    ),
 ];
 
 /// 共通のスキーマの名前。
@@ -380,6 +385,8 @@ pub const TABLE_PRIVILEGES: &[(&str, &str)] = &[
     ("organization_llm", "SELECT, INSERT, UPDATE, DELETE"),
     // 組織のOIDCの接続先（組織の管理者が変える。クライアントの秘密は暗号化して持つ）
     ("organization_oidc", "SELECT, INSERT, UPDATE, DELETE"),
+    // 組織のSSO必須の例外（期限を変えたら更新し、取り消したら消す）
+    ("sso_exemptions", "SELECT, INSERT, UPDATE, DELETE"),
     // 組織のJITのドメイン（サーバー管理者が割り当て・外す。変えるときは外して割り当て直す）
     ("organization_jit_domains", "SELECT, INSERT, DELETE"),
     // ワークスペースの埋め込みのモデルの切り替えの開始の記録（M4）

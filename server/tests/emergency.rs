@@ -57,6 +57,7 @@ async fn emergency_cli() {
                 workspaces: &[a],
                 organization_id: None,
                 entrance_organization_id: None,
+                passkey_confirmed: false,
             },
             "2999-01-01T00:00:00Z",
         )

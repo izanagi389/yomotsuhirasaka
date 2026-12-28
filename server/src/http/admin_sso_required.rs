@@ -35,19 +35,28 @@ fn rejection(rejected: Rejected) -> ApiError {
     }
 }
 
-/// 切り替えてよい人か。有効にできるのは、その組織の入口のセッションだけ（ログインできることを確かめるため。サーバー管理者も不可）。
+/// SSO必須にかかわる設定を変えてよい人か。その組織の入口のセッションで、パスキーで確かめた管理者だけ。
+/// `server_admin` が真なら（サーバー管理者として見ていて、許す操作なら）、入口を問わない。
 /// 組織の入口の管理者の再認証は、CMS側のパスキーだけが有効になる（`auth::session` の `sso_reauth_counts`）。
+pub(super) fn require_entrance_admin(
+    current: &Current,
+    org: Uuid,
+    server_admin: bool,
+) -> Result<(), ApiError> {
+    if !server_admin && current.entrance_organization_id != Some(org) {
+        return Err(sign_in_needed());
+    }
+    require_reauth(current)
+}
+
+/// 切り替えてよい人か。有効にできるのは、その組織の入口のセッションだけ（ログインできることを確かめるため。サーバー管理者も不可）。
 fn authorize(
     current: &Current,
     found: OrganizationAccess,
     org: Uuid,
     required: bool,
 ) -> Result<(), ApiError> {
-    let by_server_admin = !required && found.server_admin;
-    if !by_server_admin && current.entrance_organization_id != Some(org) {
-        return Err(sign_in_needed());
-    }
-    require_reauth(current)
+    require_entrance_admin(current, org, !required && found.server_admin)
 }
 
 pub async fn get(

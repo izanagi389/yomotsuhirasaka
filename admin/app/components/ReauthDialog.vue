@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
 const { t } = useI18n();
-const { open, finish } = useReauth();
+const { open, passkeyOnly, finish } = useReauth();
 const { me, refresh } = useAuth();
 const api = useApi();
 const sso = useSso();
@@ -26,7 +26,12 @@ async function withIdp() {
 }
 
 // コードかパスワードで再認証するか（SSOのセッションは、パスキーの登録の前にTOTPを確かめるときだけ）
-const usesSecret = computed(() => !me.value?.sso || !!me.value?.secondFactorReauth);
+const usesSecret = computed(() => !passkeyOnly.value && (!me.value?.sso || !!me.value?.secondFactorReauth));
+const idpAllowed = computed(() => !passkeyOnly.value && !!me.value?.idpReauthAllowed);
+const passkeyDescription = computed(() => {
+  if (passkeyOnly.value) return t("reauth.passkeyOnlyDescription");
+  return idpAllowed.value ? t("reauth.ssoDescription") : t("reauth.ssoAdminDescription");
+});
 const secret = ref("");
 const useRecovery = ref(false);
 const error = ref<unknown>(null);
@@ -90,11 +95,11 @@ function onOpenChange(v: boolean) {
           <DialogDescription>{{ t("reauth.description") }}</DialogDescription>
         </DialogHeader>
         <FormError :error="error" />
-        <!-- SSOのセッション: パスキーか、IdPでのログインのし直し（Q108, Q131） -->
+        <!-- パスキーの追加と削除はパスキーだけ。SSOのセッション: パスキーか、IdPでのログインのし直し（Q108, Q131） -->
         <div v-if="!usesSecret" class="grid gap-2">
-          <p class="text-sm text-muted-foreground">{{ me?.idpReauthAllowed ? t("reauth.ssoDescription") : t("reauth.ssoAdminDescription") }}</p>
+          <p class="text-sm text-muted-foreground">{{ passkeyDescription }}</p>
           <Button type="button" :disabled="busy" @click="withPasskey">{{ t("auth.usePasskey") }}</Button>
-          <Button v-if="me?.idpReauthAllowed" type="button" variant="outline" :disabled="busy" @click="withIdp">{{ t("reauth.withIdp") }}</Button>
+          <Button v-if="idpAllowed" type="button" variant="outline" :disabled="busy" @click="withIdp">{{ t("reauth.withIdp") }}</Button>
         </div>
         <div v-else class="grid gap-2">
           <Label for="reauth-secret">

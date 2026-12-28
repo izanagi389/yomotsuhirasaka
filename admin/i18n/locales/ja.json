@@ -36,6 +36,7 @@
     "confirm": "確認",
     "ssoDescription": "パスキーか、IdPでもう一度ログインして確認します。IdPで確認した場合は、戻った後に操作をやり直してください。",
     "ssoAdminDescription": "シングルサインオンでログインした管理者は、パスキーで確認します。",
+    "passkeyOnlyDescription": "登録済みのパスキーで確認します。パスキーをなくしたときは、管理者に多要素認証のリセットを頼んでください。",
     "withIdp": "IdPでもう一度ログインする"
   },
   "reset": {
@@ -151,6 +152,7 @@
     "breached_password": "このパスワードは、過去に漏えいしたパスワードの一覧に載っています。別のものを選んでください。",
     "invalid_token": "リンクが正しくないか、期限が切れています。",
     "reauth_required": "本人の確認が必要です。",
+    "passkey_confirmation_required": "登録済みのパスキーでの確認が必要です。",
     "reauth_failed": "本人を確認できませんでした。",
     "mfa_required": "この操作には多要素認証の設定が必要です。",
     "mfa_setup_required": "先に多要素認証を設定してください。",
@@ -867,6 +869,8 @@
         "oidc_removed": "組織のシングルサインオンを削除",
         "sso_required_enabled": "組織のシングルサインオンの必須を有効化",
         "sso_required_disabled": "組織のシングルサインオンの必須を無効化",
+        "sso_exemption_set": "組織のシングルサインオンの必須の例外を指定・延長",
+        "sso_exemption_removed": "組織のシングルサインオンの必須の例外を取り消し",
         "jit_domain_assigned": "組織にドメインを割り当て",
         "jit_domain_unassigned": "組織のドメインの割り当てを解除"
       }

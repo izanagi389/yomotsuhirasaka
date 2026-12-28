@@ -36,6 +36,7 @@
     "confirm": "Confirm",
     "ssoDescription": "Confirm with a passkey, or by signing in to the identity provider again. If you use the identity provider, repeat the action after you return.",
     "ssoAdminDescription": "Administrators who signed in with single sign-on confirm with a passkey.",
+    "passkeyOnlyDescription": "Confirm with a passkey you have already added. If you lost your passkeys, ask an administrator to reset your multi-factor authentication.",
     "withIdp": "Sign in to the identity provider again"
   },
   "reset": {
@@ -151,6 +152,7 @@
     "breached_password": "This password appears in known data breaches. Choose a different one.",
     "invalid_token": "The link is invalid or has expired.",
     "reauth_required": "Please confirm your identity.",
+    "passkey_confirmation_required": "Confirm with a passkey you have already added.",
     "reauth_failed": "Your identity could not be confirmed.",
     "mfa_required": "This operation requires multi-factor authentication.",
     "no_template": "This organization has no deployed template yet. Deploy a template first.",
@@ -867,6 +869,8 @@
         "oidc_removed": "Organization single sign-on removed",
         "sso_required_enabled": "Organization single sign-on requirement turned on",
         "sso_required_disabled": "Organization single sign-on requirement turned off",
+        "sso_exemption_set": "Exemption from the organization single sign-on requirement set or extended",
+        "sso_exemption_removed": "Exemption from the organization single sign-on requirement removed",
         "jit_domain_assigned": "Domain assigned to the organization",
         "jit_domain_unassigned": "Domain unassigned from the organization"
       }

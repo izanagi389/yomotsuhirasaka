@@ -5,6 +5,7 @@
 
 mod common;
 
+use common::organizations::{pretend_passkey, user};
 use common::server::*;
 use common::with_scratch;
 use passkey_authenticator::{Authenticator, MemoryStore, MockUserValidationMethod, UserCheck};
@@ -122,6 +123,14 @@ async fn passkeys_as_a_second_factor() {
         let assertion = assert_with!(laptop, challenge.body);
         let ok = mfa_step(&server, &pending, &format!("{{\"passkey\":{assertion}}}")).await;
         let s2 = session_from(&ok);
+        // 2段目をパスキーで通ったことを、セッションに残す（SSO必須の例外の人は、これで届く。INV-ORG-14）
+        let confirmed: bool =
+            sqlx::query_scalar("SELECT passkey_confirmed FROM yomi.sessions WHERE token_hash = $1")
+                .bind(yomi_server::auth::token::digest(&s2.cookie))
+                .fetch_one(&server.pool)
+                .await
+                .unwrap();
+        assert!(confirmed);
         assert_eq!(get(&server, "/api/admin/me", &s2).await.status, 200);
         let list = get(&server, "/api/admin/me/mfa/passkeys", &s2).await;
         assert!(!list.body.contains("\"lastUsedAt\":null"), "{}", list.body);
@@ -161,6 +170,10 @@ async fn passkeys_as_a_second_factor() {
         // 多要素認証を設定した人は、パスワードだけでは再認証できない
         let res = send(&server, "POST", "/api/admin/session/reauth", &s2, Some(&format!("{{\"password\":\"{PASSWORD}\"}}"))).await;
         assert_eq!(res.status, 403);
+
+        // パスキーでログインしたセッションなら、パスキーをもう1つ足し始められる
+        let res = send(&server, "POST", "/api/admin/me/mfa/passkeys", &s2, Some("{\"name\":\"another\"}")).await;
+        assert_eq!(res.status, 200, "{}", res.body);
 
         // TOTPを2つ目の方法として足す: 復旧コードは作り直さない
         let res = send(&server, "POST", "/api/admin/me/mfa/totp", &s2, None).await;
@@ -210,6 +223,53 @@ async fn passkeys_as_a_second_factor() {
         tx.commit().await.unwrap();
         let left: i64 = sqlx::query_scalar("SELECT count(*) FROM yomi.passkeys WHERE user_id = $1").bind(other_id).fetch_one(&server.pool).await.unwrap();
         assert_eq!(left, 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_code_is_not_enough_to_change_passkeys() {
+    with_scratch(|app, migration| async move {
+        let server = start(config(&app, &migration)).await;
+        let (id, s) = user(&server, "person@example.test", false, true).await;
+        let begin = || {
+            let body = Some("{\"name\":\"new key\"}");
+            send(&server, "POST", "/api/admin/me/mfa/passkeys", &s, body)
+        };
+        // 最初のパスキーは、TOTPで確かめた後に登録できる
+        assert_eq!(begin().await.status, 200);
+
+        // 1つでもあれば、足すのも外すのも、パスキーでの確認が要る
+        pretend_passkey(&server, id).await;
+        let passkey: uuid::Uuid =
+            sqlx::query_scalar("SELECT id FROM yomi.passkeys WHERE user_id = $1")
+                .bind(id)
+                .fetch_one(&server.pool)
+                .await
+                .unwrap();
+        let path = format!("/api/admin/me/mfa/passkeys/{passkey}");
+        for res in [
+            begin().await,
+            send(&server, "DELETE", &path, &s, None).await,
+        ] {
+            assert_eq!(res.status, 403, "{}", res.body);
+            assert_eq!(
+                res.json_str("error").as_deref(),
+                Some("passkey_confirmation_required")
+            );
+        }
+
+        let session: uuid::Uuid =
+            sqlx::query_scalar("SELECT id FROM yomi.sessions WHERE token_hash = $1")
+                .bind(yomi_server::auth::token::digest(&s.cookie))
+                .fetch_one(&server.pool)
+                .await
+                .unwrap();
+        let by_passkey = yomi_server::auth::session::Method::Passkey;
+        yomi_server::auth::session::mark_reauthenticated(&server.pool, session, by_passkey)
+            .await
+            .unwrap();
+        assert_eq!(send(&server, "DELETE", &path, &s, None).await.status, 204);
     })
     .await;
 }

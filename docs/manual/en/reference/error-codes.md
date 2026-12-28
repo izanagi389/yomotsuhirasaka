@@ -1,4 +1,4 @@
-<!-- source-sha256: f135ccbb5334fc896de75fde194bd80575aa1cb73892d86d3cf02f688b56abc8 -->
+<!-- source-sha256: d47aaec7e0da2b109d8330c97adcf88b0598556051da2c126078c5802df175fe -->
 # Error codes
 
 ## Errors from the admin API and the entry point of the delivery API
@@ -17,6 +17,7 @@ How status codes are used: authentication failures are 401, permission and CSRF 
 | `invalid_passkey` | 422 | The passkey could not be verified |
 | `no_passkeys` | 409 | No passkeys are registered |
 | `passkey_already_registered` | 409 | This passkey is already registered |
+| `passkey_confirmation_required` | 403 | Confirm with a passkey you have already added (when you add or remove a passkey) |
 | `too_many_passkeys` | 409 | The limit on the number of passkeys has been reached |
 | `passkeys_unavailable` | 503 | Passkeys are not available on this server |
 | `mfa_required` | 403 | You have not set up the multi-factor authentication that administrative operations need |

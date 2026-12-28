@@ -162,6 +162,7 @@ pub async fn create(
             workspaces: &workspaces,
             organization_id,
             entrance_organization_id: current.entrance_organization_id,
+            passkey_confirmed: current.passkey_confirmed,
         },
         &expires_at,
     )

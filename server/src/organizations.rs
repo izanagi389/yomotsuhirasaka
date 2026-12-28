@@ -300,6 +300,8 @@ pub async fn begin_deletion(
 /// 本人が所属している組織（管理画面が、組織の名前と、組織の入口を使えるかを出すため）。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+// 応答の項目をそのまま持つ（それぞれ独立した状態で、まとめると意味が読み取りにくくなる）
+#[allow(clippy::struct_excessive_bools)]
 pub struct Own {
     pub id: Uuid,
     pub slug: String,
@@ -310,6 +312,8 @@ pub struct Own {
     pub sso_enabled: bool,
     /// SSO必須のため、この組織の入口でログインし直さないと届かないか（INV-ORG-14）。
     pub sso_sign_in_required: bool,
+    /// SSO必須の、期限内の例外に指定されているか。`sso_sign_in_required` なら、CMS側のパスキーで確かめれば届く。
+    pub sso_exempt: bool,
 }
 
 /// 本人が所属している組織（既定の組織が先、あとは作った順）。`within` があれば、その組織だけ（組織の入口のセッション。INV-ORG-12）。
@@ -320,11 +324,13 @@ pub async fn own(
     within: Option<Uuid>,
     closed: &[Uuid],
 ) -> Result<Vec<Own>> {
-    let rows: Vec<(Uuid, String, String, bool, bool)> = sqlx::query_as(
+    let rows: Vec<(Uuid, String, String, bool, bool, bool)> = sqlx::query_as(
         "SELECT o.id, o.slug, o.name,
                 EXISTS (SELECT 1 FROM yomi.organization_admins a
                         WHERE a.organization_id = o.id AND a.user_id = m.user_id) AS is_admin,
-                EXISTS (SELECT 1 FROM yomi.organization_oidc c WHERE c.organization_id = o.id) AS sso_enabled
+                EXISTS (SELECT 1 FROM yomi.organization_oidc c WHERE c.organization_id = o.id) AS sso_enabled,
+                EXISTS (SELECT 1 FROM yomi.sso_exemptions e
+                        WHERE e.organization_id = o.id AND e.user_id = m.user_id AND e.expires_at > now()) AS sso_exempt
          FROM yomi.organization_members m JOIN yomi.organizations o ON o.id = m.organization_id
          WHERE m.user_id = $1 AND o.deleting_at IS NULL AND ($2::uuid IS NULL OR o.id = $2)
          ORDER BY o.is_default DESC, o.created_at, o.id",
@@ -335,7 +341,7 @@ pub async fn own(
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, slug, name, is_admin, sso_enabled)| {
+        .map(|(id, slug, name, is_admin, sso_enabled, sso_exempt)| {
             let sso_sign_in_required = closed.contains(&id);
             Own {
                 id,
@@ -344,6 +350,7 @@ pub async fn own(
                 is_admin: is_admin && !sso_sign_in_required,
                 sso_enabled,
                 sso_sign_in_required,
+                sso_exempt,
             }
         })
         .collect())
