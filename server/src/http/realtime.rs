@@ -262,6 +262,7 @@ async fn run(state: AppState, mut current: Current, mut socket: WebSocket) {
 async fn may_receive(state: &AppState, current: &mut Current, workspace_id: Uuid) -> bool {
     let Ok(closed) = crate::sso_required::closed_to(
         &state.pool,
+        current.credential(),
         current.entrance_organization_id,
         current.is_server_admin,
     )

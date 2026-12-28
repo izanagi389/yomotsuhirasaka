@@ -2,7 +2,7 @@
 //
 // - CSRF トークンはログインの応答でだけ受け取る。タブを閉じるまで残るよう sessionStorage に置く（持ち主の判断）。
 //   新しいタブでは、状態を変える操作の前にログインし直してもらう。
-// - 再認証が要る操作（`reauth_required`）は、再認証のダイアログを出し、通ったらもう一度送る。
+// - 再認証が要る操作（`reauth_required`、パスキーでの確認が要るときは `passkey_confirmation_required`）は、再認証のダイアログを出し、通ったらもう一度送る。
 
 const CSRF_KEY = "yomi:csrf";
 const API = "/api/admin";
@@ -68,9 +68,10 @@ async function send<T>(method: string, path: string, body: Body, options: Option
   if (!res.ok) {
     const e = (data ?? {}) as { error?: unknown; message?: unknown };
     const err = new ApiError(res.status, typeof e.error === "string" ? e.error : "http_error", typeof e.message === "string" ? e.message : `HTTP ${res.status}`);
-    if (err.code === "reauth_required" && !options.noReauth) {
+    const passkeyOnly = err.code === "passkey_confirmation_required";
+    if ((err.code === "reauth_required" || passkeyOnly) && !options.noReauth) {
       // 再認証が通ったら、同じリクエストをもう一度送る（2回目は再認証のダイアログを出さない）
-      if (await useReauth().request()) return send<T>(method, path, body, { ...options, noReauth: true });
+      if (await useReauth().request({ passkeyOnly })) return send<T>(method, path, body, { ...options, noReauth: true });
     }
     if (err.status === 401 && err.code !== "invalid_credentials") useAuth().forget();
     throw err;

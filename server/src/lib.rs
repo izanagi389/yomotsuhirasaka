@@ -49,6 +49,7 @@ pub mod search;
 pub mod signing;
 pub mod signing_backfill;
 pub mod slots;
+pub mod sso_exemptions;
 pub mod sso_required;
 pub mod startup;
 pub mod timefmt;

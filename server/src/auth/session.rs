@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 use super::token;
 use crate::config::SessionConfig;
+use crate::sso_required::{Credential, closed_to};
 
 /// 無操作の期限の判定に使う、最終利用時刻の更新の間隔（秒）。毎回は書き込まない。
 const TOUCH_INTERVAL_SECONDS: f64 = 30.0;
@@ -60,6 +61,9 @@ pub struct Current {
     authenticated_recently: bool,
     /// 最後の再認証が、CMS側の多要素認証（パスキー・TOTP・復旧コード）か（時間は問わない）。
     second_factor_confirmed: bool,
+    /// このセッションで、CMS側のパスキーで一度でも本人を確かめたか（SSO必須の例外の人と、パスキーを持つ人が
+    /// パスキーを足す・外すときは、これが要る。INV-ORG-14）。後からほかの方法で再認証しても変わらない。個人トークンでは false。
+    pub passkey_confirmed: bool,
     /// 個人トークンで認証したときの、トークンの範囲（Cookieのセッションなら None）。
     pub grant: Option<TokenGrant>,
     csrf_hash: Vec<u8>,
@@ -168,6 +172,7 @@ impl Current {
             reauth_seconds_left: 0,
             authenticated_recently: false,
             second_factor_confirmed: false,
+            passkey_confirmed: false,
             grant: Some(grant),
             csrf_hash: Vec::new(),
         }
@@ -176,6 +181,14 @@ impl Current {
     /// 個人トークンで認証しているか。
     pub fn via_token(&self) -> bool {
         self.grant.is_some()
+    }
+
+    /// SSO必須の例外の照合に使う、セッションかトークン。
+    pub fn credential(&self) -> Credential {
+        match &self.grant {
+            Some(grant) => Credential::PersonalToken(grant.token_id),
+            None => Credential::Session(self.id),
+        }
     }
 }
 
@@ -201,19 +214,18 @@ impl Method {
     }
 }
 
-/// セッションを発行する（パスワードでのログイン）。
+/// セッションを発行する（パスワードでのログイン）。`passkey_confirmed` は、2段目をパスキーで確かめたか。
 pub async fn issue(
     executor: impl sqlx::PgExecutor<'_>,
     user_id: Uuid,
+    passkey_confirmed: bool,
     config: &SessionConfig,
 ) -> Result<Issued> {
     insert(
         executor,
         user_id,
         config.absolute_lifetime_seconds,
-        false,
-        false,
-        None,
+        SignIn::Password { passkey_confirmed },
     )
     .await
 }
@@ -230,27 +242,47 @@ pub async fn issue_sso(
         executor,
         user_id,
         config.absolute_lifetime_seconds,
-        false,
-        true,
-        entrance,
+        SignIn::Sso { entrance },
     )
     .await
 }
 
 /// 多要素認証の途中のセッションを発行する。多要素認証のコードを送ること以外には使えない。
 pub async fn issue_mfa_pending(pool: &PgPool, user_id: Uuid) -> Result<Issued> {
-    insert(pool, user_id, MFA_PENDING_SECONDS, true, false, None).await
+    insert(pool, user_id, MFA_PENDING_SECONDS, SignIn::MfaPending).await
 }
 
-/// `entrance` は、組織の入口でのSSOのログインなら、その組織。
+/// セッションを作るログインの種類。
+#[derive(Clone, Copy)]
+enum SignIn {
+    /// パスワードだけを通った、多要素認証の途中。
+    MfaPending,
+    Password {
+        passkey_confirmed: bool,
+    },
+    /// `entrance` は、組織の入口でのログインなら、その組織。
+    Sso {
+        entrance: Option<Uuid>,
+    },
+}
+
 async fn insert(
     executor: impl sqlx::PgExecutor<'_>,
     user_id: Uuid,
     lifetime: u32,
-    mfa_pending: bool,
-    sso: bool,
-    entrance: Option<Uuid>,
+    sign_in: SignIn,
 ) -> Result<Issued> {
+    let mfa_pending = matches!(sign_in, SignIn::MfaPending);
+    let passkey_confirmed = matches!(
+        sign_in,
+        SignIn::Password {
+            passkey_confirmed: true
+        }
+    );
+    let (sso, entrance) = match sign_in {
+        SignIn::Sso { entrance } => (true, entrance),
+        SignIn::MfaPending | SignIn::Password { .. } => (false, None),
+    };
     let issued = Issued {
         id: Uuid::new_v4(),
         token: token::generate(),
@@ -258,8 +290,9 @@ async fn insert(
     };
     sqlx::query(
         "INSERT INTO yomi.sessions (id, user_id, token_hash, csrf_hash, expires_at, mfa_pending,
-                                   auth_method, reauth_method, csrf_handoff, entrance_organization_id)
-         VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5), $6, $7, $8, $9, $10)",
+                                   auth_method, reauth_method, csrf_handoff, entrance_organization_id,
+                                   passkey_confirmed)
+         VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5), $6, $7, $8, $9, $10, $11)",
     )
     .bind(issued.id)
     .bind(user_id)
@@ -271,6 +304,7 @@ async fn insert(
     .bind(sso.then_some(Method::Oidc.as_str()))
     .bind(sso)
     .bind(entrance)
+    .bind(passkey_confirmed)
     .execute(executor)
     .await?;
     Ok(issued)
@@ -290,7 +324,7 @@ pub async fn resolve_mfa_pending(pool: &PgPool, presented: &str) -> Result<Optio
 }
 
 /// `(id, user_id, email, is_server_admin, mfa_enabled, locale, csrf_hash, authenticated_recently, stale,`
-/// ` reauth_seconds_left, has_passkey, sso, reauth_method, admin_anywhere, entrance_organization_id)`
+/// ` reauth_seconds_left, has_passkey, sso, reauth_method, admin_anywhere, entrance_organization_id, passkey_confirmed)`
 type ResolvedRow = (
     Uuid,
     Uuid,
@@ -307,6 +341,7 @@ type ResolvedRow = (
     Option<String>,
     bool,
     Option<Uuid>,
+    bool,
 );
 
 /// Cookieで受け取ったセッションIDを照合する。無効なら None。
@@ -328,7 +363,8 @@ pub async fn resolve(
                                AND (s.entrance_organization_id IS NULL OR m.organization_id = s.entrance_organization_id))
                     OR EXISTS (SELECT 1 FROM yomi.organization_admins oa WHERE oa.user_id = u.id
                                AND (s.entrance_organization_id IS NULL OR oa.organization_id = s.entrance_organization_id)),
-                s.entrance_organization_id
+                s.entrance_organization_id,
+                s.passkey_confirmed
          FROM yomi.sessions s JOIN yomi.users u ON u.id = s.user_id
          WHERE s.token_hash = $1
            AND NOT s.mfa_pending
@@ -363,6 +399,7 @@ pub async fn resolve(
         reauth_method,
         admin_anywhere,
         entrance_organization_id,
+        passkey_confirmed,
     )) = row
     else {
         return Ok(None);
@@ -375,8 +412,13 @@ pub async fn resolve(
             .execute(pool)
             .await?;
     }
-    let closed_organizations =
-        crate::sso_required::closed_to(pool, entrance_organization_id, is_server_admin).await?;
+    let closed_organizations = closed_to(
+        pool,
+        Credential::Session(id),
+        entrance_organization_id,
+        is_server_admin,
+    )
+    .await?;
     Ok(Some(Current {
         id,
         user_id,
@@ -398,6 +440,7 @@ pub async fn resolve(
             reauth_method.as_deref(),
             Some("totp" | "recovery" | "passkey")
         ),
+        passkey_confirmed,
         grant: None,
         csrf_hash,
     }))
@@ -413,11 +456,13 @@ fn sso_reauth_counts(sso: bool, admin_anywhere: bool, reauth_method: Option<&str
 /// 本人確認をした時刻を、今にする（再認証）。`method` は本人確認の方法。
 pub async fn mark_reauthenticated(pool: &PgPool, session_id: Uuid, method: Method) -> Result<()> {
     sqlx::query(
-        "UPDATE yomi.sessions SET authenticated_at = now(), reauth_method = $2
+        "UPDATE yomi.sessions SET authenticated_at = now(), reauth_method = $2,
+                passkey_confirmed = passkey_confirmed OR $3
          WHERE id = $1 AND revoked_at IS NULL",
     )
     .bind(session_id)
     .bind(method.as_str())
+    .bind(method == Method::Passkey)
     .execute(pool)
     .await?;
     Ok(())

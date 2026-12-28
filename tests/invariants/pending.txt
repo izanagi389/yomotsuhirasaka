@@ -28,7 +28,4 @@
 # 13. 削除した記事の復元（2026-12-11）
 
 # 組織のSSO必須（2026-12-28。13-security.md「OIDC/SSO」、sso-required.test.ts）。持ち主の承認済み
-inv_org_14
-inv_org_15
-inv_org_16
 inv_org_18

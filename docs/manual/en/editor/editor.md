@@ -1,4 +1,4 @@
-<!-- source-sha256: d59ef2bb433be4f7d9aaf9f2b52d7f5041b83f6777b161b248bd86522b2fa207 -->
+<!-- source-sha256: c2e5025fdff07a727360b62a50c8d0f206111d58c0cf410ae951f0f3f4d7eb73 -->
 # For editors
 
 ## Logging in for the first time
@@ -276,6 +276,7 @@ Press your name (a round icon on the edit screen of an entry) at the bottom left
 
 - **Authenticator app**: Sets up multi-factor authentication (as described in "Logging in for the first time"). After you set it up or remove it, you are logged out on your other devices.
 - **Passkeys**: Fill in "Name (e.g. Work laptop)", press "Add a passkey", and register with your device's biometrics or a security key. After you add or remove one, you are logged out on your other devices.
+  - Before you add another passkey or remove one, you are asked to confirm with a passkey you have already added (a code from your authenticator app or a recovery code is not accepted). If you have lost all your passkeys, ask an administrator to reset your multi-factor authentication.
 - **Recovery codes**: "Generate new recovery codes" replaces them. **Your old recovery codes stop working.** The new codes are shown only on this screen.
 - **Change password**: Enter your current password and a new one. When you change it, you are logged out on your other devices.
 - **External accounts**: On a server where single sign-on is available, you can link an account such as your company account and log in with it. You cannot unlink it if you have no other way to log in.

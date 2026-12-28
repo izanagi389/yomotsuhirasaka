@@ -37,6 +37,7 @@ pub mod admin_restore;
 pub mod admin_reviews;
 pub mod admin_scheduling;
 pub mod admin_settings;
+pub mod admin_sso_exemptions;
 pub mod admin_sso_required;
 pub mod admin_templates;
 pub mod admin_todo;
@@ -569,6 +570,14 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/organizations/{org}/sso-required",
             get(admin_sso_required::get).put(admin_sso_required::put),
+        )
+        .route(
+            "/organizations/{org}/sso-exemptions",
+            get(admin_sso_exemptions::list),
+        )
+        .route(
+            "/organizations/{org}/sso-exemptions/{user}",
+            put(admin_sso_exemptions::put).delete(admin_sso_exemptions::remove),
         )
         .route(
             "/organizations/{org}/jit-domains",

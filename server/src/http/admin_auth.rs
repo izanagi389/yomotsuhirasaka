@@ -344,7 +344,8 @@ pub(super) struct Established {
 /// どの入口でログインしたか。
 #[derive(Clone, Copy)]
 pub(super) enum Via<'a> {
-    Password,
+    /// パスワード（と、設定していれば多要素認証）。`passkey` は、2段目をパスキーで確かめたか。
+    Password { passkey: bool },
     /// インスタンスの IdP。
     InstanceOidc,
     /// 組織の IdP （組織の入口）。セッションは、その組織だけに届く（INV-ORG-12）。
@@ -355,7 +356,7 @@ impl<'a> Via<'a> {
     fn organization(self) -> Option<&'a InUse> {
         match self {
             Self::OrganizationOidc(in_use) => Some(in_use),
-            Self::Password | Self::InstanceOidc => None,
+            Self::Password { .. } | Self::InstanceOidc => None,
         }
     }
 }
@@ -381,7 +382,9 @@ pub(super) async fn establish(
         }
     }
     let issued = match via {
-        Via::Password => session::issue(&mut *tx, user_id, &state.config.session).await?,
+        Via::Password { passkey } => {
+            session::issue(&mut *tx, user_id, passkey, &state.config.session).await?
+        }
         Via::InstanceOidc | Via::OrganizationOidc(_) => {
             session::issue_sso(&mut *tx, user_id, entrance, &state.config.session).await?
         }
@@ -451,8 +454,10 @@ async fn complete_login(
     user_id: Uuid,
     ip: std::net::IpAddr,
     headers: &HeaderMap,
+    passkey: bool,
 ) -> Result<Response, ApiError> {
-    let established = establish(state, user_id, ip, headers, Via::Password).await?;
+    let via = Via::Password { passkey };
+    let established = establish(state, user_id, ip, headers, via).await?;
     let mut res = Json(LoginResponse {
         mfa_required: false,
         csrf_token: Some(established.issued.csrf_token.clone()),
@@ -491,7 +496,7 @@ pub async fn login(
         session::revoke_presented(&state.pool, &old).await?;
     }
     if !record.mfa_enabled {
-        return complete_login(&state, record.id, ip, &headers).await;
+        return complete_login(&state, record.id, ip, &headers, false).await;
     }
     // 端末のCookieなどがあっても、多要素認証は省略しない（Q181）
     let pending = session::issue_mfa_pending(&state.pool, record.id).await?;
@@ -532,6 +537,7 @@ pub async fn login_mfa(
     let record = users::find_by_id_for_login(&state.pool, user_id)
         .await?
         .ok_or_else(ApiError::unauthenticated)?;
+    let passkey = factor.passkey.is_some();
     if !check_second_factor(
         &state,
         &record,
@@ -545,7 +551,7 @@ pub async fn login_mfa(
         return Err(invalid_mfa_code());
     }
     session::revoke(&state.pool, pending_id).await?;
-    complete_login(&state, user_id, ip, &headers).await
+    complete_login(&state, user_id, ip, &headers, passkey).await
 }
 
 pub async fn logout(

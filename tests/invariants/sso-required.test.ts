@@ -252,7 +252,9 @@ inv(
       await expectRequired(true, "有効化の後");
 
       // 無効にできない: 例外に指定された管理者（パスキーで確かめても）、パスキーで確かめていない管理者、所属者
-      expectSuccess(await yomi.setSsoExemptionRaw(asSession(stage.admin), org.id, org.admin.userId, fromNow(DAY_MS)), "管理者を例外に指定");
+      // （自分自身は例外に指定できないので、サーバー管理者が指定する）
+      await yomi.reauthenticate(serverAdminSession, serverAdmin);
+      expectSuccess(await yomi.setSsoExemptionRaw(asSession(serverAdminSession), org.id, org.admin.userId, fromNow(DAY_MS)), "管理者を例外に指定");
       await yomi.reauthenticateWithPasskey(org.adminSession, stage.adminPasskey);
       expectRejected(await set(org.adminSession, false), "例外に指定され、パスワードでログインした管理者による無効化");
       expectRejected(await set(await loginAtOrganization(w, org, idp, stage.adminIdentity), false), "パスキーで確かめていない、組織の入口の管理者による無効化");
