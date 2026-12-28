@@ -260,6 +260,13 @@ export interface LoginOptions {
   invitationToken?: string;
 }
 
+/** IdPのアカウントのひも付けの相手。省略すればインスタンスのIdP。 */
+export interface OidcLinkOptions {
+  organizationSlug?: string;
+  /** 同時に承諾する、その組織への招待のトークン。 */
+  invitationToken?: string;
+}
+
 export type WorkspaceRole = "admin" | "editor" | "author" | "viewer";
 
 /**
@@ -750,7 +757,9 @@ export type AuditActionKind =
   | "loginFailuresAlert"
   | "mcpDraftCreated"
   | "mcpDraftSaved"
-  | "schemaDeployed";
+  | "schemaDeployed"
+  | "ssoExemptionSet"
+  | "ssoExemptionRemoved";
 
 export interface MailMessage {
   id: string;
@@ -795,10 +804,13 @@ export interface YomiClient {
   enrollTotp(session: Session, creds: Credentials): Promise<string>;
   enrollPasskey(session: Session, creds: Credentials): Promise<PasskeyHandle>;
   reauthenticateWithPasskey(session: Session, passkey: PasskeyHandle): Promise<void>;
-  /** ログイン中の本人の操作で、擬似IdPの次のログインの身元をひも付ける。organizationSlug を渡せば、その組織のIdPにひも付ける。 */
-  linkOidcIdentity(session: Session, options?: { organizationSlug?: string }): Promise<void>;
+  /**
+   * ログイン中の本人の操作で、擬似IdPの次のログインの身元をひも付ける。organizationSlug を渡せば、その組織のIdPにひも付ける。
+   * invitationToken も渡せば、その組織の招待の承諾も同時に済ませる（SSO必須の組織に、既にアカウントがある人を招待したとき）。
+   */
+  linkOidcIdentity(session: Session, options?: OidcLinkOptions): Promise<void>;
   /** IdPのアカウントのひも付けを始める（IdPには移動しない。応答をそのまま返す）。 */
-  startOidcLinkRaw(auth: Auth, options?: { organizationSlug?: string }): Promise<HttpResponse>;
+  startOidcLinkRaw(auth: Auth, options?: OidcLinkOptions): Promise<HttpResponse>;
   /** 擬似IdP（support/oidc-idp.ts）でSSOログインする。 */
   loginWithOidcRaw(options?: LoginOptions): Promise<{ response: HttpResponse; session: Session }>;
   /** 本人のログインの履歴（応答をそのまま返す）。 */
@@ -949,6 +961,18 @@ export interface YomiClient {
   setOrganizationOidcRaw(auth: Auth, organizationId: string, idp: { issuer: string; clientId: string; clientSecret: string }): Promise<HttpResponse>;
   /** 組織にJITのドメインを割り当てる（応答をそのまま返す）。 */
   assignOrganizationDomainRaw(auth: Auth, organizationId: string, domain: string): Promise<HttpResponse>;
+  /** 組織のOIDCの接続先を消す（応答をそのまま返す）。 */
+  removeOrganizationOidcRaw(auth: Auth, organizationId: string): Promise<HttpResponse>;
+  /** 組織のSSO必須を有効・無効にする（必要な再認証は呼び出し側で済ませる。応答をそのまま返す）。 */
+  setSsoRequiredRaw(auth: Auth, organizationId: string, required: boolean): Promise<HttpResponse>;
+  /** 組織の所属者をSSO必須の例外に指定する。指定済みなら期限を変える（延長）。null は「期限なし」を求める不正な値（応答をそのまま返す）。 */
+  setSsoExemptionRaw(auth: Auth, organizationId: string, userId: string, expiresAt: Date | null): Promise<HttpResponse>;
+  /** SSO必須の例外の指定を取り消す（応答をそのまま返す）。 */
+  removeSsoExemptionRaw(auth: Auth, organizationId: string, userId: string): Promise<HttpResponse>;
+  /** 招待した人をSSO必須の例外に指定して、組織に招待する。届いた招待のトークンを返す。成功しなければ失敗する。 */
+  inviteSsoExemptToOrganization(session: Session, organizationId: string, email: string, exemptUntil: Date): Promise<string>;
+  /** 組織の監査ログのすべての記録（組織の管理者）。成功しなければ失敗する。 */
+  readOrganizationAuditLog(session: Session, organizationId: string): Promise<AuditEntry[]>;
   /** 利用者が所属している組織のID（サーバー管理者が読む）。成功しなければ失敗する。 */
   userOrganizations(serverAdminSession: Session, userId: string): Promise<string[]>;
 
@@ -1951,6 +1975,9 @@ export const driver = {
     mcpDraftCreated: "entry.mcp_created",
     mcpDraftSaved: "entry.mcp_draft_saved",
     schemaDeployed: "template.deployed",
+    // 指定と延長は同じ種類（SSO必須の実装で audit.rs に足す）
+    ssoExemptionSet: "organization.sso_exemption_set",
+    ssoExemptionRemoved: "organization.sso_exemption_removed",
   }),
 
   /** テスト環境のメールの受け口（SMTPの受け手）。 */
