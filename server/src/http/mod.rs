@@ -37,6 +37,7 @@ pub mod admin_restore;
 pub mod admin_reviews;
 pub mod admin_scheduling;
 pub mod admin_settings;
+pub mod admin_sso_required;
 pub mod admin_templates;
 pub mod admin_todo;
 pub mod admin_tokens;
@@ -564,6 +565,10 @@ pub fn router(state: AppState) -> Router {
             get(admin_organization_oidc::get)
                 .put(admin_organization_oidc::put)
                 .delete(admin_organization_oidc::delete),
+        )
+        .route(
+            "/organizations/{org}/sso-required",
+            get(admin_sso_required::get).put(admin_sso_required::put),
         )
         .route(
             "/organizations/{org}/jit-domains",

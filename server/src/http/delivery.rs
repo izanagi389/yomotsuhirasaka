@@ -93,8 +93,11 @@ async fn preview_entry(
     let applied = applied_schema(&state.pool, ws)
         .await?
         .ok_or_else(ApiError::not_found)?;
+    let sso_required_since = crate::sso_required::since_of_workspace(&state.pool, ws).await?;
     let mut tx = workspace_db::begin(&state.pool, db).await?;
-    let Some((entry_id, expires_at)) = previews::lookup(&mut tx, token).await? else {
+    let Some((entry_id, expires_at)) =
+        previews::lookup(&mut tx, token, sso_required_since.as_deref()).await?
+    else {
         return Err(invalid_preview_token());
     };
     let draft = data::draft(&mut tx, &applied.manifest, entry_id)

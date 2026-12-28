@@ -37,6 +37,8 @@ pub struct Current {
     pub is_server_admin: bool,
     /// 組織の入口でログインしたセッション（と、そこで発行した個人トークン）の、入口の組織。届く範囲はこの組織だけ。
     pub entrance_organization_id: Option<Uuid>,
+    /// SSO必須のために、このセッション（トークン）では届かない組織（照合した時点の状態。INV-ORG-14）。
+    pub closed_organizations: Vec<Uuid>,
     /// 多要素認証（TOTPかパスキー）を設定しているか。
     pub mfa_enabled: bool,
     /// CMS側のパスキーを登録しているか。
@@ -61,6 +63,12 @@ pub struct Current {
     /// 個人トークンで認証したときの、トークンの範囲（Cookieのセッションなら None）。
     pub grant: Option<TokenGrant>,
     csrf_hash: Vec<u8>,
+}
+
+/// 届く組織の範囲（[`Current`] の同じ名前の項目）。
+pub struct Reach {
+    pub entrance_organization_id: Option<Uuid>,
+    pub closed_organizations: Vec<Uuid>,
 }
 
 /// 個人トークンの範囲。
@@ -119,10 +127,12 @@ impl Current {
         self.sso && !self.admin_anywhere
     }
 
-    /// その組織に届くか（組織の入口のセッションは、入口の組織だけ。INV-ORG-12）。所属や権限は別に確かめる。
+    /// その組織に届くか（組織の入口のセッションは、入口の組織だけ。INV-ORG-12。SSO必須の組織には、その組織の入口からだけ。
+    /// INV-ORG-14）。所属や権限は別に確かめる。
     pub fn reaches_organization(&self, organization_id: Uuid) -> bool {
         self.entrance_organization_id
             .is_none_or(|entrance| entrance == organization_id)
+            && !self.closed_organizations.contains(&organization_id)
     }
 
     pub fn csrf_matches(&self, presented: &str) -> bool {
@@ -137,7 +147,7 @@ impl Current {
         is_server_admin: bool,
         mfa_enabled: bool,
         locale: Option<crate::locale::Locale>,
-        entrance_organization_id: Option<Uuid>,
+        reach: Reach,
         grant: TokenGrant,
     ) -> Self {
         Self {
@@ -145,7 +155,8 @@ impl Current {
             user_id,
             email,
             is_server_admin,
-            entrance_organization_id,
+            entrance_organization_id: reach.entrance_organization_id,
+            closed_organizations: reach.closed_organizations,
             mfa_enabled,
             // 個人トークンでは、パスキーの有無とSSOは使わない（管理操作の判定は mfa_enabled で行う）
             has_passkey: false,
@@ -364,12 +375,15 @@ pub async fn resolve(
             .execute(pool)
             .await?;
     }
+    let closed_organizations =
+        crate::sso_required::closed_to(pool, entrance_organization_id, is_server_admin).await?;
     Ok(Some(Current {
         id,
         user_id,
         email,
         is_server_admin,
         entrance_organization_id,
+        closed_organizations,
         mfa_enabled,
         has_passkey,
         sso,

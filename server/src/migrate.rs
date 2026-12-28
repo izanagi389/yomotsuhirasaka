@@ -320,6 +320,11 @@ pub const MIGRATIONS: &[(i32, &str, &str)] = &[
         "leftover_values",
         include_str!("../migrations/0065_leftover_values.sql"),
     ),
+    (
+        66,
+        "sso_required",
+        include_str!("../migrations/0066_sso_required.sql"),
+    ),
 ];
 
 /// 共通のスキーマの名前。

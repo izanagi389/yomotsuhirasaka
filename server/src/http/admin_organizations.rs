@@ -139,12 +139,15 @@ pub async fn list_organizations(
            AND ($2 OR EXISTS (SELECT 1 FROM yomi.organization_admins a
                               WHERE a.organization_id = o.id AND a.user_id = $1))
            AND ($3::uuid IS NULL OR o.id = $3)
+           AND o.id <> ALL ($4)
          ORDER BY o.is_default DESC, o.created_at, o.id"
     ))
     .bind(current.user_id)
     .bind(server_admin)
     // 組織の入口のセッションなら、その組織だけ（INV-ORG-12）
     .bind(current.entrance_organization_id)
+    // SSO必須の組織は、その組織の入口からだけ（INV-ORG-14）
+    .bind(&current.closed_organizations)
     .fetch_all(&state.pool)
     .await
     .map_err(anyhow::Error::from)?;
@@ -672,9 +675,14 @@ pub async fn my_organizations(
     AuthSession(current): AuthSession,
 ) -> Result<Json<Vec<organizations::Own>>, ApiError> {
     require_cookie_session(&current)?;
-    let within = current.entrance_organization_id;
     Ok(Json(
-        organizations::own(&state.pool, current.user_id, within).await?,
+        organizations::own(
+            &state.pool,
+            current.user_id,
+            current.entrance_organization_id,
+            &current.closed_organizations,
+        )
+        .await?,
     ))
 }
 

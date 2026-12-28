@@ -198,6 +198,9 @@ pub mod action {
     /// 組織のOIDCの接続先を保存した・消した（詳細は変えた項目の名前だけ。秘密の値は残さない。組織の管理者に知らせる）。
     pub const ORGANIZATION_OIDC_CHANGED: &str = "organization.oidc_changed";
     pub const ORGANIZATION_OIDC_REMOVED: &str = "organization.oidc_removed";
+    /// 組織のSSO必須を有効・無効にした（組織の管理者に知らせる。INV-ORG-15）。
+    pub const SSO_REQUIRED_ENABLED: &str = "organization.sso_required_enabled";
+    pub const SSO_REQUIRED_DISABLED: &str = "organization.sso_required_disabled";
     /// サーバー管理者が、組織にJITのドメインを割り当てた・外した（詳細はドメイン。組織の管理者に知らせる）。
     pub const ORGANIZATION_JIT_DOMAIN_ASSIGNED: &str = "organization.jit_domain_assigned";
     pub const ORGANIZATION_JIT_DOMAIN_UNASSIGNED: &str = "organization.jit_domain_unassigned";

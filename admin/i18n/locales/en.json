@@ -865,6 +865,8 @@
         "embedding_switch_started": "Organization embedding model switch started",
         "oidc_changed": "Organization single sign-on changed",
         "oidc_removed": "Organization single sign-on removed",
+        "sso_required_enabled": "Organization single sign-on requirement turned on",
+        "sso_required_disabled": "Organization single sign-on requirement turned off",
         "jit_domain_assigned": "Domain assigned to the organization",
         "jit_domain_unassigned": "Domain unassigned from the organization"
       }

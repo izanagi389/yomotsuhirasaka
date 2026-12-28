@@ -865,6 +865,8 @@
         "embedding_switch_started": "組織の埋め込みのモデルの切り替えを開始",
         "oidc_changed": "組織のシングルサインオンを変更",
         "oidc_removed": "組織のシングルサインオンを削除",
+        "sso_required_enabled": "組織のシングルサインオンの必須を有効化",
+        "sso_required_disabled": "組織のシングルサインオンの必須を無効化",
         "jit_domain_assigned": "組織にドメインを割り当て",
         "jit_domain_unassigned": "組織のドメインの割り当てを解除"
       }

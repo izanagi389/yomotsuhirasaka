@@ -12,7 +12,6 @@ use common::smtp::*;
 use common::{insert_membership, with_scratch};
 use serde_json::{Value, json};
 use uuid::Uuid;
-use yomi_server::auth::token;
 
 const RESTRICTED: (u16, Option<&str>) = (403, Some("organization_session_restricted"));
 const REAUTH: (u16, Option<&str>) = (403, Some("reauth_required"));
@@ -58,43 +57,6 @@ async fn bearer(server: &Server, secret: &str, path: &str) -> Resp {
         None,
     )
     .await
-}
-
-/// 組織 `org` の入口でログインした直後のセッション。`reauth` は最後の本人確認の方法（ログインの直後は "oidc"）。
-async fn entrance_session(server: &Server, user: Uuid, org: Uuid, reauth: &str) -> Login {
-    let s = Login {
-        cookie: token::generate(),
-        csrf: token::generate(),
-    };
-    sqlx::query(
-        "INSERT INTO yomi.sessions (id, user_id, token_hash, csrf_hash, expires_at,
-                                    auth_method, reauth_method, entrance_organization_id)
-         VALUES ($1, $2, $3, $4, now() + interval '1 hour', 'oidc', $5, $6)",
-    )
-    .bind(Uuid::new_v4())
-    .bind(user)
-    .bind(token::digest(&s.cookie))
-    .bind(token::digest(&s.csrf))
-    .bind(reauth)
-    .bind(org)
-    .execute(&server.pool)
-    .await
-    .unwrap();
-    s
-}
-
-/// 登録済みのパスキーがあることにする（管理者の操作に要る。署名の照合はこのテストでは使わない）。
-async fn pretend_passkey(server: &Server, user: Uuid) {
-    sqlx::query(
-        "INSERT INTO yomi.passkeys (id, user_id, name, credential_id, passkey)
-         VALUES ($1, $2, 'test', $3, '{}')",
-    )
-    .bind(Uuid::new_v4())
-    .bind(user)
-    .bind(user.as_bytes().to_vec())
-    .execute(&server.pool)
-    .await
-    .unwrap();
 }
 
 /// パスワードのない人にする（IdPでだけログインする人）。
@@ -608,6 +570,22 @@ async fn resets_do_not_reach_people_of_other_organizations() {
             assert_ok(&call(&server, &password, "POST", &path, None).await, &path);
         }
         assert!(issued(both).await > 0);
+        // Y がSSO必須になると、パスワードのセッションでは Y の管理者として数えない（INV-ORG-14）
+        sqlx::query(
+            "INSERT INTO yomi.organization_oidc (organization_id, issuer, client_id, client_secret, sso_required_since)
+             VALUES ($1, 'https://idp.example.test', 'cms', 'sealed', now())",
+        )
+        .bind(y.id)
+        .execute(&server.pool)
+        .await
+        .unwrap();
+        for user in [both, y_member] {
+            let before = issued(user).await;
+            for path in paths(user) {
+                assert_ok(&call(&server, &password, "POST", &path, None).await, &path);
+            }
+            assert_eq!(issued(user).await, before);
+        }
     })
     .await;
 }

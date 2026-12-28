@@ -226,6 +226,7 @@ impl Access {
 
 /// ログイン中の利用者が所属しているときのロールと、個人に付与した権限。
 /// 組織の入口のセッションでは、入口の組織のワークスペースへの所属だけを見る（INV-ORG-12）。
+/// SSO必須のために届かない組織のワークスペースには、所属していないものとして扱う（INV-ORG-14）。
 async fn membership(
     pool: &PgPool,
     workspace_id: Uuid,
@@ -233,11 +234,13 @@ async fn membership(
 ) -> Result<Option<(Role, Grants)>> {
     let row: Option<(String, Vec<String>)> = sqlx::query_as(
         "SELECT role, grants FROM yomi.memberships
-         WHERE workspace_id = $1 AND user_id = $2 AND ($3::uuid IS NULL OR organization_id = $3)",
+         WHERE workspace_id = $1 AND user_id = $2 AND ($3::uuid IS NULL OR organization_id = $3)
+           AND organization_id <> ALL ($4)",
     )
     .bind(workspace_id)
     .bind(current.user_id)
     .bind(current.entrance_organization_id)
+    .bind(&current.closed_organizations)
     .fetch_optional(pool)
     .await?;
     Ok(row.and_then(|(r, g)| Some((r.parse().ok()?, Grants::from_names(&g)))))
@@ -285,6 +288,7 @@ async fn administers_organization_of(
         workspace_id,
         current.user_id,
         current.entrance_organization_id,
+        &current.closed_organizations,
     )
     .await
 }
@@ -479,6 +483,7 @@ pub async fn member_list_viewer(
 /// かつ、対象がワークスペースに所属せずに所属している組織があれば、発行する人がその組織の管理者であれば true。
 /// 組織の入口のセッションでは、入口の組織での立場だけを数える（対象がほかの組織にも所属していれば、発行する人が
 /// その組織の管理者でもあっても false。リセットで、ほかの組織の人のアカウントに手を伸ばさせない。INV-ORG-12）。
+/// SSO必須のために届かない組織での立場も数えない（INV-ORG-14）。
 pub async fn reset_within_scope(pool: &PgPool, issuer: &Current, target: Uuid) -> Result<bool> {
     Ok(sqlx::query_scalar(
         "SELECT NOT EXISTS (
@@ -486,10 +491,12 @@ pub async fn reset_within_scope(pool: &PgPool, issuer: &Current, target: Uuid) -
              WHERE t.user_id = $2
                AND NOT EXISTS (SELECT 1 FROM yomi.memberships c
                                WHERE c.workspace_id = t.workspace_id AND c.user_id = $1 AND c.role = 'admin'
-                                 AND ($3::uuid IS NULL OR c.organization_id = $3))
+                                 AND ($3::uuid IS NULL OR c.organization_id = $3)
+                                 AND c.organization_id <> ALL ($4))
                AND NOT EXISTS (SELECT 1 FROM yomi.organization_admins oa
                                WHERE oa.organization_id = t.organization_id AND oa.user_id = $1
-                                 AND ($3::uuid IS NULL OR oa.organization_id = $3)))
+                                 AND ($3::uuid IS NULL OR oa.organization_id = $3)
+                                 AND oa.organization_id <> ALL ($4)))
          AND NOT EXISTS (
              SELECT 1 FROM yomi.organization_members om
              WHERE om.user_id = $2
@@ -497,11 +504,13 @@ pub async fn reset_within_scope(pool: &PgPool, issuer: &Current, target: Uuid) -
                                WHERE t.user_id = $2 AND t.organization_id = om.organization_id)
                AND NOT EXISTS (SELECT 1 FROM yomi.organization_admins oa
                                WHERE oa.organization_id = om.organization_id AND oa.user_id = $1
-                                 AND ($3::uuid IS NULL OR oa.organization_id = $3)))",
+                                 AND ($3::uuid IS NULL OR oa.organization_id = $3)
+                                 AND oa.organization_id <> ALL ($4)))",
     )
     .bind(issuer.user_id)
     .bind(target)
     .bind(issuer.entrance_organization_id)
+    .bind(&issuer.closed_organizations)
     .fetch_one(pool)
     .await?)
 }

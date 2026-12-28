@@ -69,6 +69,12 @@ fn rejection(rejected: Rejected) -> ApiError {
             "This domain is in the instance's `auth.oidc.jit_domains` and cannot be assigned to an organization."
                 .to_owned(),
         ),
+        Rejected::SsoRequired => (
+            StatusCode::CONFLICT,
+            "sso_required",
+            "This organization requires single sign-on, so only `clientSecret` can be replaced. Turn the requirement off first."
+                .to_owned(),
+        ),
         Rejected::TooManyDomains => (
             StatusCode::CONFLICT,
             "too_many_domains",

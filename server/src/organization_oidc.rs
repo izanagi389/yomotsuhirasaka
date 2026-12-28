@@ -6,6 +6,7 @@
 //! - 監査ログには、変えた項目の名前と、割り当てたドメインだけを残す。秘密の値は、応答・ログ・監査ログのどこにも出さない。
 //! - 発行者かクライアントIDを変えるか、接続先を消すと、その入口のセッションと、そこで発行した個人トークンをすべて失効させる。
 //!   ひも付けは残す（発行者ごとなので、別のIdPでは使えない）。秘密の値だけの入れ替えでは、何も失効させない。
+//! - SSO必須の間は、秘密の値の入れ替えだけを受け付ける（INV-ORG-17。`sso_required`）。
 //! - 組織の入口でのログイン（JIT、招待）・ひも付け・再認証は `http::admin_oidc`。
 
 use anyhow::{Context as _, Result};
@@ -79,6 +80,8 @@ pub enum Rejected {
     TooManyDomains,
     /// ドメインが割り当てられていない（外すとき）。
     DomainNotAssigned,
+    /// SSO必須の間は、接続先を変えることも消すこともできない（INV-ORG-17）。
+    SsoRequired,
 }
 
 /// 組織の設定を読む。組織がなければ None。
@@ -287,7 +290,10 @@ async fn close_entrance(conn: &mut sqlx::PgConnection, organization: Uuid) -> Re
 }
 
 /// 組織の行をロックして、組織があるかを確かめる（削除と同時の保存で、消えた組織に設定が残るのを防ぐ）。
-async fn lock_organization(conn: &mut sqlx::PgConnection, organization: Uuid) -> Result<bool> {
+pub(crate) async fn lock_organization(
+    conn: &mut sqlx::PgConnection,
+    organization: Uuid,
+) -> Result<bool> {
     let found: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM yomi.organizations WHERE id = $1 AND deleting_at IS NULL FOR NO KEY UPDATE",
     )
@@ -295,6 +301,17 @@ async fn lock_organization(conn: &mut sqlx::PgConnection, organization: Uuid) ->
     .fetch_optional(&mut *conn)
     .await?;
     Ok(found.is_some())
+}
+
+/// 組織がSSO必須か。組織の行をロックしてから呼ぶ（切り替えも同じ行をロックするので、確かめた後に変わらない）。
+async fn sso_required(conn: &mut sqlx::PgConnection, organization: Uuid) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM yomi.organization_oidc
+                        WHERE organization_id = $1 AND sso_required_since IS NOT NULL)",
+    )
+    .bind(organization)
+    .fetch_one(conn)
+    .await?)
 }
 
 /// 接続先を保存する（なければ作る）。値の形の検査は呼び出す側（管理API）で済ませておく。
@@ -315,10 +332,14 @@ pub async fn save(
     .bind(organization)
     .fetch_optional(&mut *tx)
     .await?;
+    let sso_required = sso_required(&mut tx, organization).await?;
     // 発行者かクライアントIDを変えるときは、秘密の値も入れ直させる（別のIdPに古い秘密の値を送らない）
     let same_client = before
         .as_ref()
         .is_some_and(|(i, c)| *i == change.issuer && *c == change.client_id);
+    if sso_required && !same_client {
+        return Ok(Err(Rejected::SsoRequired));
+    }
     if change.client_secret.is_none() && !same_client {
         return Ok(Err(Rejected::SecretRequired));
     }
@@ -391,6 +412,9 @@ pub async fn remove(pool: &PgPool, organization: Uuid, user: Uuid) -> Result<Res
     let mut tx = pool.begin().await?;
     if !lock_organization(&mut tx, organization).await? {
         return Ok(Err(Rejected::NotFound));
+    }
+    if sso_required(&mut tx, organization).await? {
+        return Ok(Err(Rejected::SsoRequired));
     }
     let removed = sqlx::query("DELETE FROM yomi.organization_oidc WHERE organization_id = $1")
         .bind(organization)
