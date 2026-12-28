@@ -6,7 +6,8 @@
 //! | GET | /media/{ws}/{file}?w=640&format=webp | 幅と形式を変えた画像（`format` を省けば元の形式） |
 //!
 //! - 応答には、スクリプトの実行を禁じるヘッダー（CSPの sandbox、nosniff）を必ず付ける（INV-MED-03）。変換した画像も同じ。
-//! - 配信はファイルを少しずつ送る（全体をメモリに読まない）。同時に配信する数と、送る時間に上限を付ける（`media::serve`）。
+//! - 配信はファイルを少しずつ送る（全体をメモリに読まない）。同時に配信する数（全体・接続元ごと・組織ごと。`media::slots`）と、
+//!   送る時間（`media::serve`）に上限を付ける。
 //! - 幅は設定の一覧（`media.transform_widths`）の中からだけ選べる。一覧にない幅、WebP 以外の形式は断る（INV-MED-07）。
 //! - 一度作った画像は保存して次から返す。変換は同時に行う数に上限を付け、超えたら待たせずに 503 を返す（INV-MED-08）。
 //!   変換にも、アップロードのときと同じ画素数と時間の上限を当てる。
@@ -28,9 +29,11 @@ use super::admin_media::{Slowed, run_with_permit};
 use super::extract::ClientIp;
 use crate::media::process::Format;
 use crate::media::serve;
+use crate::media::slots::Full;
 use crate::media::storage::{Opened, Variant};
 use crate::media::store;
 use crate::media::transform::{self, Output};
+use crate::organization_slots::Tenant;
 use crate::rate_limit::Subject;
 use crate::workspace_db;
 
@@ -45,14 +48,14 @@ const MEDIA_HEADERS: &[(&str, &str)] = &[
     ("content-disposition", "inline"),
 ];
 
-/// 変換が混んでいて断ったときに、やり直すまで待ってもらう秒数。
-const TRANSFORM_RETRY_AFTER_SECONDS: u64 = 5;
+/// 配信か変換が混んでいて断ったときに、やり直すまで待ってもらう秒数。
+const BUSY_RETRY_AFTER_SECONDS: u64 = 5;
 
 /// 配信しなかった理由。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Refused {
     NotFound,
-    /// 変換が混んでいる（やり直してもらう）。
+    /// 配信か変換が混んでいる（やり直してもらう）。
     Busy,
     /// 削除されていないかを照合できない（DB に届かない）か、保存先に届かない（S3互換の保存先が止まっているなど）。
     Unavailable,
@@ -63,10 +66,9 @@ impl IntoResponse for Refused {
     fn into_response(self) -> Response {
         match self {
             Self::NotFound => StatusCode::NOT_FOUND.into_response(),
-            Self::Busy => with_retry_after(
-                StatusCode::SERVICE_UNAVAILABLE,
-                TRANSFORM_RETRY_AFTER_SECONDS,
-            ),
+            Self::Busy => {
+                with_retry_after(StatusCode::SERVICE_UNAVAILABLE, BUSY_RETRY_AFTER_SECONDS)
+            }
             Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE.into_response(),
             Self::Failed => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
         }
@@ -104,13 +106,21 @@ pub async fn serve(
         Ok(v) => v,
         Err(status) => return status.into_response(),
     };
-    let Ok(permit) = state.media_serves.clone().try_acquire_owned() else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    let slot = match state.media_serves.try_acquire(ip) {
+        Ok(slot) => slot,
+        Err(Full::Client) => {
+            return with_retry_after(StatusCode::TOO_MANY_REQUESTS, BUSY_RETRY_AFTER_SECONDS);
+        }
+        Err(Full::Instance) => return Refused::Busy.into_response(),
     };
     // 削除したメディアは、保存先にファイルが残っていても返さない（原則3）
-    if let Err(refused) = ensure_live(&state, ws, &file).await {
-        return refused.into_response();
-    }
+    let tenant = match ensure_live(&state, ws, &file).await {
+        Ok(tenant) => tenant,
+        Err(refused) => return refused.into_response(),
+    };
+    let Some(slot) = state.media_serves.charge(slot, tenant) else {
+        return Refused::Busy.into_response();
+    };
     let opened = match variant {
         None => opened_or_refused(state.media_storage.open(ws, &file).await),
         Some(v) => transformed(&state, ws, &file, format, v).await,
@@ -125,13 +135,8 @@ pub async fn serve(
         }
     };
     let served_format = variant.map_or(format, |(v, _)| v.format);
-    let mut res = serve::file_body(
-        opened.reader,
-        opened.len,
-        permit,
-        serve::SendLimits::DEFAULT,
-    )
-    .into_response();
+    let mut res = serve::file_body(opened.reader, opened.len, slot, serve::SendLimits::DEFAULT)
+        .into_response();
     with_media_headers(&mut res, served_format);
     res
 }
@@ -229,19 +234,20 @@ async fn transformed(
 }
 
 /// 削除されていないメディアのファイルかを、DB で照合する（原則3。保存先にファイルがあるかは信用しない）。
-/// ワークスペースが削除されていれば見つからない。
-async fn ensure_live(state: &AppState, ws: Uuid, file: &str) -> Result<(), Refused> {
+/// ワークスペースが削除されていれば見つからない。あれば、ワークスペースの属する組織を返す。
+async fn ensure_live(state: &AppState, ws: Uuid, file: &str) -> Result<Option<Tenant>, Refused> {
     let live = async {
         let Some(db) = workspace_db::lookup(&state.pool, ws).await? else {
-            return anyhow::Ok(false);
+            return anyhow::Ok(None);
         };
         let mut tx = workspace_db::begin(&state.pool, &db).await?;
-        store::is_live_file(&mut tx, file).await
+        let live = store::is_live_file(&mut tx, file).await?;
+        Ok(live.then_some(db.tenant))
     }
     .await;
     match live {
-        Ok(true) => Ok(()),
-        Ok(false) => Err(Refused::NotFound),
+        Ok(Some(tenant)) => Ok(tenant),
+        Ok(None) => Err(Refused::NotFound),
         Err(e) => Err(unavailable("cannot check media record", &e)),
     }
 }

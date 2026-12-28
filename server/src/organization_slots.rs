@@ -1,4 +1,4 @@
-//! 全体で共有する枠（公開など、接続を持ったままフックを動かす操作、配信のクエリ、組み込みJSの実行）を、1つの組織に使い切らせない（13-security.md「組織ごとの上限」）。
+//! 全体で共有する枠（公開など、接続を持ったままフックを動かす操作、配信のクエリ、組み込みJSの実行、メディアの同時配信）を、1つの組織に使い切らせない（13-security.md「組織ごとの上限」）。
 //!
 //! 1つの組織が使えるのは、全体の4分の3まで。ワークスペースのある組織が1つだけなら、守る相手がいないので、
 //! 全体を使える（2026-12-27、持ち主の判断）。ジョブの取り出し手は、同じ規則を `jobs::claim` で守る。
@@ -48,7 +48,7 @@ pub struct OrganizationSlots {
 /// 取った枠。捨てれば返る。
 pub struct OrganizationSlot {
     _organization: Option<OwnedSemaphorePermit>,
-    _total: OwnedSemaphorePermit,
+    total: OwnedSemaphorePermit,
 }
 
 impl OrganizationSlots {
@@ -77,7 +77,38 @@ impl OrganizationSlots {
         };
         Ok(OrganizationSlot {
             _organization: organization,
-            _total: self.total.clone().acquire_owned().await?,
+            total: self.total.clone().acquire_owned().await?,
+        })
+    }
+
+    /// 待たずに全体の枠を1つ取る。空いていなければ `None`。どの組織のためかが分かったら [`Self::try_charge`] で数える。
+    pub fn try_acquire_unassigned(&self) -> Option<OrganizationSlot> {
+        Some(OrganizationSlot {
+            _organization: None,
+            total: self.total.clone().try_acquire_owned().ok()?,
+        })
+    }
+
+    /// 取ってある枠を、組織の分として数える。組織が上限に達していれば `None` を返し、枠は手放す。
+    /// どの組織のためでもない処理（`None`）は、全体の枠だけのままにする。
+    pub fn try_charge(
+        &self,
+        slot: OrganizationSlot,
+        tenant: Option<Tenant>,
+    ) -> Option<OrganizationSlot> {
+        let Some(tenant) = tenant else {
+            return Some(slot);
+        };
+        let organization = self
+            .of_organization(tenant.organization_id)
+            .try_acquire_owned()
+            .ok();
+        if organization.is_none() && tenant.shares_instance {
+            return None;
+        }
+        Some(OrganizationSlot {
+            _organization: organization,
+            total: slot.total,
         })
     }
 
@@ -145,6 +176,26 @@ mod tests {
         assert!(try_take(&slots, other).await.is_none());
         held.pop();
         assert!(try_take(&slots, busy).await.is_some());
+    }
+
+    /// 待たずに取るときも、同じ上限を守る。断った枠は返る。
+    #[tokio::test]
+    async fn slots_taken_without_waiting_follow_the_same_share() {
+        let slots = OrganizationSlots::new(4);
+        let take = |tenant| slots.try_charge(slots.try_acquire_unassigned()?, Some(tenant));
+        let (busy, other) = (tenant(true), tenant(true));
+        let held: Vec<_> = (0..3).map_while(|_| take(busy)).collect();
+        assert_eq!(held.len(), 3);
+        assert!(take(busy).is_none());
+        assert_eq!(slots.available(), 1);
+        let others = take(other);
+        assert!(others.is_some());
+        assert!(slots.try_acquire_unassigned().is_none());
+        drop((held, others));
+
+        let lone = tenant(false);
+        let held: Vec<_> = (0..4).map_while(|_| take(lone)).collect();
+        assert_eq!(held.len(), 4);
     }
 
     /// 組織が1つだけなら、すべての枠を使える。

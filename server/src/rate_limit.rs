@@ -170,7 +170,7 @@ fn update_ip(h: &mut Sha256, ip: IpAddr) {
 }
 
 /// 制限の単位。IPv6は /64 ごとにまとめる（1人が多数のアドレスを使えるため）。
-fn limit_key(ip: IpAddr) -> IpAddr {
+pub fn limit_key(ip: IpAddr) -> IpAddr {
     match ip {
         IpAddr::V4(_) => ip,
         IpAddr::V6(v6) => {

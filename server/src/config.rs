@@ -426,6 +426,10 @@ pub struct MediaConfig {
     /// 同時に配信するファイルの数の上限（既定は512）。超えた分は 503 を返す。
     #[serde(default = "default_max_concurrent_serves")]
     pub max_concurrent_serves: u32,
+    /// 接続元のIPアドレス（IPv6は /64）ごとの、同時に配信するファイルの数の上限（既定は64）。超えたら 429。0 なら数えない。
+    /// ゆっくり受け取る相手に、全体の枠を使い切らせない。
+    #[serde(default = "default_max_concurrent_serves_per_ip")]
+    pub max_concurrent_serves_per_ip: u32,
     /// 接続元のIPアドレス（IPv6は /64）ごとの、1分あたりのメディアのリクエストの上限（既定は1200）。超えたら 429。
     /// 0 なら数えない。CDN を前に置くなら、CDN を `trusted_proxies` に入れる（入れないと CDN の分がまとめて数えられる）。
     #[serde(default = "default_requests_per_ip_per_minute")]
@@ -488,6 +492,9 @@ fn default_requests_per_ip_per_minute() -> u32 {
 fn default_max_concurrent_serves() -> u32 {
     512
 }
+fn default_max_concurrent_serves_per_ip() -> u32 {
+    64
+}
 fn default_max_pixels() -> u64 {
     50_000_000
 }
@@ -512,6 +519,7 @@ impl MediaConfig {
             default_workspace_quota_bytes: default_workspace_quota_bytes(),
             processing_timeout_seconds: default_processing_timeout_seconds(),
             max_concurrent_serves: default_max_concurrent_serves(),
+            max_concurrent_serves_per_ip: default_max_concurrent_serves_per_ip(),
             requests_per_ip_per_minute: default_requests_per_ip_per_minute(),
             transform_widths: default_transform_widths(),
             max_concurrent_transforms: default_max_concurrent_transforms(),

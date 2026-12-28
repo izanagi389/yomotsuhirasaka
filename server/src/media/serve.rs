@@ -11,7 +11,7 @@ use std::time::Duration;
 use axum::body::{Body, Bytes};
 use hyper::body::{Frame, SizeHint};
 use tokio::io::AsyncReadExt as _;
-use tokio::sync::{OwnedSemaphorePermit, mpsc};
+use tokio::sync::mpsc;
 
 /// 一度に読む大きさ。
 const CHUNK_BYTES: usize = 64 * 1024;
@@ -62,16 +62,16 @@ impl hyper::body::Body for FileBody {
     }
 }
 
-/// 読み始めたファイルを送る本文を作る。`permit` は、送り終えるか諦めるまで持ち続ける。
+/// 読み始めたファイルを送る本文を作る。`slot`（同時配信の枠）は、送り終えるか諦めるまで持ち続ける。
 pub fn file_body(
     mut file: Pin<Box<dyn tokio::io::AsyncRead + Send>>,
     len: u64,
-    permit: OwnedSemaphorePermit,
+    slot: impl Send + 'static,
     limits: SendLimits,
 ) -> Body {
     let (tx, rx) = mpsc::channel::<Bytes>(1);
     tokio::spawn(async move {
-        let _permit = permit;
+        let _slot = slot;
         let send_all = async {
             let mut left = len;
             while left > 0 {

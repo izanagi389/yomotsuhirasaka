@@ -1,4 +1,4 @@
-<!-- source-sha256: 5e046b06a8bb466a48a66d033321621015189e7e9df02284bdf86d4f88615b5a -->
+<!-- source-sha256: 69e03a9d73f03c478625f2ad0da0a7ec98f50effcc71100f60d71ac38019d58f -->
 # Installation
 
 The standard way to run the CMS is the official Docker Compose. It starts the CMS server and PostgreSQL 18 with the extensions (pgvector and pg_bigm) installed.
@@ -69,7 +69,7 @@ yomi.example.com {
 }
 ```
 
-The proxy relays streamed answers (SSE), so with nginx, set `proxy_buffering off`.
+With nginx, leave response buffering (`proxy_buffering`) at its default, `on`. If you turn it `off` for everything, clients that receive images slowly keep using the CMS's slots for serving files at the same time. Streamed answers (SSE) need no setting, because the CMS turns nginx buffering off for each of those responses.
 
 The CMS uses `X-Forwarded-For` only when it comes from a proxy that you have listed as trusted. It is needed for limits such as the one on login attempts, so **set the address of your proxy.** Write the proxy's address as seen from the container. If the proxy runs on the host, that is the gateway of the Docker bridge, which you can find with this command (`yomi` is the Compose project name).
 

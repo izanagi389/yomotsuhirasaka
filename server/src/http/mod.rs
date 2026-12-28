@@ -201,7 +201,7 @@ pub struct Inner {
     /// デプロイの順番。
     pub deploy_queue: crate::schema::deploy_queue::DeployQueue,
     /// メディアの同時配信の枠。
-    pub media_serves: Arc<tokio::sync::Semaphore>,
+    pub media_serves: crate::media::slots::ServeSlots,
     /// 同時に行う画像の変換の枠（INV-MED-08）。
     pub media_transforms: Arc<tokio::sync::Semaphore>,
     /// メディアのファイルの保存先。
@@ -331,9 +331,7 @@ impl AppState {
             .split_once("://")
             .map_or(public_origin.as_str(), |(_, host)| host)
             .to_owned();
-        let media_serves = Arc::new(tokio::sync::Semaphore::new(
-            config.media.max_concurrent_serves as usize,
-        ));
+        let media_serves = crate::media::slots::ServeSlots::new(&config.media);
         let rate_limiter = crate::rate_limit::RateLimiter::new(pool.clone());
         let query_slots = QuerySlots::new(config.delivery.max_concurrent_queries);
         // 起動時の設定の検査で、読み込めることは確かめてある。ここで失敗したら国を調べずに続ける
