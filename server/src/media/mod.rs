@@ -4,6 +4,7 @@ pub mod process;
 pub mod removal;
 pub mod s3;
 pub mod serve;
+pub mod slots;
 pub mod storage;
 pub mod store;
 pub mod transform;

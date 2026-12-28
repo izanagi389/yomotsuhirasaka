@@ -5,11 +5,12 @@
 mod common;
 
 use common::content::*;
+use common::organizations::{create_org, create_ws_in};
 use common::server::*;
 use common::with_scratch;
 use image::ImageFormat;
 use serde_json::{Value, json};
-use yomi_server::worker;
+use yomi_server::{worker, workspace_db};
 
 fn parse(res: &Resp) -> Value {
     serde_json::from_str(&res.body).unwrap_or_else(|_| panic!("{}", res.body))
@@ -182,6 +183,95 @@ async fn serving_is_refused_when_no_slot_is_free() {
         );
     })
     .await;
+}
+
+/// 1つの接続元が使える同時配信の数には上限がある。ゆっくり受け取る相手がいても、ほかの接続元には配信する。
+#[tokio::test]
+async fn one_client_cannot_hold_every_slot() {
+    with_scratch(|app, migration| async move {
+        let mut cfg = config(&app, &migration);
+        cfg.media.max_concurrent_serves_per_ip = 1;
+        let server = start(cfg).await;
+        let (root, token) = root_with_deploy_token(&server).await;
+        assert_eq!(
+            deploy(&server, &token, "blog", &blog_manifest(), "")
+                .await
+                .status,
+            200
+        );
+        let ws = workspace_with_template(&server, &root, "A", "blog").await;
+        let url = uploaded_image(&server, &root, ws).await;
+
+        let slow = server
+            .state
+            .media_serves
+            .try_acquire("198.18.0.7".parse().unwrap());
+        assert!(slow.is_ok());
+        let res = fetch_from(&server, &url, "198.18.0.7").await;
+        assert_eq!(res.status, 429);
+        assert!(res.header("retry-after").is_some());
+        assert_eq!(fetch_from(&server, &url, "198.18.0.8").await.status, 200);
+        drop(slow);
+        assert_eq!(fetch_from(&server, &url, "198.18.0.7").await.status, 200);
+    })
+    .await;
+}
+
+/// ワークスペースのある組織が2つ以上あるとき、1つの組織のメディアで同時配信の枠を使い切れない。
+#[tokio::test]
+async fn one_organization_cannot_hold_every_slot() {
+    with_scratch(|app, migration| async move {
+        let mut cfg = config(&app, &migration);
+        cfg.media.max_concurrent_serves = 4;
+        let server = start(cfg).await;
+        let (root, token) = root_with_deploy_token(&server).await;
+        assert_eq!(
+            deploy(&server, &token, "blog", &blog_manifest(), "")
+                .await
+                .status,
+            200
+        );
+        let ws = workspace_with_template(&server, &root, "A", "blog").await;
+        let url = uploaded_image(&server, &root, ws).await;
+        let other_org = create_org(&server, &root, "other", "{}").await;
+        let res = create_ws_in(&server, &root, other_org, "B").await;
+        assert_eq!(res.status, 201, "{}", res.body);
+        let other_ws = res.json_str("id").unwrap().parse().unwrap();
+        let other_url = uploaded_image(&server, &root, other_ws).await;
+
+        let tenant = workspace_db::lookup(&server.pool, ws)
+            .await
+            .unwrap()
+            .unwrap()
+            .tenant;
+        let slots = &server.state.media_serves;
+        let mut held: Vec<_> = (1..=3)
+            .map_while(|n| slots.charge(slots.try_acquire([198, 18, 1, n].into()).ok()?, tenant))
+            .collect();
+        assert_eq!(held.len(), 3);
+        let res = fetch_from(&server, &url, "198.18.0.7").await;
+        assert_eq!(res.status, 503);
+        assert!(res.header("retry-after").is_some());
+        assert_eq!(
+            fetch_from(&server, &other_url, "198.18.0.7").await.status,
+            200
+        );
+        held.pop();
+        assert_eq!(fetch_from(&server, &url, "198.18.0.7").await.status, 200);
+    })
+    .await;
+}
+
+/// 画像を1つアップロードして、配信のパスを返す。
+async fn uploaded_image(server: &Server, s: &Login, ws: uuid::Uuid) -> String {
+    let media = format!("/api/admin/workspaces/{ws}/media");
+    let res = upload(server, &media, s, "image/png", &png(60, 60, 3)).await;
+    assert_eq!(res.status, 201, "{}", res.body);
+    path_of(&res.json_str("url").unwrap()).to_owned()
+}
+
+async fn fetch_from(server: &Server, path: &str, ip: &str) -> RawResp {
+    request_bytes(server, "GET", path, &[("X-Forwarded-For", ip)], None).await
 }
 
 /// 接続元ごとの回数（R17）。上限を超えたら、ファイルを開かずに 429 を返す。0 なら数えない。

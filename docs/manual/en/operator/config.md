@@ -1,4 +1,4 @@
-<!-- source-sha256: dc22d425e51c090bfc060a125930f8c147e290bf00f727908c9a3629a2dddd0e -->
+<!-- source-sha256: 04d99741550442d400dc0efc68948ea25609bf502df108d30eb1c3de0fb0f3b6 -->
 # Configuration file
 
 This is the TOML file that `yomi-server init` creates (`./data/yomi/config.toml` with the official Docker Compose). The server does not start if the file has an unknown item. Restart the server after changing it.
@@ -155,7 +155,8 @@ Without SMTP, the following applies.
 | `max_file_bytes` | 20971520 (20 MB) | Limit on the size of one file |
 | `default_workspace_quota_bytes` | 5368709120 (5 GB) | Limit on the media size of a workspace |
 | `processing_timeout_seconds` | 20 | Limit on the time to process an image |
-| `max_concurrent_serves` | 512 | Limit on the number of files served at the same time. Requests beyond it get 503 |
+| `max_concurrent_serves` | 512 | Limit on the number of files served at the same time. Requests beyond it get 503 (with `Retry-After`). When two or more organizations have workspaces, one organization can use at most three quarters of it |
+| `max_concurrent_serves_per_ip` | 64 | Limit on the number of files served at the same time to one source IP address (a /64 for IPv6). Beyond it, the answer is 429 (with `Retry-After`). 0 turns counting off. Keep it well below `max_concurrent_serves` (if it is equal or larger, one source can use up the total). The note about putting a CDN in front of the CMS in the next item applies here too |
 | `requests_per_ip_per_minute` | 1200 | Limit on media requests per minute from one source IP address (a /64 for IPv6). Beyond it, the answer is 429. 0 turns counting off. **If you put a CDN in front of the CMS, add the CDN to `trusted_proxies`.** Otherwise, all requests from the CDN are counted together and get 429 |
 | `transform_widths` | `[320, 640, 960, 1280, 1920]` | The widths that can be requested when shrinking an image (up to 32 values, 1–8192, no duplicates). An empty list `[]` turns image conversion off |
 | `max_concurrent_transforms` | Half the number of CPUs (at least 1) | Limit on the number of images converted at the same time. Requests beyond it do not wait, and get 503 (with `Retry-After`) |
