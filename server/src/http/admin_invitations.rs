@@ -372,6 +372,13 @@ pub async fn accept_as_member(
     if invitation.email != current.email {
         return Err(invalid_token());
     }
+    // SSO必須の組織の招待は、その組織の入口で承諾する（INV-ORG-18）
+    if current
+        .closed_organizations
+        .contains(&invitation.target.organization_id)
+    {
+        return Err(ApiError::organization_sso_required());
+    }
     // 組織の入口のセッションでは、ほかの組織の招待を承諾できない（INV-ORG-12）
     if !current.reaches_organization(invitation.target.organization_id) {
         return Err(ApiError::organization_session_restricted());

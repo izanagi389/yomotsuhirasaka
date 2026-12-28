@@ -85,16 +85,23 @@ pub async fn revoke(conn: &mut PgConnection, entry_id: Uuid, token_id: Uuid) -> 
 }
 
 /// 有効なトークンの対象の記事と、有効期限（形が違う・失効・期限切れ・記事が削除済みなら None）。
-pub async fn lookup(conn: &mut PgConnection, presented: &str) -> Result<Option<(Uuid, String)>> {
+/// `issued_after` があれば、それより前に発行したものも None（組織をSSO必須にした時刻。INV-ORG-14）。
+pub async fn lookup(
+    conn: &mut PgConnection,
+    presented: &str,
+    issued_after: Option<&str>,
+) -> Result<Option<(Uuid, String)>> {
     if !presented.starts_with(PREFIX) {
         return Ok(None);
     }
     Ok(sqlx::query_as(crate::sql!(
         "SELECT t.entry_id, to_char(t.expires_at AT TIME ZONE 'UTC', {RFC3339})
          FROM preview_tokens t JOIN entries e ON e.id = t.entry_id
-         WHERE t.token_hash = $1 AND t.revoked_at IS NULL AND t.expires_at > now() AND e.deleted_at IS NULL"
+         WHERE t.token_hash = $1 AND t.revoked_at IS NULL AND t.expires_at > now() AND e.deleted_at IS NULL
+           AND ($2::text IS NULL OR t.created_at > $2::text::timestamptz)"
     ))
     .bind(token::digest(presented))
+    .bind(issued_after)
     .fetch_optional(conn)
     .await?)
 }

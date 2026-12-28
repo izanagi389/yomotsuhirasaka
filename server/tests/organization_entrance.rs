@@ -984,8 +984,8 @@ async fn people_see_their_own_organizations_and_where_to_accept_invitations() {
         assert_eq!(
             parse(&res),
             json!([
-                {"id": x, "slug": "xorg", "name": "Org xorg", "isAdmin": false, "ssoEnabled": true},
-                {"id": y, "slug": "yorg", "name": "Org yorg", "isAdmin": true, "ssoEnabled": false},
+                {"id": x, "slug": "xorg", "name": "Org xorg", "isAdmin": false, "ssoEnabled": true, "ssoSignInRequired": false},
+                {"id": y, "slug": "yorg", "name": "Org yorg", "isAdmin": true, "ssoEnabled": false, "ssoSignInRequired": false},
             ])
         );
         // サーバー管理者でも、所属していない組織は出ない

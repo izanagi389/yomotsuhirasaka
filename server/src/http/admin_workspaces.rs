@@ -120,6 +120,7 @@ pub async fn list_workspaces(
          WHERE (m.user_id IS NOT NULL OR $2)
            AND ($3::uuid[] IS NULL OR w.id = ANY ($3))
            AND ($4::uuid IS NULL OR w.organization_id = $4)
+           AND w.organization_id <> ALL ($5)
          ORDER BY w.created_at, w.id"
     ))
     .bind(current.user_id)
@@ -129,6 +130,8 @@ pub async fn list_workspaces(
     .bind(current.grant.as_ref().map(|g| g.workspaces.clone()))
     // 組織の入口のセッションなら、その組織のものだけ（INV-ORG-12）
     .bind(current.entrance_organization_id)
+    // SSO必須の組織のものは、その組織の入口からだけ（INV-ORG-14）
+    .bind(&current.closed_organizations)
     .fetch_all(&state.pool)
     .await
     .map_err(anyhow::Error::from)?;

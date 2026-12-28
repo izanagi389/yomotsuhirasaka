@@ -200,7 +200,7 @@ async fn close(mut socket: WebSocket, code: u16, reason: &'static str) {
         .await;
 }
 
-async fn run(state: AppState, current: Current, mut socket: WebSocket) {
+async fn run(state: AppState, mut current: Current, mut socket: WebSocket) {
     // 1. CSRF トークン（それまで何も送らない）
     let authed = match tokio::time::timeout(AUTH_TIMEOUT, socket.recv()).await {
         Ok(Some(Ok(Message::Text(text)))) => serde_json::from_str::<Hello>(&text)
@@ -231,7 +231,7 @@ async fn run(state: AppState, current: Current, mut socket: WebSocket) {
             },
             event = rx.recv() => match event {
                 Ok(event) => {
-                    if !may_receive(&state, &current, event.workspace_id).await {
+                    if !may_receive(&state, &mut current, event.workspace_id).await {
                         continue;
                     }
                     let Ok(text) = serde_json::to_string(&event) else { continue };
@@ -258,7 +258,18 @@ async fn run(state: AppState, current: Current, mut socket: WebSocket) {
 }
 
 /// 知らせを受け取ってよいか（いまも所属しているか、所属していないサーバー管理者として見られるか）。送るたびに照合する。
-async fn may_receive(state: &AppState, current: &Current, workspace_id: Uuid) -> bool {
+/// 接続の後にSSO必須になった組織の知らせを送らないよう、届かない組織も読み直す（INV-ORG-14）。
+async fn may_receive(state: &AppState, current: &mut Current, workspace_id: Uuid) -> bool {
+    let Ok(closed) = crate::sso_required::closed_to(
+        &state.pool,
+        current.entrance_organization_id,
+        current.is_server_admin,
+    )
+    .await
+    else {
+        return false;
+    };
+    current.closed_organizations = closed;
     matches!(
         crate::access::member(&state.pool, current, workspace_id).await,
         Ok(Ok(_))

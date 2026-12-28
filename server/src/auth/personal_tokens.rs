@@ -10,7 +10,7 @@ use anyhow::Result;
 use sqlx::{PgExecutor, PgPool};
 use uuid::Uuid;
 
-use super::session::{Current, TokenGrant};
+use super::session::{Current, Reach, TokenGrant};
 use super::token;
 
 /// 個人トークンの接頭辞。URLに載ったかどうかの検査にも使う。
@@ -180,9 +180,15 @@ type SummaryRow = (
 );
 
 /// 本人の有効なトークンの一覧。組織の入口のセッションには、同じ入口で発行したものだけを出す。
+/// SSO必須のために届かない組織のワークスペースは、選んだワークスペースから除いて出す（INV-ORG-14）。
 pub async fn list(pool: &PgPool, current: &Current) -> Result<Vec<Summary>> {
     let rows: Vec<SummaryRow> = sqlx::query_as(crate::sql!(
-        "SELECT id, name, display_prefix, scopes, workspace_ids, organization_id,
+        "SELECT id, name, display_prefix, scopes,
+                ARRAY(SELECT chosen.id FROM unnest(workspace_ids) WITH ORDINALITY AS chosen (id, position)
+                      WHERE NOT EXISTS (SELECT 1 FROM yomi.workspaces w
+                                        WHERE w.id = chosen.id AND w.organization_id = ANY ($3))
+                      ORDER BY chosen.position),
+                organization_id,
                 to_char(created_at AT TIME ZONE 'UTC', {RFC3339}),
                 to_char(expires_at AT TIME ZONE 'UTC', {RFC3339}),
                 to_char(last_used_at AT TIME ZONE 'UTC', {RFC3339})
@@ -193,6 +199,7 @@ pub async fn list(pool: &PgPool, current: &Current) -> Result<Vec<Summary>> {
     ))
     .bind(current.user_id)
     .bind(current.entrance_organization_id)
+    .bind(&current.closed_organizations)
     .fetch_all(pool)
     .await?;
     Ok(rows
@@ -345,13 +352,18 @@ pub async fn resolve(pool: &PgPool, presented: &str) -> Result<Option<Current>> 
             .execute(pool)
             .await?;
     }
+    let closed_organizations =
+        crate::sso_required::closed_to(pool, entrance_organization_id, is_server_admin).await?;
     Ok(Some(Current::from_token(
         user_id,
         email,
         is_server_admin,
         mfa_enabled,
         locale.and_then(|l| l.parse().ok()),
-        entrance_organization_id,
+        Reach {
+            entrance_organization_id,
+            closed_organizations,
+        },
         TokenGrant {
             token_id,
             scopes,

@@ -1738,6 +1738,10 @@ export function connectAdmin(baseUrl: string, todo: (what: string) => never): Yo
     getOrganizationLlmRaw: (auth: Auth, organizationId: string) => request("GET", `${ADMIN}/organizations/${organizationId}/llm`, { auth }),
     setOrganizationOidcRaw: (auth: Auth, organizationId: string, idp: { issuer: string; clientId: string; clientSecret: string }) =>
       request("PUT", `${ADMIN}/organizations/${organizationId}/oidc`, { auth, body: idp }),
+    removeOrganizationOidcRaw: (auth: Auth, organizationId: string) =>
+      request("DELETE", `${ADMIN}/organizations/${organizationId}/oidc`, { auth }),
+    setSsoRequiredRaw: (auth: Auth, organizationId: string, required: boolean) =>
+      request("PUT", `${ADMIN}/organizations/${organizationId}/sso-required`, { auth, body: { required } }),
     assignOrganizationDomainRaw: (auth: Auth, organizationId: string, domain: string) =>
       request("POST", `${ADMIN}/organizations/${organizationId}/jit-domains`, { auth, body: { domain } }),
     inviteToOrganization: (s: Session, organizationId: string, email: string): Promise<string> =>

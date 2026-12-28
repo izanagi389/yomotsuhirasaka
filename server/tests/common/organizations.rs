@@ -1,6 +1,7 @@
 //! 組織のテストで共通に使う部品（組織の作成、所属、ワークスペースの作成）。
 
 use uuid::Uuid;
+use yomi_server::auth::token;
 
 use super::server::*;
 
@@ -83,4 +84,41 @@ pub async fn create_ws_in(server: &Server, s: &Login, org: Uuid, name: &str) -> 
         )),
     )
     .await
+}
+
+/// 組織 `org` の入口でログインした直後のセッション。`reauth` は最後の本人確認の方法（ログインの直後は "oidc"）。
+pub async fn entrance_session(server: &Server, user: Uuid, org: Uuid, reauth: &str) -> Login {
+    let s = Login {
+        cookie: token::generate(),
+        csrf: token::generate(),
+    };
+    sqlx::query(
+        "INSERT INTO yomi.sessions (id, user_id, token_hash, csrf_hash, expires_at,
+                                    auth_method, reauth_method, entrance_organization_id)
+         VALUES ($1, $2, $3, $4, now() + interval '1 hour', 'oidc', $5, $6)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(user)
+    .bind(token::digest(&s.cookie))
+    .bind(token::digest(&s.csrf))
+    .bind(reauth)
+    .bind(org)
+    .execute(&server.pool)
+    .await
+    .unwrap();
+    s
+}
+
+/// 登録済みのパスキーがあることにする（管理者の操作に要る。署名の照合はこのテストでは使わない）。
+pub async fn pretend_passkey(server: &Server, user: Uuid) {
+    sqlx::query(
+        "INSERT INTO yomi.passkeys (id, user_id, name, credential_id, passkey)
+         VALUES ($1, $2, 'test', $3, '{}')",
+    )
+    .bind(Uuid::new_v4())
+    .bind(user)
+    .bind(user.as_bytes().to_vec())
+    .execute(&server.pool)
+    .await
+    .unwrap();
 }

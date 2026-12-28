@@ -111,22 +111,25 @@ pub fn valid_name(name: &str) -> bool {
 }
 
 /// そのワークスペースの組織の管理者か。`within` があれば、その組織のワークスペースだけを見る
-/// （組織の入口のセッション。INV-ORG-12）。
+/// （組織の入口のセッション。INV-ORG-12）。`closed` は、SSO必須のために届かない組織（INV-ORG-14）。
 pub async fn is_admin_of_workspace(
     executor: impl PgExecutor<'_>,
     workspace_id: Uuid,
     user_id: Uuid,
     within: Option<Uuid>,
+    closed: &[Uuid],
 ) -> Result<bool> {
     Ok(sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM yomi.workspaces w
                         JOIN yomi.organization_admins oa ON oa.organization_id = w.organization_id
                         WHERE w.id = $1 AND oa.user_id = $2
-                          AND ($3::uuid IS NULL OR w.organization_id = $3))",
+                          AND ($3::uuid IS NULL OR w.organization_id = $3)
+                          AND w.organization_id <> ALL ($4))",
     )
     .bind(workspace_id)
     .bind(user_id)
     .bind(within)
+    .bind(closed)
     .fetch_one(executor)
     .await?)
 }
@@ -301,17 +304,21 @@ pub struct Own {
     pub id: Uuid,
     pub slug: String,
     pub name: String,
-    /// 本人がこの組織の管理者か。
+    /// 本人がこの組織の管理者か（SSOでのログインが必要な間は、常に false）。
     pub is_admin: bool,
     /// 組織の接続先（IdP）が設定されているか。
     pub sso_enabled: bool,
+    /// SSO必須のため、この組織の入口でログインし直さないと届かないか（INV-ORG-14）。
+    pub sso_sign_in_required: bool,
 }
 
 /// 本人が所属している組織（既定の組織が先、あとは作った順）。`within` があれば、その組織だけ（組織の入口のセッション。INV-ORG-12）。
+/// `closed` はSSO必須のために届かない組織で、名前と、SSOでのログインが必要なことだけを知らせる。
 pub async fn own(
     executor: impl PgExecutor<'_>,
     user_id: Uuid,
     within: Option<Uuid>,
+    closed: &[Uuid],
 ) -> Result<Vec<Own>> {
     let rows: Vec<(Uuid, String, String, bool, bool)> = sqlx::query_as(
         "SELECT o.id, o.slug, o.name,
@@ -328,12 +335,16 @@ pub async fn own(
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, slug, name, is_admin, sso_enabled)| Own {
-            id,
-            slug,
-            name,
-            is_admin,
-            sso_enabled,
+        .map(|(id, slug, name, is_admin, sso_enabled)| {
+            let sso_sign_in_required = closed.contains(&id);
+            Own {
+                id,
+                slug,
+                name,
+                is_admin: is_admin && !sso_sign_in_required,
+                sso_enabled,
+                sso_sign_in_required,
+            }
         })
         .collect())
 }

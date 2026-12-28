@@ -88,6 +88,15 @@ impl ApiError {
         )
     }
 
+    /// SSO必須の組織には、その組織の入口でログインしないと届かない（INV-ORG-14）。
+    pub fn organization_sso_required() -> Self {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            "organization_sso_required",
+            "This organization requires single sign-on. Sign in through its identity provider.",
+        )
+    }
+
     /// MCP の範囲のキーとトークンは、ほかの範囲と混ぜて発行できない（INV-MCP-05）。
     pub fn mcp_scope_exclusive() -> Self {
         Self::new(
