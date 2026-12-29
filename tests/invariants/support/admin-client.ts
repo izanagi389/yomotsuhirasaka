@@ -1776,6 +1776,10 @@ export function connectAdmin(baseUrl: string, todo: (what: string) => never): Yo
       request("POST", `${ADMIN}/organizations/${organizationId}/jit-domains`, { auth, body: { domain } }),
     inviteToOrganization: (s: Session, organizationId: string, email: string): Promise<string> =>
       tokenOfInvitation(email, () => request("POST", `${ADMIN}/organizations/${organizationId}/invitations`, { auth: session(s), body: { email } })),
+    inviteSsoExemptToOrganization: (s: Session, organizationId: string, email: string, exemptUntil: Date): Promise<string> =>
+      tokenOfInvitation(email, () =>
+        request("POST", `${ADMIN}/organizations/${organizationId}/invitations`, { auth: session(s), body: { email, ssoExemptUntil: exemptUntil.toISOString() } }),
+      ),
     async createOrganizationAdmin(s: Session, organizationId: string): Promise<Member> {
       const email = `org-admin-${randomUUID().slice(0, 12)}@inv.test`;
       const token = await implemented.inviteToOrganization(s, organizationId, email);

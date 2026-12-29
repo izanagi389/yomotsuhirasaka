@@ -9,6 +9,7 @@ mod common;
 use common::idp::*;
 use common::organizations::*;
 use common::server::*;
+use common::smtp::{fake_smtp, smtp_config};
 use common::with_scratch;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -1030,6 +1031,367 @@ async fn people_see_their_own_organizations_and_where_to_accept_invitations() {
         let own = parse(&get(&server, "/api/admin/me/organizations", &member).await);
         assert_eq!(own.as_array().map(Vec::len), Some(1), "{own}");
         assert_eq!(own[0]["id"], json!(x));
+    })
+    .await;
+}
+
+const ACCEPT: &str = "/api/admin/invitations/accept";
+const ACCEPT_AS_MEMBER: &str = "/api/admin/me/invitations/accept";
+
+/// 組織に招待する。`exempt_days` があれば、その日数だけSSO必須の例外にする招待。
+async fn invite_to(
+    server: &Server,
+    s: &Login,
+    org: Uuid,
+    email: &str,
+    exempt_days: Option<i32>,
+) -> Resp {
+    let mut body = json!({ "email": email });
+    if let Some(days) = exempt_days {
+        let until: String = sqlx::query_scalar(
+            r#"SELECT to_char((now() + make_interval(days => $1)) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')"#,
+        )
+        .bind(days)
+        .fetch_one(&server.pool)
+        .await
+        .unwrap();
+        body["ssoExemptUntil"] = json!(until);
+    }
+    let path = format!("/api/admin/organizations/{org}/invitations");
+    send(server, "POST", &path, s, Some(&body.to_string())).await
+}
+
+async fn token_to(
+    server: &Server,
+    s: &Login,
+    org: Uuid,
+    email: &str,
+    exempt: Option<i32>,
+) -> String {
+    let res = invite_to(server, s, org, email, exempt).await;
+    assert_eq!(res.status, 201, "{}", res.body);
+    invitation_token(&res.json_str("inviteUrl").unwrap())
+}
+
+/// SSO必須を切り替える（切り替えの条件は `sso_required.rs` で確かめる）。
+async fn require_sso(server: &Server, org: Uuid, required: bool) {
+    sqlx::query(
+        "UPDATE yomi.organization_oidc SET sso_required_since = CASE WHEN $2 THEN now() END WHERE organization_id = $1",
+    )
+    .bind(org)
+    .bind(required)
+    .execute(&server.pool)
+    .await
+    .unwrap();
+}
+
+async fn accept_as_new(server: &Server, token: &str) -> Resp {
+    let body = json!({"token": token, "newPassword": PASSWORD}).to_string();
+    request(server, "POST", ACCEPT, &[], Some(&body)).await
+}
+
+async fn accept_as(server: &Server, s: &Login, token: &str) -> Resp {
+    let body = json!({ "token": token }).to_string();
+    send(server, "POST", ACCEPT_AS_MEMBER, s, Some(&body)).await
+}
+
+/// 既にアカウントがある人は、元のアカウントでログインしてから、組織の入口のひも付けと承諾を同時に済ませる（INV-ORG-18）。
+#[tokio::test]
+async fn invited_people_link_and_accept_at_once() {
+    with_scratch(|app, migration| async move {
+        let (instance, idp) = (start_idp().await, start_idp().await);
+        let server = start(cfg(&app, &migration, &instance)).await;
+        let (_, root) = user(&server, "root@example.test", true, true).await;
+        let org = connected_org(&server, &root, "xorg", &idp, DOMAIN).await;
+        connected_org(&server, &root, "yorg", &idp, "y.example.test").await;
+        require_sso(&server, org, true).await;
+        let email = "invited@example.test";
+        let (id, s) = user(&server, email, false, true).await;
+        let (_, other) = user(&server, "other@example.test", false, true).await;
+        let token = token_to(&server, &root, org, email, None).await;
+        let with = |slug: Option<&str>, token: &str| {
+            let mut body = json!({ "invitationToken": token });
+            if let Some(slug) = slug {
+                body["organizationSlug"] = json!(slug);
+            }
+            body
+        };
+
+        // パスワードのセッションだけでは承諾できない
+        assert_code(
+            &accept_as(&server, &s, &token).await,
+            (403, "organization_sso_required"),
+        );
+
+        // 宛先でない人、ほかの組織の入口、組織を選ばないもの、ないトークンは、すべて同じ応答
+        let body = with(Some("xorg"), &token);
+        for (who, body) in [
+            (&other, &body),
+            (&s, &with(Some("yorg"), &token)),
+            (&s, &with(None, &token)),
+            (&s, &with(Some("xorg"), "missing")),
+        ] {
+            assert_code(
+                &start_as(&server, who, LINK, Some(body)).await,
+                (400, "invalid_token"),
+            );
+        }
+
+        // 途中で招待が取り消されたら、所属もひも付けも残さない
+        let started = start_as(&server, &s, LINK, Some(&body)).await;
+        let token = token_to(&server, &root, org, email, None).await;
+        let res = finish_as(&server, org, &started, &idp, claims("s1", email)).await;
+        assert_refused(&res, "invitation_invalid");
+        assert!(linked(&server, id).await.is_empty());
+        assert!(organizations_of(&server, email).await.is_empty());
+
+        // 誰かのひも付けが既にあるアカウントでは、承諾も残さない
+        let (taken_by, _) = join_with_link(&server, org, &idp.issuer, "taken").await;
+        let body = with(Some("xorg"), &token);
+        let started = start_as(&server, &s, LINK, Some(&body)).await;
+        let res = finish_as(&server, org, &started, &idp, claims("taken", email)).await;
+        assert_refused(&res, "already_linked");
+        assert!(organizations_of(&server, email).await.is_empty());
+        assert_eq!(linked(&server, taken_by).await.len(), 1);
+
+        let link = async |token: &str| {
+            let started = start_as(&server, &s, LINK, Some(&with(Some("xorg"), token))).await;
+            finish_as(&server, org, &started, &idp, claims("s1", email)).await
+        };
+        let res = link(&token).await;
+        assert!(
+            location(&res).ends_with("?purpose=link"),
+            "{}",
+            location(&res)
+        );
+        assert_eq!(organizations_of(&server, email).await, [org]);
+        complete(
+            &server,
+            &sign_in(&server, org, "xorg", &idp, claims("s1", email)).await,
+        )
+        .await;
+
+        // 外された後に招待し直されたら、残っているひも付けのまま承諾できる
+        remove_from_org(&server, &root, org, id).await;
+        let token = token_to(&server, &root, org, email, None).await;
+        let res = link(&token).await;
+        assert!(
+            location(&res).ends_with("?purpose=link"),
+            "{}",
+            location(&res)
+        );
+        assert_eq!(organizations_of(&server, email).await, [org]);
+        assert_eq!(linked(&server, id).await.len(), 1);
+    })
+    .await;
+}
+
+/// 組織の入口のひも付けを持つ所属者。
+async fn join_with_link(server: &Server, org: Uuid, issuer: &str, subject: &str) -> (Uuid, Login) {
+    let (id, s) = user(server, &format!("{subject}@example.test"), false, false).await;
+    sqlx::query("INSERT INTO yomi.organization_members (organization_id, user_id) VALUES ($1, $2)")
+        .bind(org)
+        .bind(id)
+        .execute(&server.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO yomi.external_identities (id, user_id, issuer, subject, entrance_organization_id)
+         VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(id)
+    .bind(issuer)
+    .bind(subject)
+    .bind(org)
+    .execute(&server.pool)
+    .await
+    .unwrap();
+    (id, s)
+}
+
+/// 例外に指定した招待だけが、SSO必須の組織でもパスワードで承諾でき、所属と同時に例外になる（INV-ORG-16・18）。
+#[tokio::test]
+async fn only_exempt_invitations_are_accepted_without_the_entrance() {
+    with_scratch(|app, migration| async move {
+        let (instance, idp) = (start_idp().await, start_idp().await);
+        let server = start(cfg(&app, &migration, &instance)).await;
+        let (_, root) = user(&server, "root@example.test", true, true).await;
+        let org = connected_org(&server, &root, "xorg", &idp, DOMAIN).await;
+        let (admin, password) = join_org(&server, &root, org, "admin@example.test").await;
+        let admins = format!("/api/admin/organizations/{org}/admins/{admin}");
+        assert!(send(&server, "PUT", &admins, &root, None).await.status < 300);
+        // 有効にする前に送った、例外でない招待も断る
+        let plain = token_to(&server, &root, org, "plain@example.test", None).await;
+        require_sso(&server, org, true).await;
+
+        assert_code(&accept_as_new(&server, &plain).await, (403, "organization_sso_required"));
+        let body = json!({ "invitationToken": plain }).to_string();
+        let res = request(&server, "POST", LOGIN, &[], Some(&body)).await;
+        assert_code(&res, (403, "organization_sso_required"));
+        assert!(!user_exists(&server, "plain@example.test").await);
+
+        // インスタンスの入口で始めた後に有効になったときも、承諾させない
+        require_sso(&server, org, false).await;
+        let (browser, url) = begin(&server, &json!({ "invitationToken": plain })).await;
+        require_sso(&server, org, true).await;
+        let (code, state) = instance.authorize(&url, claims("p1", "plain@example.test"));
+        let res = back(&server, INSTANCE_CALLBACK, &browser, &state, &code).await;
+        assert_refused(&res, "organization_sso_required");
+        assert!(!user_exists(&server, "plain@example.test").await);
+
+        // 例外の招待を出せる人と期限は、例外の指定と同じ。自分宛には出せない
+        require_sso(&server, org, false).await;
+        let res = invite_to(&server, &password, org, "guest@example.test", Some(30)).await;
+        assert_code(&res, (403, "organization_sign_in_needed"));
+        require_sso(&server, org, true).await;
+        for days in [-1, 366] {
+            let res = invite_to(&server, &root, org, "guest@example.test", Some(days)).await;
+            assert_eq!(res.status, 400, "{}", res.body);
+        }
+        let res = invite_to(&server, &root, org, "root@example.test", Some(30)).await;
+        assert_code(&res, (403, "self_exemption_not_allowed"));
+
+        let guest = token_to(&server, &root, org, "guest@example.test", Some(30)).await;
+        let path = format!("/api/admin/organizations/{org}/invitations");
+        let pending = parse(&get(&server, &path, &root).await);
+        let of = |email: &str| {
+            let all = pending.as_array().unwrap();
+            all.iter().find(|i| i["email"] == json!(email)).unwrap()["ssoExemptUntil"].clone()
+        };
+        assert!(of("guest@example.test").is_string());
+        assert!(of("plain@example.test").is_null());
+        let exemptions = async || {
+            let path = format!("/api/admin/organizations/{org}/sso-exemptions");
+            parse(&get(&server, &path, &root).await)["exemptions"].as_array().unwrap().clone()
+        };
+        assert!(exemptions().await.is_empty(), "not before the acceptance");
+        let res = accept_as_new(&server, &guest).await;
+        assert_eq!(res.status, 201, "{}", res.body);
+        let now = exemptions().await;
+        assert_eq!(now.len(), 1);
+        assert_eq!(now[0]["email"], json!("guest@example.test"));
+        assert_eq!(now[0]["expiresAt"], of("guest@example.test"));
+
+        // 既にアカウントがある人も、例外の招待ならパスワードのセッションで承諾できる
+        let (existing, s) = user(&server, "existing@example.test", false, true).await;
+        let token = token_to(&server, &root, org, "existing@example.test", Some(30)).await;
+        let res = accept_as(&server, &s, &token).await;
+        assert_eq!(res.status, 200, "{}", res.body);
+        assert!(exemptions().await.iter().any(|e| e["userId"] == json!(existing)));
+
+        // 承諾の前に所属していた人は、例外の招待を承諾しても例外にならない
+        let (joined, s) = user(&server, "joined@example.test", false, true).await;
+        let token = token_to(&server, &root, org, "joined@example.test", Some(30)).await;
+        sqlx::query("INSERT INTO yomi.organization_members (organization_id, user_id) VALUES ($1, $2)")
+            .bind(org)
+            .bind(joined)
+            .execute(&server.pool)
+            .await
+            .unwrap();
+        assert_eq!(accept_as(&server, &s, &token).await.status, 200);
+        assert!(!exemptions().await.iter().any(|e| e["userId"] == json!(joined)));
+
+        // ワークスペースへの招待も、パスワードでは承諾できない
+        let ws = create_ws_in(&server, &root, org, "ws").await.json_str("id").unwrap();
+        let path = format!("/api/admin/workspaces/{ws}/invitations");
+        for email in ["joined@example.test", "new@example.test"] {
+            let body = json!({"email": email, "role": "editor"}).to_string();
+            let res = send(&server, "POST", &path, &root, Some(&body)).await;
+            let token = invitation_token(&res.json_str("inviteUrl").unwrap());
+            let res = if email == "new@example.test" {
+                accept_as_new(&server, &token).await
+            } else {
+                accept_as(&server, &s, &token).await
+            };
+            assert_code(&res, (403, "organization_sso_required"));
+        }
+
+        // 例外の期限を過ぎた招待は、例外でない招待と同じ
+        let late = token_to(&server, &root, org, "late@example.test", Some(1)).await;
+        sqlx::query("UPDATE yomi.invitations SET sso_exempt_until = now() - interval '1 second' WHERE email = 'late@example.test'")
+            .execute(&server.pool)
+            .await
+            .unwrap();
+        assert_code(&accept_as_new(&server, &late).await, (403, "organization_sso_required"));
+
+        // 管理者から外された人が出した招待は使えない
+        let theirs = token_to(&server, &root, org, "theirs@example.test", Some(30)).await;
+        sqlx::query("UPDATE yomi.invitations SET invited_by = $1 WHERE email = 'theirs@example.test'")
+            .bind(admin)
+            .execute(&server.pool)
+            .await
+            .unwrap();
+        let second = token_to(&server, &root, org, "second@example.test", Some(30)).await;
+        let res = accept_as_new(&server, &second).await;
+        let other = res.json_str("userId").unwrap();
+        let path = format!("/api/admin/organizations/{org}/admins/{other}");
+        assert!(send(&server, "PUT", &path, &root, None).await.status < 300);
+        let res = send(&server, "DELETE", &admins, &root, None).await;
+        assert!(res.status < 300, "{}", res.body);
+        assert_code(&accept_as_new(&server, &theirs).await, (400, "invalid_token"));
+    })
+    .await;
+}
+
+/// 招待の途中で組織の管理者から外されたら、招待を残さない。組織から外された人・止められた人が出した招待も使えない。
+#[tokio::test]
+async fn invitations_do_not_outlive_the_standing_of_the_inviter() {
+    with_scratch(|app, migration| async move {
+        let (instance, idp) = (start_idp().await, start_idp().await);
+        let (port, _smtp) = fake_smtp().await;
+        let (_, root) = {
+            let server = start(cfg(&app, &migration, &instance)).await;
+            user(&server, "root@example.test", true, true).await
+        };
+        let mut with_mail = cfg(&app, &migration, &instance);
+        with_mail.smtp = Some(smtp_config(port));
+        let server = start(with_mail).await;
+        let org = connected_org(&server, &root, "xorg", &idp, DOMAIN).await;
+        require_sso(&server, org, true).await;
+        let mut inviters = Vec::new();
+        for name in ["demoted", "removed", "disabled", "remaining"] {
+            let (id, _) = join_with_link(&server, org, &idp.issuer, name).await;
+            sqlx::query("INSERT INTO yomi.organization_admins (organization_id, user_id) VALUES ($1, $2)")
+                .bind(org)
+                .bind(id)
+                .execute(&server.pool)
+                .await
+                .unwrap();
+            pretend_passkey(&server, id).await;
+            inviters.push((id, entrance_session(&server, id, org, "passkey").await));
+        }
+        let usable = async || -> Vec<String> {
+            sqlx::query_scalar(
+                "SELECT email FROM yomi.invitations WHERE accepted_at IS NULL AND revoked_at IS NULL ORDER BY email",
+            )
+            .fetch_all(&server.pool)
+            .await
+            .unwrap()
+        };
+        for (i, (_, s)) in inviters.iter().enumerate() {
+            let res = invite_to(&server, s, org, &format!("guest{i}@example.test"), Some(30)).await;
+            assert_eq!(res.status, 201, "{}", res.body);
+        }
+        assert_eq!(usable().await.len(), 4);
+
+        // 外す操作が確定するまで招待は待たされ、確定した後に断られる
+        let (demoted, s) = &inviters[0];
+        let mut tx = server.pool.begin().await.unwrap();
+        yomi_server::organizations::lock_admins(&mut tx, org).await.unwrap();
+        yomi_server::organizations::revoke_admin(&mut *tx, org, *demoted).await.unwrap();
+        let invite = invite_to(&server, s, org, "late@example.test", Some(30));
+        let demote = async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            tx.commit().await.unwrap();
+        };
+        let (res, ()) = tokio::join!(invite, demote);
+        assert_code(&res, (404, "not_found"));
+        assert!(!usable().await.contains(&"late@example.test".to_owned()));
+
+        remove_from_org(&server, &root, org, inviters[1].0).await;
+        yomi_server::auth::users::set_disabled(&server.pool, inviters[2].0, true).await.unwrap();
+        assert_eq!(usable().await, ["guest0@example.test", "guest3@example.test"]);
     })
     .await;
 }

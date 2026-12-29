@@ -16,13 +16,13 @@ pub async fn default_id(executor: impl PgExecutor<'_>) -> Result<Uuid> {
         .context("the default organization is missing")
 }
 
-/// 利用者を組織の所属者にする。既に所属していれば何もしない。
+/// 利用者を組織の所属者にする。既に所属していれば何もせず、false を返す。
 pub async fn add_member(
     executor: impl PgExecutor<'_>,
     organization_id: Uuid,
     user_id: Uuid,
-) -> Result<()> {
-    sqlx::query(
+) -> Result<bool> {
+    let done = sqlx::query(
         "INSERT INTO yomi.organization_members (organization_id, user_id) VALUES ($1, $2)
          ON CONFLICT DO NOTHING",
     )
@@ -30,7 +30,7 @@ pub async fn add_member(
     .bind(user_id)
     .execute(executor)
     .await?;
-    Ok(())
+    Ok(done.rows_affected() == 1)
 }
 
 /// 既定の組織に管理者がまだいなければ、この利用者を所属者かつ管理者にする。付けたら true。
@@ -199,21 +199,27 @@ pub async fn revoke_admin(
     Ok(done.rows_affected() == 1)
 }
 
-/// その人を組織の管理者から外すと、組織の管理者がいなくなるか（2026-12-11、持ち主の判断: 最後の1人は外せない）。
-/// 同時に別の管理者を外す変更に備えて、組織ごとのロックを取ってから数える（トランザクションの終わりまで持つ）。
+/// 組織の管理者を外す変更を、トランザクションの終わりまで待たせる。
 /// 普段用のロールは `organization_admins` を更新できないので、行のロック（FOR UPDATE）ではなくアドバイザリーロックにする。
+pub async fn lock_admins(conn: &mut sqlx::PgConnection, organization_id: Uuid) -> Result<()> {
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtextextended('yomi:organization-admins:' || $1::text, 0))",
+    )
+    .bind(organization_id)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// その人を組織の管理者から外すと、組織の管理者がいなくなるか（2026-12-11、持ち主の判断: 最後の1人は外せない）。
+/// 同時に別の管理者を外す変更に備えて、組織ごとのロック（[`lock_admins`]）を取ってから数える。
 /// 管理者がもともといない組織（サーバー管理者が作ったばかりなど）や、管理者でない人なら false。
 pub async fn is_last_admin(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     organization_id: Uuid,
     user_id: Uuid,
 ) -> Result<bool> {
-    sqlx::query(
-        "SELECT pg_advisory_xact_lock(hashtextextended('yomi:organization-admins:' || $1::text, 0))",
-    )
-    .bind(organization_id)
-    .execute(&mut **tx)
-    .await?;
+    lock_admins(&mut *tx, organization_id).await?;
     let admins: Vec<Uuid> = sqlx::query_scalar(
         "SELECT user_id FROM yomi.organization_admins WHERE organization_id = $1",
     )

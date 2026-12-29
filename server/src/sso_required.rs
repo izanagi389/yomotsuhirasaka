@@ -60,6 +60,29 @@ pub async fn closed_to(
     .await?)
 }
 
+/// 組織がSSO必須か。
+pub async fn is_required(executor: impl PgExecutor<'_>, organization: Uuid) -> Result<bool> {
+    let required: Option<bool> = sqlx::query_scalar(
+        "SELECT sso_required_since IS NOT NULL FROM yomi.organization_oidc WHERE organization_id = $1",
+    )
+    .bind(organization)
+    .fetch_optional(executor)
+    .await?;
+    Ok(required.unwrap_or(false))
+}
+
+/// [`is_required`] と同じことを、トランザクションが終わるまで変わらないようにロックして確かめる。
+pub async fn is_required_locked(conn: &mut sqlx::PgConnection, organization: Uuid) -> Result<bool> {
+    let required: Option<bool> = sqlx::query_scalar(
+        "SELECT sso_required_since IS NOT NULL FROM yomi.organization_oidc
+         WHERE organization_id = $1 FOR SHARE",
+    )
+    .bind(organization)
+    .fetch_optional(conn)
+    .await?;
+    Ok(required.unwrap_or(false))
+}
+
 /// ワークスペースの組織がSSO必須なら、有効にした時刻（timestamptz の文字列）。
 /// 有効にする前に発行した、人に結び付かないもの（プレビュー用トークン）を使えなくするために使う。
 /// 切り替えの確定と同時に発行されたものは残ることがあるが、長くても10分で切れる。

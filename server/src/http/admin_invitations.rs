@@ -11,12 +11,14 @@
 //! - 招待への応答は、相手が既存の利用者かどうかで変えない。
 //! - SMTPを設定していれば、リンクはメールで送り、応答には含めない。設定していなければ、応答にリンクを一度だけ含める（Q193）。
 //!   その場合に招待できるのはサーバー管理者だけ（Q194）。
+//! - SSO必須の組織への招待は、例外に指定した招待を除き、ここでは承諾できない（INV-ORG-18。組織の入口で承諾する。`admin_oidc`）。
 //! - 使えないトークン（存在しない・期限切れ・使用済み・取り消し済み・宛先が違う）は、すべて同じ応答にする。
 
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use uuid::Uuid;
 
 use super::AppState;
@@ -25,14 +27,16 @@ use super::error::ApiError;
 use super::extract::{AuthSession, ClientIp, JsonBody, check_origin, require_cookie_session};
 use crate::access::{self, Role};
 use crate::audit::{self, action};
+use crate::auth::session::{self, Current};
 use crate::auth::{password, users};
-use crate::{invitations, mail, organization_oidc};
+use crate::invitations::Held;
+use crate::{invitations, mail, organization_oidc, organizations, sso_required};
 
 fn parse_id(raw: &str) -> Result<Uuid, ApiError> {
     Uuid::parse_str(raw).map_err(|_| ApiError::not_found())
 }
 
-fn invalid_token() -> ApiError {
+pub(super) fn invalid_token() -> ApiError {
     ApiError::new(
         StatusCode::BAD_REQUEST,
         "invalid_token",
@@ -124,6 +128,7 @@ pub async fn invite(
         &current,
         target,
         &email,
+        None,
         mail::InvitationPlace::Workspace(&workspace_name),
     )
     .await?;
@@ -147,12 +152,31 @@ pub struct Sent {
     pub invite_url: Option<String>,
 }
 
+/// 組織への招待を作るトランザクションの中で、招待する人が今も組織の管理者（かサーバー管理者）であることを確かめる。
+/// 管理者から外す・組織から外す操作は同じロックを取ってから、その人が出した招待を失効させるので、招待が残らない。
+async fn ensure_still_admin(
+    tx: &mut sqlx::PgConnection,
+    current: &Current,
+    organization: Uuid,
+) -> Result<(), ApiError> {
+    organizations::lock_admins(&mut *tx, organization).await?;
+    if access::acts_as_server_admin(current)
+        || organizations::is_admin(tx, organization, current.user_id).await?
+    {
+        Ok(())
+    } else {
+        Err(ApiError::not_found())
+    }
+}
+
 /// 招待を作り、監査ログに残し、メールを積む（SMTPがなければリンクを返す）。`place` はメールに書く招待先。
+/// `sso_exempt_until` は、承諾した人をSSO必須の例外にする期限（組織への招待だけ。指定してよい人かと期限は、呼び出す側で確かめておく）。
 pub async fn send_invitation(
     state: &AppState,
-    current: &crate::auth::session::Current,
+    current: &Current,
     target: invitations::Target,
     email: &str,
+    sso_exempt_until: Option<&str>,
     place: mail::InvitationPlace<'_>,
 ) -> Result<Sent, ApiError> {
     let sender = match target.workspace {
@@ -161,10 +185,14 @@ pub async fn send_invitation(
     };
     account_mail::count(state, current, sender).await?;
     let mut tx = state.pool.begin().await.map_err(anyhow::Error::from)?;
+    if target.workspace.is_none() {
+        ensure_still_admin(&mut tx, current, target.organization_id).await?;
+    }
     let created = invitations::create(
         &mut tx,
         target,
         email,
+        sso_exempt_until,
         current.user_id,
         state.config.session.one_time_token_lifetime_seconds,
     )
@@ -187,8 +215,11 @@ pub async fn send_invitation(
                 Some(current.user_id),
                 action::ORGANIZATION_MEMBER_INVITED,
                 &[target.organization_id, created.id],
-                false,
-                None,
+                // 例外の指定は、承諾を待たずに組織の管理者に知らせる
+                sso_exempt_until.is_some(),
+                sso_exempt_until
+                    .map(|until| json!({ "ssoExemptUntil": until }))
+                    .as_ref(),
             )
             .await?;
         }
@@ -220,6 +251,10 @@ pub async fn send_invitation(
         locale,
     );
     let mailed = mail::enqueue(&mut *tx, &state.keys, state.config.smtp.as_ref(), &message).await?;
+    // 操作の途中で、招待する人のセッションが失効していたら（止められたときなど）、組織への招待を残さない
+    if target.workspace.is_none() && !session::lock_active(&mut *tx, current.id).await? {
+        return Err(ApiError::unauthenticated());
+    }
     tx.commit().await.map_err(anyhow::Error::from)?;
     Ok(Sent {
         id: created.id,
@@ -297,9 +332,14 @@ pub async fn accept_as_new(
     check_origin(&headers, &state.public_origin)?;
     state.limit_login_attempts(ip).await?;
     // パスワードのハッシュ（重い計算）の前に、トークンを確かめる
-    let Some(preview) = invitations::find_valid(&state.pool, &req.token, false).await? else {
+    let Some(preview) = invitations::find_valid(&state.pool, &req.token).await? else {
         return Err(invalid_token());
     };
+    if !preview.sso_exempt
+        && sso_required::is_required(&state.pool, preview.target.organization_id).await?
+    {
+        return Err(ApiError::organization_sso_required());
+    }
     if users::find_for_login(&state.pool, &preview.email)
         .await?
         .is_some()
@@ -320,9 +360,16 @@ pub async fn accept_as_new(
 
     let mut tx = state.pool.begin().await.map_err(anyhow::Error::from)?;
     // 同時の承諾に備えて、ロックしてから確かめ直す
-    let Some(invitation) = invitations::find_valid(&mut *tx, &req.token, true).await? else {
+    let Some(Held {
+        invitation,
+        needs_entrance,
+    }) = invitations::hold(&mut tx, preview.id).await?
+    else {
         return Err(invalid_token());
     };
+    if needs_entrance {
+        return Err(ApiError::organization_sso_required());
+    }
     let user_id = Uuid::new_v4();
     let inserted = sqlx::query(
         "INSERT INTO yomi.users (id, email, password_hash, password_changed_at)
@@ -365,22 +412,40 @@ pub async fn accept_as_member(
     JsonBody(req): JsonBody<AcceptAsMember>,
 ) -> Result<Json<Accepted>, ApiError> {
     require_cookie_session(&current)?;
-    let mut tx = state.pool.begin().await.map_err(anyhow::Error::from)?;
-    let Some(invitation) = invitations::find_valid(&mut *tx, &req.token, true).await? else {
+    let Some(found) = invitations::find_valid(&state.pool, &req.token).await? else {
         return Err(invalid_token());
     };
-    if invitation.email != current.email {
+    if found.email != current.email {
         return Err(invalid_token());
     }
-    // SSO必須の組織の招待は、その組織の入口で承諾する（INV-ORG-18）
-    if current
-        .closed_organizations
+    let mut tx = state.pool.begin().await.map_err(anyhow::Error::from)?;
+    let Some(Held {
+        invitation,
+        needs_entrance,
+    }) = invitations::hold(&mut tx, found.id).await?
+    else {
+        return Err(invalid_token());
+    };
+    // SSO必須の組織の招待は、その組織の入口で承諾する（INV-ORG-18）。入口のセッション、パスキーで確かめた例外の人、
+    // サーバー管理者は、組織に届くので承諾できる。必須かどうかをロックした後に読み直す
+    if needs_entrance
+        && sso_required::closed_to(
+            &mut *tx,
+            current.credential(),
+            current.entrance_organization_id,
+            current.is_server_admin,
+        )
+        .await?
         .contains(&invitation.target.organization_id)
     {
         return Err(ApiError::organization_sso_required());
     }
-    // 組織の入口のセッションでは、ほかの組織の招待を承諾できない（INV-ORG-12）
-    if !current.reaches_organization(invitation.target.organization_id) {
+    // 組織の入口のセッションでは、ほかの組織の招待を承諾できない（INV-ORG-12）。SSO必須かどうかは上で確かめたので、
+    // 例外の招待を断らないよう、入口だけを見る（`Current::reaches_organization` は、SSO必須の組織も届かないとする）
+    if current
+        .entrance_organization_id
+        .is_some_and(|entrance| entrance != invitation.target.organization_id)
+    {
         return Err(ApiError::organization_session_restricted());
     }
     invitations::accept(&mut tx, &invitation, current.user_id).await?;

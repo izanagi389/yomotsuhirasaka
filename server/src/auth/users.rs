@@ -153,7 +153,8 @@ pub async fn cut_off_after_recovery(tx: &mut Transaction<'_, Postgres>, id: Uuid
     Ok(())
 }
 
-/// 利用者を止める、または再開する（サーバー上のコマンドだけが呼ぶ）。止めるときはセッションとトークンをすべて失効させる。
+/// 利用者を止める、または再開する（サーバー上のコマンドだけが呼ぶ）。止めるときはセッションとトークン、
+/// その人が出した未使用の招待をすべて失効させる（セッションを先に。[`super::session::lock_active`]）。
 /// 状態が変わらなければ何も記録せず、false を返す。
 pub async fn set_disabled(pool: &PgPool, id: Uuid, disabled: bool) -> Result<bool> {
     let mut tx = pool.begin().await?;
@@ -169,6 +170,7 @@ pub async fn set_disabled(pool: &PgPool, id: Uuid, disabled: bool) -> Result<boo
         if disabled {
             super::session::revoke_all(&mut *tx, id).await?;
             super::personal_tokens::revoke_all(&mut *tx, id).await?;
+            crate::invitations::revoke_all_issued_by(&mut *tx, id).await?;
         }
         let action = if disabled {
             crate::audit::action::USER_DISABLED
