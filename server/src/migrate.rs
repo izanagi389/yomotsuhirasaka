@@ -330,6 +330,11 @@ pub const MIGRATIONS: &[(i32, &str, &str)] = &[
         "sso_exemptions",
         include_str!("../migrations/0067_sso_exemptions.sql"),
     ),
+    (
+        68,
+        "sso_exempt_invitations",
+        include_str!("../migrations/0068_sso_exempt_invitations.sql"),
+    ),
 ];
 
 /// 共通のスキーマの名前。

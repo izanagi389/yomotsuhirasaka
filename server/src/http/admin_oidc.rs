@@ -4,7 +4,7 @@
 //! |---|---|---|
 //! | GET | /api/admin/session/oidc | SSOが使えるか、ボタンに出す名前（`?org=<短い名前>` なら、組織の入口が使えるか） |
 //! | POST | /api/admin/session/oidc/start | ログイン（`invitationToken` があれば招待の承諾）を始める。`organizationSlug` があれば組織の入口 |
-//! | POST | /api/admin/me/identities/oidc/start | ログイン中の本人が、IdPのアカウントをひも付ける（再認証が必要）。`organizationSlug` があれば組織の入口 |
+//! | POST | /api/admin/me/identities/oidc/start | ログイン中の本人が、IdPのアカウントをひも付ける（再認証が必要）。`organizationSlug` があれば組織の入口。`invitationToken` もあれば、その組織の招待の承諾も同時に済ませる |
 //! | POST | /api/admin/session/reauth/oidc | IdPでの再ログインによる再認証を始める（SSOのセッションで、管理者でない人だけ）。ログインした入口の IdP を使う |
 //! | GET | /api/admin/session/oidc/callback | インスタンスの IdP からの戻り先 |
 //! | GET | /api/admin/session/oidc/organizations/{org}/callback | 組織の IdP からの戻り先 |
@@ -18,6 +18,8 @@
 //!   その組織に割り当てたドメインのときだけ（INV-ORG-08・13）。ログインとひも付けができるのは、今その組織に所属する人だけ。
 //!   セッションはその組織だけに届く（INV-ORG-12）。ひも付けは入口ごとに別のもの。戻り先も入口ごとに分け、始めた入口と
 //!   違う戻り先に来たものは受け付けない（`auth::oidc::organization_redirect_uri`）。
+//! - SSO必須の組織への招待は、例外に指定した招待を除き、インスタンスの入口では承諾できない（INV-ORG-18）。
+//!   既にアカウントがある人は、元のアカウントでログインしてから、ひも付けと承諾を同時に行う（[`start_link`]）。
 //! - 戻り先では、結果を管理画面の `/admin/sso/complete` へのリダイレクトで伝える（失敗は `error` に種類だけ）。
 
 use std::collections::HashMap;
@@ -32,6 +34,7 @@ use uuid::Uuid;
 
 use super::AppState;
 use super::admin_auth::{Me, Via, establish, set_login_cookies};
+use super::admin_invitations::invalid_token;
 use super::error::ApiError;
 use super::extract::{
     AuthSession, AuthSessionForMfaSetup, ClientIp, JsonBody, SESSION_COOKIE, check_origin, cookie,
@@ -39,11 +42,14 @@ use super::extract::{
 };
 use crate::audit::{self, action};
 use crate::auth::oidc::{Oidc, OidcError, Verified};
-use crate::auth::{session, token};
+use crate::auth::session::{self, Current};
+use crate::auth::token;
 use crate::egress::Egress;
 use crate::invitations;
+use crate::invitations::Held;
 use crate::organization_oidc::{self, InUse};
 use crate::organizations;
+use crate::sso_required;
 
 /// ログインの途中で使う短命のCookie。IdPからのリダイレクト（別のサイトからの移動）で送られるよう、SameSite=Lax にする。
 const FLOW_COOKIE: &str = "__Host-yomi_oidc";
@@ -315,20 +321,20 @@ pub async fn start_login(
     let (purpose, invitation_id) = match req.invitation_token {
         Some(t) => {
             // 組織の入口では、その組織の招待だけを承諾できる（ほかの組織の招待は、ないものとして扱う）
-            let invitation = invitations::find_valid(&state.pool, &t, false)
-                .await?
-                .filter(|i| {
-                    entrance
-                        .organization_id()
-                        .is_none_or(|org| org == i.target.organization_id)
-                });
+            let invitation = invitations::find_valid(&state.pool, &t).await?.filter(|i| {
+                entrance
+                    .organization_id()
+                    .is_none_or(|org| org == i.target.organization_id)
+            });
             let Some(invitation) = invitation else {
-                return Err(ApiError::new(
-                    StatusCode::BAD_REQUEST,
-                    "invalid_token",
-                    "The invitation link is invalid or has expired.",
-                ));
+                return Err(invalid_token());
             };
+            if entrance.organization.is_none()
+                && !invitation.sso_exempt
+                && sso_required::is_required(&state.pool, invitation.target.organization_id).await?
+            {
+                return Err(ApiError::organization_sso_required());
+            }
             (Purpose::Invite, Some(invitation.id))
         }
         None => (Purpose::Login, None),
@@ -342,10 +348,30 @@ pub struct StartLink {
     /// 組織の短い名前。あれば、その組織の入口（組織の IdP）のアカウントをひも付ける。
     #[serde(default)]
     organization_slug: Option<String>,
+    /// その組織への、本人宛の招待のトークン。あれば、ひも付けと同時に承諾する。
+    #[serde(default)]
+    invitation_token: Option<String>,
+}
+
+/// ひも付けと同時に承諾する招待。その組織への本人宛の招待でなければ、使えないトークンと同じ応答にする。
+async fn invitation_to_link(
+    state: &AppState,
+    presented: &str,
+    slug: Option<&str>,
+    current: &Current,
+) -> Result<invitations::Pending, ApiError> {
+    let organization = match slug {
+        Some(slug) => organization_oidc::connected_organization(&state.pool, slug).await?,
+        None => None,
+    };
+    invitations::find_valid(&state.pool, presented)
+        .await?
+        .filter(|i| Some(i.target.organization_id) == organization && i.email == current.email)
+        .ok_or_else(invalid_token)
 }
 
 /// ログイン中の本人が、IdPのアカウントをひも付ける操作を始める。再認証が必要。
-/// 組織の入口では、今その組織に所属する人だけ。所属していない組織は、組織がないときと同じ応答にする。
+/// 組織の入口では、今その組織に所属する人と、その組織に招待された本人だけ。どちらでもなければ、組織がないときと同じ応答にする。
 pub async fn start_link(
     State(state): State<AppState>,
     AuthSession(current): AuthSession,
@@ -354,9 +380,18 @@ pub async fn start_link(
     require_cookie_session(&current)?;
     refuse_organization_session(&current)?;
     let req = body.map(|JsonBody(req)| req).unwrap_or_default();
-    let entrance = match &req.organization_slug {
-        None => instance_entrance(&state),
-        Some(slug) => match organization_oidc::connected_organization(&state.pool, slug).await? {
+    let invitation = match &req.invitation_token {
+        Some(t) => {
+            Some(invitation_to_link(&state, t, req.organization_slug.as_deref(), &current).await?)
+        }
+        None => None,
+    };
+    let entrance = match (&req.organization_slug, &invitation) {
+        (_, Some(i)) => organization_entrance(&state, i.target.organization_id).await?,
+        (None, None) => instance_entrance(&state),
+        (Some(slug), None) => match organization_oidc::connected_organization(&state.pool, slug)
+            .await?
+        {
             Some(org) if organizations::is_member(&state.pool, org, current.user_id).await? => {
                 organization_entrance(&state, org).await?
             }
@@ -372,7 +407,7 @@ pub async fn start_link(
         &entrance,
         Purpose::Link,
         Some((current.user_id, current.id)),
-        None,
+        invitation.map(|i| i.id),
     )
     .await
 }
@@ -715,7 +750,15 @@ async fn handle_callback(
         }
         Purpose::Link => {
             let (user_id, session_id) = owner(state, &flow).await?;
-            link(state, &entrance, &verified, user_id, session_id).await?
+            link(
+                state,
+                &entrance,
+                &verified,
+                user_id,
+                session_id,
+                flow.invitation_id,
+            )
+            .await?
         }
         Purpose::Reauth => {
             let (user_id, session_id) = owner(state, &flow).await?;
@@ -747,7 +790,7 @@ async fn owner(state: &AppState, flow: &Flow) -> Result<(Uuid, Uuid), Fail> {
 /// ほかの入口のひも付けは、発行者と `sub` が同じでも使わない（組織の管理者が偽れる IdP のアカウントで、範囲の制限のない
 /// セッションを作らせない。INV-ORG-12）。
 async fn find_identity(
-    state: &AppState,
+    executor: impl sqlx::PgExecutor<'_>,
     organization: Option<Uuid>,
     v: &Verified,
 ) -> Result<Option<(Uuid, bool)>, Fail> {
@@ -758,7 +801,7 @@ async fn find_identity(
     .bind(&v.issuer)
     .bind(&v.subject)
     .bind(organization)
-    .fetch_optional(&state.pool)
+    .fetch_optional(executor)
     .await?)
 }
 
@@ -858,7 +901,7 @@ async fn login(
     v: &Verified,
 ) -> Result<Done, Fail> {
     let organization = entrance.organization_id();
-    if let Some((user_id, disabled)) = find_identity(state, organization, v).await? {
+    if let Some((user_id, disabled)) = find_identity(&state.pool, organization, v).await? {
         let member = match organization {
             Some(org) => organizations::is_member(&state.pool, org, user_id).await?,
             None => true,
@@ -956,15 +999,22 @@ async fn accept_invitation(
     if organization.is_some() && !entrance.jit_allows(state, email).await? {
         return Err(Fail::Code("domain_not_assigned"));
     }
-    if find_identity(state, organization, v).await?.is_some() {
+    if find_identity(&state.pool, organization, v).await?.is_some() {
         return Err(Fail::Code("already_linked"));
     }
     let mut tx = state.pool.begin().await?;
     ensure_still_connected(&mut tx, entrance).await?;
-    let Some(invitation) = invitations::find_valid_by_id_for_update(&mut tx, invitation_id).await?
+    let Some(Held {
+        invitation,
+        needs_entrance,
+    }) = invitations::hold(&mut tx, invitation_id).await?
     else {
         return Err(Fail::Code("invitation_invalid"));
     };
+    // 組織の入口では、始めるときに、その組織の招待であることを確かめてある
+    if needs_entrance && organization.is_none() {
+        return Err(Fail::Code("organization_sso_required"));
+    }
     if invitation.email != email {
         return Err(Fail::Code("email_mismatch"));
     }
@@ -996,15 +1046,37 @@ async fn accept_invitation(
     sign_in(state, entrance, ip, headers, v, user_id, v.name.as_deref()).await
 }
 
+/// ひも付けと同時に、その組織への本人宛の招待を承諾する。始めてからIdPとやり取りする間に変わっていないかを確かめ直す。
+async fn accept_while_linking(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    organization: Uuid,
+    invitation_id: Uuid,
+    user_id: Uuid,
+) -> Result<(), Fail> {
+    let email: String = sqlx::query_scalar("SELECT email FROM yomi.users WHERE id = $1")
+        .bind(user_id)
+        .fetch_one(&mut **tx)
+        .await?;
+    let invitation = invitations::hold(&mut *tx, invitation_id)
+        .await?
+        .map(|held| held.invitation)
+        .filter(|i| i.target.organization_id == organization && i.email == email)
+        .ok_or(Fail::Code("invitation_invalid"))?;
+    invitations::accept(tx, &invitation, user_id).await?;
+    Ok(())
+}
+
 /// ログイン中の本人の操作によるひも付け。`email_verified` が真で、そのIdPのアカウントが誰にもひも付いていないこと。
 /// 1人の利用者は、入口ごとに、同じ発行者のアカウントを1つだけひも付ける。
-/// 組織の入口では、今その組織に所属する人だけ（IdP とやり取りする間に外されていれば断る）。
+/// 組織の入口では、今その組織に所属する人（IdP とやり取りする間に外されていれば断る）と、同時に招待を承諾する人だけ。
+/// 招待の承諾では、前に所属したときのひも付けが本人に残っていれば、それを使う。
 async fn link(
     state: &AppState,
     entrance: &Entrance,
     v: &Verified,
     user_id: Uuid,
     session_id: Uuid,
+    invitation_id: Option<Uuid>,
 ) -> Result<Done, Fail> {
     if verified_email(v).is_none() {
         return Err(Fail::Code("email_not_verified"));
@@ -1012,33 +1084,41 @@ async fn link(
     let organization = entrance.organization_id();
     let mut tx = state.pool.begin().await?;
     ensure_still_connected(&mut tx, entrance).await?;
-    if let Some(org) = organization
-        && !organizations::is_member(&mut *tx, org, user_id).await?
-    {
-        return Err(Fail::Code("oidc_not_configured"));
+    if let Some(org) = organization {
+        if let Some(invitation) = invitation_id {
+            accept_while_linking(&mut tx, org, invitation, user_id).await?;
+        } else if !organizations::is_member(&mut *tx, org, user_id).await? {
+            return Err(Fail::Code("oidc_not_configured"));
+        }
     }
-    let Some(identity_id) = insert_identity(&mut *tx, user_id, organization, v).await? else {
+    let inserted = insert_identity(&mut *tx, user_id, organization, v).await?;
+    let already_own = inserted.is_none()
+        && invitation_id.is_some()
+        && matches!(find_identity(&mut *tx, organization, v).await?, Some((id, _)) if id == user_id);
+    if inserted.is_none() && !already_own {
         return Err(Fail::Code("already_linked"));
-    };
+    }
     // ひも付けはセッションの失効の後も残るので、失効したセッションからは作らせない
     if !session::lock_active(&mut *tx, session_id).await? {
         return Err(Fail::Code("session_expired"));
     }
-    audit::record(
-        &mut *tx,
-        None,
-        Some(user_id),
-        action::IDENTITY_LINKED,
-        &[user_id, identity_id],
-    )
-    .await?;
-    notify_identity(
-        state,
-        &mut tx,
-        user_id,
-        crate::mail::notify::Event::IdentityLinked,
-    )
-    .await?;
+    if let Some(identity_id) = inserted {
+        audit::record(
+            &mut *tx,
+            None,
+            Some(user_id),
+            action::IDENTITY_LINKED,
+            &[user_id, identity_id],
+        )
+        .await?;
+        notify_identity(
+            state,
+            &mut tx,
+            user_id,
+            crate::mail::notify::Event::IdentityLinked,
+        )
+        .await?;
+    }
     tx.commit().await?;
     Ok(Done::Linked)
 }
@@ -1052,7 +1132,7 @@ async fn reauthenticate(
     session_id: Uuid,
 ) -> Result<Done, Fail> {
     let organization = entrance.organization_id();
-    match find_identity(state, organization, v).await? {
+    match find_identity(&state.pool, organization, v).await? {
         Some((id, false)) if id == user_id => {}
         _ => return Err(Fail::Code("identity_mismatch")),
     }

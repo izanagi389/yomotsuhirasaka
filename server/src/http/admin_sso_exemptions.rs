@@ -25,7 +25,8 @@ use crate::auth::personal_tokens::ExpiryError;
 use crate::auth::session::Current;
 use crate::sso_exemptions::{self, DEFAULT_DAYS, Exemption, MAX_DAYS, Rejected};
 
-fn rejection(rejected: Rejected) -> ApiError {
+/// `expiry_field` は、期限を受け取ったリクエストの項目の名前。
+pub(super) fn rejection(rejected: Rejected, expiry_field: &str) -> ApiError {
     match rejected {
         Rejected::Oneself => ApiError::new(
             StatusCode::FORBIDDEN,
@@ -35,10 +36,10 @@ fn rejection(rejected: Rejected) -> ApiError {
         Rejected::NotMember => ApiError::not_found(),
         Rejected::SessionEnded => ApiError::unauthenticated(),
         Rejected::Expiry(ExpiryError::Invalid) => {
-            ApiError::bad_request("`expiresAt` must be an RFC 3339 time.")
+            ApiError::bad_request(format!("`{expiry_field}` must be an RFC 3339 time."))
         }
         Rejected::Expiry(ExpiryError::OutOfRange) => ApiError::bad_request(format!(
-            "`expiresAt` must be in the future and within {MAX_DAYS} days."
+            "`{expiry_field}` must be in the future and within {MAX_DAYS} days."
         )),
     }
 }
@@ -93,7 +94,7 @@ pub async fn put(
     let (org, user) = authorize(&state, &current, target).await?;
     sso_exemptions::set(&state.pool, org, user, &req.expires_at, &current)
         .await?
-        .map_err(rejection)?;
+        .map_err(|r| rejection(r, "expiresAt"))?;
     Ok(StatusCode::NO_CONTENT)
 }
 

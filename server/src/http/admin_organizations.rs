@@ -27,13 +27,15 @@ use uuid::Uuid;
 
 use super::AppState;
 use super::admin_organization_caps::{Caps, CapsChange};
+use super::admin_sso_exemptions::rejection;
+use super::admin_sso_required::require_entrance_admin;
 use super::error::ApiError;
 use super::extract::{AuthSession, JsonBody, require_cookie_session};
 use crate::access;
 use crate::audit::{self, action};
 use crate::auth::session::Current;
 use crate::auth::users;
-use crate::{invitations, organization_llm, organizations};
+use crate::{invitations, organization_llm, organizations, sso_exemptions};
 
 const RFC3339: &str = r#"'YYYY-MM-DD"T"HH24:MI:SS"Z"'"#;
 
@@ -486,6 +488,9 @@ pub async fn list_members(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct InviteToOrganization {
     email: String,
+    /// 承諾した人をSSO必須の例外にする期限（RFC 3339）。省略すれば例外にしない。
+    #[serde(default)]
+    sso_exempt_until: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -501,6 +506,7 @@ pub struct OrganizationInvitation {
 }
 
 /// 組織に招待する（組織の所属だけ。ワークスペースのロールは付けない）。ワークスペースへの招待と同じ規則に従う。
+/// SSO必須の例外にする招待は、例外の指定（`admin_sso_exemptions`）と同じ人だけが、同じ期限の範囲で出せる。
 pub async fn invite(
     State(state): State<AppState>,
     AuthSession(current): AuthSession,
@@ -508,8 +514,11 @@ pub async fn invite(
     JsonBody(req): JsonBody<InviteToOrganization>,
 ) -> Result<(StatusCode, Json<OrganizationInvitation>), ApiError> {
     let org = parse_id(&org)?;
-    access::organization_admin(&state.pool, &current, org).await??;
+    let found = access::organization_admin(&state.pool, &current, org).await??;
     require_reauth(&current)?;
+    if req.sso_exempt_until.is_some() {
+        require_entrance_admin(&current, org, found.server_admin)?;
+    }
     // SMTPがないとリンクは招待した人の手に渡り、承諾を試すと他の組織の利用者の存在が分かるので、サーバー管理者だけ（Q194）
     if state.config.smtp.is_none() && !access::acts_as_server_admin(&current) {
         return Err(ApiError::new(
@@ -520,6 +529,11 @@ pub async fn invite(
     }
     let email = users::normalize_email(&req.email)
         .ok_or_else(|| ApiError::bad_request("`email` is not a valid email address."))?;
+    if let Some(until) = &req.sso_exempt_until {
+        sso_exemptions::check_invitation(&state.pool, &email, until, &current)
+            .await?
+            .map_err(|r| rejection(r, "ssoExemptUntil"))?;
+    }
     // 既に所属していれば知らせる（所属者は組織の管理者が一覧で見られるので、新しい情報は漏れない）
     let (name, member): (String, bool) = sqlx::query_as(
         "SELECT o.name, EXISTS (SELECT 1 FROM yomi.organization_members m JOIN yomi.users u ON u.id = m.user_id
@@ -547,6 +561,7 @@ pub async fn invite(
         &current,
         target,
         &email,
+        req.sso_exempt_until.as_deref(),
         crate::mail::InvitationPlace::Organization(&name),
     )
     .await?;
@@ -654,6 +669,7 @@ pub async fn revoke_admin(
     if !organizations::revoke_admin(&mut *tx, org, user).await? {
         return Err(ApiError::not_found());
     }
+    invitations::revoke_issued_for_organization(&mut *tx, org, user).await?;
     audit::record_in_organization(
         &mut *tx,
         org,

@@ -3,12 +3,13 @@
 //! - 組織の接続先にアカウントのない人（外部の協力者など）を、期限を付けて1人ずつ指定する。
 //! - 指定されただけでは届かない。CMS側のパスキーで確かめたセッションと、指定された後にそこから発行した個人トークンだけが届く。
 //!   照合は `sso_required::closed_to` で、リクエストのたびに行う。
+//! - 組織に招待するときにも指定できる（[`apply_invitation`]）。承諾して所属したときから例外になる。
 //! - 指定・延長・取り消しは組織の監査ログに残し、組織の管理者に知らせる。
 
 use anyhow::Result;
 use serde::Serialize;
 use serde_json::json;
-use sqlx::{PgExecutor, PgPool};
+use sqlx::{PgConnection, PgExecutor, PgPool};
 use uuid::Uuid;
 
 use crate::audit::{self, action};
@@ -19,6 +20,8 @@ use crate::auth::session::{self, Current};
 pub const DEFAULT_DAYS: i32 = 90;
 /// 最長の期限（日）。延長でも、延長した時点からこの日数を超えられない。
 pub const MAX_DAYS: i32 = 365;
+
+const RFC3339: &str = r#"'YYYY-MM-DD"T"HH24:MI:SS"Z"'"#;
 
 /// 期限内の例外。
 #[derive(Debug, Clone, Serialize)]
@@ -35,7 +38,6 @@ pub struct Exemption {
 
 /// 組織の、期限内の例外の一覧（期限の近い順）。
 pub async fn list(executor: impl PgExecutor<'_>, organization: Uuid) -> Result<Vec<Exemption>> {
-    const RFC3339: &str = r#"'YYYY-MM-DD"T"HH24:MI:SS"Z"'"#;
     let rows: Vec<(Uuid, String, Option<String>, bool, String, String)> =
         sqlx::query_as(crate::sql!(
             "SELECT e.user_id, u.email, u.display_name,
@@ -127,6 +129,53 @@ pub async fn set(
     }
     tx.commit().await?;
     Ok(Ok(()))
+}
+
+/// 例外に指定する招待を出してよいかを確かめる（自分宛ではないことと、期限）。
+pub async fn check_invitation(
+    executor: impl PgExecutor<'_>,
+    email: &str,
+    expires_at: &str,
+    actor: &Current,
+) -> Result<Result<(), Rejected>> {
+    if email == actor.email {
+        return Ok(Err(Rejected::Oneself));
+    }
+    Ok(
+        personal_tokens::check_expiry(executor, expires_at, MAX_DAYS)
+            .await?
+            .map_err(Rejected::Expiry),
+    )
+}
+
+/// 例外に指定した招待を承諾して所属した人を、招待で決めた期限までの例外にする。指定した人は、招待した人として残す。
+pub async fn apply_invitation(conn: &mut PgConnection, invitation: Uuid, user: Uuid) -> Result<()> {
+    let (organization, invited_by, expires_at): (Uuid, Option<Uuid>, String) =
+        sqlx::query_as(crate::sql!(
+            "WITH designated AS (
+                 INSERT INTO yomi.sso_exemptions (organization_id, user_id, designated_at, expires_at)
+                 SELECT organization_id, $2, clock_timestamp(), sso_exempt_until
+                 FROM yomi.invitations WHERE id = $1
+                 RETURNING organization_id, expires_at
+             )
+             SELECT d.organization_id, i.invited_by,
+                    to_char(d.expires_at AT TIME ZONE 'UTC', {RFC3339})
+             FROM designated d JOIN yomi.invitations i ON i.id = $1"
+        ))
+        .bind(invitation)
+        .bind(user)
+        .fetch_one(&mut *conn)
+        .await?;
+    audit::record_in_organization(
+        conn,
+        organization,
+        invited_by,
+        action::SSO_EXEMPTION_SET,
+        &[organization, user, invitation],
+        true,
+        Some(&json!({ "expiresAt": expires_at })),
+    )
+    .await
 }
 
 /// 指定を取り消す。期限内の指定がなければ false。
