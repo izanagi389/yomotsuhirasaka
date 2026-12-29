@@ -728,7 +728,7 @@ fn reset_password_main(config_path: &Path, email: &str, password_stdin: bool) ->
         .await?;
         tx.commit().await?;
         println!(
-            "Password reset for {email}. All sessions and personal tokens were revoked, and external account links were removed."
+            "Password reset for {email}. All sessions, personal tokens and pending invitations sent by this user were revoked, and external account links were removed."
         );
         if generated {
             println!("New password (shown only once): {password}");
@@ -746,7 +746,9 @@ fn set_disabled_main(config_path: &Path, email: &str, disabled: bool) -> ExitCod
         let changed = auth::users::set_disabled(&pool, user_id, disabled).await?;
         match (changed, disabled) {
             (true, true) => {
-                println!("{email} was stopped. All sessions and personal tokens were revoked.");
+                println!(
+                    "{email} was stopped. All sessions, personal tokens and pending invitations sent by this user were revoked."
+                );
             }
             (true, false) => println!("{email} can sign in again."),
             (false, true) => println!("{email} was already stopped."),
@@ -778,7 +780,7 @@ fn reset_mfa_main(config_path: &Path, email: &str) -> ExitCode {
             .await?;
             tx.commit().await?;
             println!(
-                "Multi-factor authentication was removed for {email}. All sessions and personal tokens were revoked, and external account links were removed (for a user without a password, all but the oldest one)."
+                "Multi-factor authentication was removed for {email}. All sessions, personal tokens and pending invitations sent by this user were revoked, and external account links were removed (for a user without a password, all but the oldest one)."
             );
             println!(
                 "Sign in with the password, or with single sign-on if there is no password, and set it up again."

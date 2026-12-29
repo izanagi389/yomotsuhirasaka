@@ -1,4 +1,4 @@
-<!-- source-sha256: 721a5e0496e8224b54e16aeb292beb7b355d4e30853bbd9d6ace7425b88c8686 -->
+<!-- source-sha256: a94b282a2aba4c538fe0f96d7d044a9ebb9cc3c24c1c804008ff88aef8b7340d -->
 # Workspaces and users
 
 ## Deploying a template
@@ -109,9 +109,9 @@ Remove multi-factor authentication:
 docker compose exec yomi yomi-server reset-mfa --config /data/config.toml --email you@example.com
 ```
 
-Both commands revoke all of the person's sessions and personal tokens, and also remove their links to external accounts (so that nothing an attacker created remains after a takeover. People who use SSO need to log in again and link their account again). However, for a person without a password (someone who logs in only with SSO), `reset-mfa` keeps their oldest link, because they have no other way to log in. If the older IdP can no longer be used, set a password with `reset-password`.
+Both commands revoke all of the person's sessions and personal tokens and all pending invitations they sent, and also remove their links to external accounts (so that nothing an attacker created remains after a takeover. People who use SSO need to log in again and link their account again. Send the invitations again if they are still needed). However, for a person without a password (someone who logs in only with SSO), `reset-mfa` keeps their oldest link, because they have no other way to log in. If the older IdP can no longer be used, set a password with `reset-password`.
 
-Stop one person from logging in (someone who has left, or whose account may have been taken over. All their sessions and personal tokens are revoked too):
+Stop one person from logging in (someone who has left, or whose account may have been taken over. All their sessions and personal tokens and all pending invitations they sent are revoked too):
 
 ```bash
 docker compose exec yomi yomi-server disable-user --config /data/config.toml --email someone@example.com

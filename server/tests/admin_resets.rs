@@ -771,3 +771,50 @@ async fn outside_scope_resets_get_the_same_reply() {
     })
     .await;
 }
+
+/// 乗っ取った人が出した招待は、本人がリセットで取り戻した後は使えない。
+#[tokio::test]
+async fn resets_revoke_the_invitations_sent_by_the_account() {
+    with_scratch(|app, migration| async move {
+        let (port, smtp) = fake_smtp().await;
+        let mut cfg = config(&app, &migration);
+        cfg.smtp = Some(smtp_config(port));
+        let server = start(cfg).await;
+        let (_, root) = user(&server, "root@example.test", true, true).await;
+        let ws = create_ws(&server, &root, "Blog").await;
+        let (admin_id, admin) = user(&server, "admin@example.test", false, true).await;
+        add_member(&server.pool, ws, admin_id, "admin").await;
+        let path = format!("/api/admin/workspaces/{ws}/invitations");
+        for (s, email) in [
+            (&admin, "thief@example.test"),
+            (&root, "guest@example.test"),
+        ] {
+            let body = format!("{{\"email\":\"{email}\",\"role\":\"admin\"}}");
+            assert_eq!(
+                send(&server, "POST", &path, s, Some(&body)).await.status,
+                201
+            );
+        }
+        while worker::run_once(&server.state).await.unwrap() {}
+
+        request_reset(&server, "admin@example.test").await;
+        assert!(worker::run_once(&server.state).await.unwrap());
+        let mail = smtp.lock().unwrap().received.last().unwrap().clone();
+        let token = token_from(&decoded_body(&mail));
+        assert_eq!(
+            complete_password(&server, &token, NEW_PASSWORD)
+                .await
+                .status,
+            204
+        );
+
+        let usable: Vec<String> = sqlx::query_scalar(
+            "SELECT email FROM yomi.invitations WHERE accepted_at IS NULL AND revoked_at IS NULL",
+        )
+        .fetch_all(&server.pool)
+        .await
+        .unwrap();
+        assert_eq!(usable, ["guest@example.test"]);
+    })
+    .await;
+}

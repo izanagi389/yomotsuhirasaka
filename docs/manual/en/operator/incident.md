@@ -1,4 +1,4 @@
-<!-- source-sha256: ff552862265883e02506a939b800823aa3c01b51fd294ed32e1421f3f9766d60 -->
+<!-- source-sha256: 6d38fcdca63970e01a3436a62e04cc6830339ac16b3860976eac4178d396240e -->
 # Incident response
 
 These are the steps to take when you think something has leaked or been taken over. **If in doubt, stop things first, and then preserve the records.**
@@ -15,7 +15,7 @@ These are the steps to take when you think something has leaked or been taken ov
 
 | What may have leaked | What to do |
 |---|---|
-| Someone's account | Run `reset-password` on the server. If their multi-factor authentication may have been changed too, also run `reset-mfa`. Both revoke sessions and personal tokens immediately, and also work for people who are not server administrators. To stop them from logging in at all, use `disable-user` ([commands](workspaces.md#recovering-a-server-administrator)). **Issuing a reset in the admin UI does not end their sessions until the person completes the reset** |
+| Someone's account | Run `reset-password` on the server. If their multi-factor authentication may have been changed too, also run `reset-mfa`. Both immediately revoke sessions, personal tokens and the pending invitations the person sent, and also work for people who are not server administrators. To stop them from logging in at all, use `disable-user` ([commands](workspaces.md#recovering-a-server-administrator)). **Issuing a reset in the admin UI does not end their sessions until the person completes the reset** |
 | One delivery API key | Revoke it under "Administration" → "Delivery API keys" and issue a new one |
 | Many delivery API keys | [Rotate all of them](#rotate-all-delivery-api-keys) |
 | Sessions or personal tokens | [Revoke all of them](#revoke-all-sessions-and-personal-tokens) |
