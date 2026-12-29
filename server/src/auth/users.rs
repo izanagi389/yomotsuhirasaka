@@ -129,8 +129,8 @@ pub async fn set_password<'e>(
     Ok(())
 }
 
-/// 乗っ取りからの復旧: セッションとトークンをすべて失効させ、外部のアカウントのひも付けも消す
-/// （攻撃者が作ったものを残さない。必要なら本人がひも付け直す）。
+/// 乗っ取りからの復旧: セッションとトークンと、その人が出した未使用の招待をすべて失効させ、外部のアカウントのひも付けも消す
+/// （攻撃者が作ったものを残さない。必要なら本人がひも付け直し、招待し直す）。
 ///
 /// パスワードのない人は、ひも付けがただ1つのログインの手段なので、いちばん古いものだけを残す（後から足されたものは消す。
 /// 2026-12-27、持ち主の判断）。その接続先が今も使えるかは見ない。後から足されたものを選ぶ余地を残さないため。
@@ -138,6 +138,7 @@ pub async fn set_password<'e>(
 pub async fn cut_off_after_recovery(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> Result<()> {
     super::session::revoke_all(&mut **tx, id).await?;
     super::personal_tokens::revoke_all(&mut **tx, id).await?;
+    crate::invitations::revoke_all_issued_by(&mut **tx, id).await?;
     sqlx::query(
         "DELETE FROM yomi.external_identities x
          WHERE x.user_id = $1

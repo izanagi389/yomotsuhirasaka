@@ -343,17 +343,20 @@ pub async fn revoke_issued_by<'e>(
     Ok(())
 }
 
-/// ある人が出した、組織への未使用の招待を失効させる（組織の管理者でなくなったとき）。
-/// ワークスペースへの招待は、ワークスペースの管理者として出したものなので残す。
+/// ある人が組織の管理者として出した、未使用の招待を失効させる（組織の管理者でなくなったとき）。
+/// 組織の管理者は、ロールのないワークスペースにも招待できるので、それも失効させる。
+/// 今も管理者のロールを持つワークスペースへの招待は、その立場で出せるので残す。
 pub async fn revoke_issued_for_organization(
     executor: impl PgExecutor<'_>,
     organization_id: Uuid,
     user_id: Uuid,
 ) -> Result<()> {
     sqlx::query(
-        "UPDATE yomi.invitations SET revoked_at = now()
-         WHERE organization_id = $1 AND workspace_id IS NULL AND invited_by = $2
-           AND accepted_at IS NULL AND revoked_at IS NULL",
+        "UPDATE yomi.invitations i SET revoked_at = now()
+         WHERE i.organization_id = $1 AND i.invited_by = $2
+           AND i.accepted_at IS NULL AND i.revoked_at IS NULL
+           AND NOT EXISTS (SELECT 1 FROM yomi.memberships m
+                           WHERE m.workspace_id = i.workspace_id AND m.user_id = $2 AND m.role = 'admin')",
     )
     .bind(organization_id)
     .bind(user_id)
@@ -362,7 +365,7 @@ pub async fn revoke_issued_for_organization(
     Ok(())
 }
 
-/// ある人が出した未使用の招待を、招待先によらずすべて失効させる（利用者を止めたとき）。
+/// ある人が出した未使用の招待を、招待先によらずすべて失効させる（利用者を止めたときと、乗っ取りからの復旧）。
 pub async fn revoke_all_issued_by(executor: impl PgExecutor<'_>, user_id: Uuid) -> Result<()> {
     sqlx::query(
         "UPDATE yomi.invitations SET revoked_at = now()

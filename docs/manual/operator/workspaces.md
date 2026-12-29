@@ -108,9 +108,9 @@ docker compose exec yomi yomi-server reset-password --config /data/config.toml -
 docker compose exec yomi yomi-server reset-mfa --config /data/config.toml --email you@example.com
 ```
 
-どちらのコマンドも、その人のセッションと個人トークンをすべて失効させ、外部のアカウントのひも付けも消します（乗っ取られたときに、攻撃者が作ったものを残さないためです。SSO を使う人は、ログインし直してひも付け直してください）。ただし `reset-mfa` では、パスワードのない人（SSO だけでログインする人）のひも付けのうち、いちばん古いものは残します。ほかにログインする方法がないためです。古いほうの IdP がもう使えないときは、`reset-password` でパスワードを決めます。
+どちらのコマンドも、その人のセッションと個人トークンと、その人が出した承諾待ちの招待をすべて失効させ、外部のアカウントのひも付けも消します（乗っ取られたときに、攻撃者が作ったものを残さないためです。SSO を使う人は、ログインし直してひも付け直し、招待は出し直してください）。ただし `reset-mfa` では、パスワードのない人（SSO だけでログインする人）のひも付けのうち、いちばん古いものは残します。ほかにログインする方法がないためです。古いほうの IdP がもう使えないときは、`reset-password` でパスワードを決めます。
 
-1人だけログインできないようにする（退職者や、乗っ取られた疑いのある人。セッションと個人トークンもすべて失効します）:
+1人だけログインできないようにする（退職者や、乗っ取られた疑いのある人。セッションと個人トークンと、その人が出した承諾待ちの招待もすべて失効します）:
 
 ```bash
 docker compose exec yomi yomi-server disable-user --config /data/config.toml --email someone@example.com

@@ -152,13 +152,38 @@ pub struct Sent {
     pub invite_url: Option<String>,
 }
 
-/// 組織への招待を作るトランザクションの中で、招待する人が今も組織の管理者（かサーバー管理者）であることを確かめる。
-/// 管理者から外す・組織から外す操作は同じロックを取ってから、その人が出した招待を失効させるので、招待が残らない。
+/// ワークスペースの管理者のロールを持つか。持っていれば、トランザクションが終わるまで変えさせない。
+async fn holds_admin_role(
+    tx: &mut sqlx::PgConnection,
+    workspace: Uuid,
+    user: Uuid,
+) -> anyhow::Result<bool> {
+    let found: Option<Uuid> = sqlx::query_scalar(
+        "SELECT user_id FROM yomi.memberships
+         WHERE workspace_id = $1 AND user_id = $2 AND role = 'admin' FOR SHARE",
+    )
+    .bind(workspace)
+    .bind(user)
+    .fetch_optional(tx)
+    .await?;
+    Ok(found.is_some())
+}
+
+/// 招待を作るトランザクションの中で、招待する人が今も招待先の管理者（かサーバー管理者）であることを確かめる。
+/// ワークスペースへの招待なら、そのワークスペースの管理者か、組織の管理者。
+/// 管理者から外す・所属から外す操作は、ここと同じ行かロックを取ってから、その人が出した招待を失効させるので、招待が残らない。
 async fn ensure_still_admin(
     tx: &mut sqlx::PgConnection,
     current: &Current,
-    organization: Uuid,
+    target: invitations::Target,
 ) -> Result<(), ApiError> {
+    // 所属の行、組織の管理者のロックの順に取る（組織から外す操作と同じ順）
+    if let Some((ws, _)) = target.workspace
+        && holds_admin_role(&mut *tx, ws, current.user_id).await?
+    {
+        return Ok(());
+    }
+    let organization = target.organization_id;
     organizations::lock_admins(&mut *tx, organization).await?;
     if access::acts_as_server_admin(current)
         || organizations::is_admin(tx, organization, current.user_id).await?
@@ -185,9 +210,7 @@ pub async fn send_invitation(
     };
     account_mail::count(state, current, sender).await?;
     let mut tx = state.pool.begin().await.map_err(anyhow::Error::from)?;
-    if target.workspace.is_none() {
-        ensure_still_admin(&mut tx, current, target.organization_id).await?;
-    }
+    ensure_still_admin(&mut tx, current, target).await?;
     let created = invitations::create(
         &mut tx,
         target,
@@ -251,8 +274,8 @@ pub async fn send_invitation(
         locale,
     );
     let mailed = mail::enqueue(&mut *tx, &state.keys, state.config.smtp.as_ref(), &message).await?;
-    // 操作の途中で、招待する人のセッションが失効していたら（止められたときなど）、組織への招待を残さない
-    if target.workspace.is_none() && !session::lock_active(&mut *tx, current.id).await? {
+    // 操作の途中で、招待する人のセッションが失効していたら（止められたときや、乗っ取りから復旧したときなど）、招待を残さない
+    if !session::lock_active(&mut *tx, current.id).await? {
         return Err(ApiError::unauthenticated());
     }
     tx.commit().await.map_err(anyhow::Error::from)?;

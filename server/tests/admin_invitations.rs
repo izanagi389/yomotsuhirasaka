@@ -362,3 +362,89 @@ async fn invitations_do_not_outlive_their_admin() {
     })
     .await;
 }
+
+/// 組織の管理者として、ロールのないワークスペースに出した招待は、組織の管理者でなくなると使えなくなる。
+/// 管理者のロールを持つワークスペースに出した招待は残る。外す操作と同時に出しても、招待は残らない。
+#[tokio::test]
+async fn organization_admins_lose_the_invitations_they_sent_to_workspaces() {
+    with_scratch(|app, migration| async move {
+        let (port, _smtp) = fake_smtp().await;
+        let mut cfg = config(&app, &migration);
+        cfg.smtp = Some(smtp_config(port));
+        let server = start(cfg).await;
+        let (_, root) = user(&server, "root@example.test", true, true).await;
+        let (without_role, with_role) = (create_ws(&server, &root).await, create_ws(&server, &root).await);
+        let (admin_id, admin) = user(&server, "admin@example.test", false, true).await;
+        add_member(&server.pool, with_role, admin_id, "admin").await;
+        let org: Uuid = sqlx::query_scalar("SELECT organization_id FROM yomi.workspaces WHERE id = $1")
+            .bind(with_role)
+            .fetch_one(&server.pool)
+            .await
+            .unwrap();
+        // 最後の管理者は外せないので、2人にする
+        let (other_id, _) = user(&server, "other@example.test", false, true).await;
+        add_member(&server.pool, with_role, other_id, "viewer").await;
+        for id in [admin_id, other_id] {
+            sqlx::query("INSERT INTO yomi.organization_admins (organization_id, user_id) VALUES ($1, $2)")
+                .bind(org)
+                .bind(id)
+                .execute(&server.pool)
+                .await
+                .unwrap();
+        }
+        let usable = async || -> Vec<String> {
+            sqlx::query_scalar(
+                "SELECT email FROM yomi.invitations WHERE accepted_at IS NULL AND revoked_at IS NULL ORDER BY email",
+            )
+            .fetch_all(&server.pool)
+            .await
+            .unwrap()
+        };
+        for (ws, email) in [(without_role, "a@example.test"), (with_role, "b@example.test")] {
+            let res = invite(&server, &admin, ws, email, "admin").await;
+            assert_eq!(res.status, 201, "{}", res.body);
+        }
+
+        // 外す操作が確定するまで招待は待たされ、確定した後に断られる
+        let mut tx = server.pool.begin().await.unwrap();
+        yomi_server::organizations::lock_admins(&mut tx, org).await.unwrap();
+        let late = invite(&server, &admin, without_role, "late@example.test", "admin");
+        let demote = async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            yomi_server::organizations::revoke_admin(&mut *tx, org, admin_id).await.unwrap();
+            tx.commit().await.unwrap();
+        };
+        let (res, ()) = tokio::join!(late, demote);
+        assert_eq!(res.status, 404, "{}", res.body);
+        assert_eq!(usable().await, ["a@example.test", "b@example.test"]);
+
+        sqlx::query("INSERT INTO yomi.organization_admins (organization_id, user_id) VALUES ($1, $2)")
+            .bind(org)
+            .bind(admin_id)
+            .execute(&server.pool)
+            .await
+            .unwrap();
+        let path = format!("/api/admin/organizations/{org}/admins/{admin_id}");
+        let res = send(&server, "DELETE", &path, &root, None).await;
+        assert_eq!(res.status, 204, "{}", res.body);
+        assert_eq!(usable().await, ["b@example.test"]);
+
+        // ワークスペースの管理者から外すのと同時に出した招待も残らない
+        let mut tx = server.pool.begin().await.unwrap();
+        sqlx::query("UPDATE yomi.memberships SET role = 'viewer' WHERE workspace_id = $1 AND user_id = $2")
+            .bind(with_role)
+            .bind(admin_id)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let late = invite(&server, &admin, with_role, "late@example.test", "admin");
+        let demote = async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            tx.commit().await.unwrap();
+        };
+        let (res, ()) = tokio::join!(late, demote);
+        assert_eq!(res.status, 404, "{}", res.body);
+        assert_eq!(usable().await, ["b@example.test"]);
+    })
+    .await;
+}
