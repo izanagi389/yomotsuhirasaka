@@ -37,6 +37,8 @@ export interface InvitationSummary {
   role: Role;
   createdAt: string;
   expiresAt: string;
+  /** SSO必須の例外に指定した招待なら、例外の期限。 */
+  ssoExemptUntil?: string;
 }
 
 /** 招待やリセットの発行の応答。SMTP がなければ、リンクを一度だけ返す（Q193）。 */

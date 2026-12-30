@@ -39,6 +39,9 @@ const { data: workspaces } = useOrganizationWorkspaces(org);
 const people = computed(() => Object.fromEntries((members.value ?? []).map((m) => [m.userId, m.email])));
 const workspaceNames = computed(() => Object.fromEntries((workspaces.value ?? []).map((w) => [w.id, w.name])));
 const names = computed(() => ({ ...people.value, ...workspaceNames.value, ...(organization.value ? { [org]: organization.value.name } : {}) }));
+// 例外に指定する招待は、指定してよい人にだけ出す（判断はサーバー）
+const { data: exemptions, canManage: canExempt } = useSsoExemptions(org);
+const invitationExemption = computed(() => (canExempt.value ? (exemptions.value ?? undefined) : undefined));
 const { data: notifications } = useNotifications(`/organizations/${org}`);
 
 /** 変えた名前や上限を、見出しと組織を選ぶ欄にも反映する。 */
@@ -84,7 +87,7 @@ function open(id: string) {
       <TabsContent value="members" class="mt-4"><OrganizationMembersPanel :organization="organization" /></TabsContent>
       <TabsContent value="invitations" class="mt-4 grid gap-4">
         <p class="text-muted-foreground">{{ t("organization.invitationsHelp") }}</p>
-        <InvitationsPanel :base-path="`/organizations/${org}`" />
+        <InvitationsPanel :base-path="`/organizations/${org}`" :sso-exemption="invitationExemption" />
       </TabsContent>
       <TabsContent value="admins" class="mt-4"><OrganizationAdminsPanel :organization="organization" /></TabsContent>
       <TabsContent value="sso" class="mt-4"><OrganizationSsoPanel :organization="organization" /></TabsContent>

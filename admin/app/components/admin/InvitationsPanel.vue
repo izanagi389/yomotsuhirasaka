@@ -5,10 +5,14 @@
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import SsoExemptionDays from "~/components/admin/SsoExemptionDays.vue";
 import { type InvitationSummary, type Issued, ROLES, type Role } from "~/utils/admin";
 
-/** `basePath` は `/workspaces/{ws}` か `/organizations/{org}`。 */
-const props = defineProps<{ basePath: string; withRole?: boolean }>();
+/**
+ * `basePath` は `/workspaces/{ws}` か `/organizations/{org}`。
+ * `ssoExemption` があれば、承諾した人をSSO必須の例外にする招待を出せる（組織への招待だけ。値は期限の日数）。
+ */
+const props = defineProps<{ basePath: string; withRole?: boolean; ssoExemption?: { defaultDays: number; maxDays: number } }>();
 const { t, locale } = useI18n();
 const api = useApi();
 const base = computed(() => `${props.basePath}/invitations`);
@@ -16,6 +20,8 @@ const { data: pending, error, refresh } = useAsyncData(`invitations:${props.base
 
 const email = ref("");
 const role = ref<Role>("author");
+const exempt = ref(false);
+const exemptDays = ref<number | null>(null);
 const busy = ref(false);
 const actionError = ref<unknown>(null);
 const issued = ref<{ email: string; result: Issued } | null>(null);
@@ -24,9 +30,15 @@ async function invite() {
   actionError.value = null;
   issued.value = null;
   try {
-    const result = await api.post<Issued>(base.value, { email: email.value.trim(), role: props.withRole ? role.value : undefined });
+    const result = await api.post<Issued>(base.value, {
+      email: email.value.trim(),
+      role: props.withRole ? role.value : undefined,
+      ssoExemptUntil: props.ssoExemption && exempt.value ? rfc3339InDays(exemptDays.value ?? props.ssoExemption.defaultDays) : undefined,
+    });
     issued.value = { email: email.value.trim(), result };
     email.value = "";
+    exempt.value = false;
+    exemptDays.value = null;
     await refresh();
   } catch (e) {
     actionError.value = e;
@@ -67,6 +79,16 @@ async function revoke() {
         </select>
       </div>
       <Button type="submit" :disabled="busy || !email.trim()">{{ t("invitations.send") }}</Button>
+      <div v-if="ssoExemption" class="grid gap-2 sm:col-span-full">
+        <label class="flex items-center gap-2">
+          <input v-model="exempt" type="checkbox" data-testid="invite-exempt" />
+          {{ t("organization.ssoExemptions.invite") }}
+        </label>
+        <template v-if="exempt">
+          <p class="text-xs text-muted-foreground">{{ t("organization.ssoExemptions.inviteHelp") }}</p>
+          <SsoExemptionDays id="invite-exempt-days" v-model="exemptDays" :limits="ssoExemption" />
+        </template>
+      </div>
     </form>
     <FormError :error="error ?? actionError" />
     <template v-if="issued">
@@ -87,6 +109,9 @@ async function revoke() {
           <span class="font-medium">{{ i.email }}</span>
           <span v-if="withRole">{{ t(`roles.${i.role}`) }}</span>
           <span class="text-muted-foreground">{{ t("invitations.expires", { at: formatDateTime(i.expiresAt, locale) }) }}</span>
+          <span v-if="i.ssoExemptUntil" class="text-muted-foreground" data-testid="invitation-exempt">
+            {{ t("organization.ssoExemptions.invited", { at: formatDateTime(i.ssoExemptUntil, locale) }) }}
+          </span>
           <Button size="sm" variant="outline" class="ml-auto text-destructive hover:text-destructive" @click="revoking = i">{{ t("invitations.revoke") }}</Button>
         </li>
       </ul>

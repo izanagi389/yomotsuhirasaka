@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import type { OrganizationOidc } from "~/utils/organization";
 
-const props = defineProps<{ connection: OrganizationOidc["connection"]; busy: boolean }>();
+const props = defineProps<{ connection: OrganizationOidc["connection"]; busy: boolean; /** 秘密の値だけを変えられるか（SSO必須の間）。 */ locked?: boolean }>();
 const emit = defineEmits<{
   /** `clientChanged` は、発行者かクライアントIDを変えるか（変えると、組織の入口のセッションとトークンが失効する）。 */
   save: [body: { issuer: string; clientId: string; clientSecret?: string }, clientChanged: boolean];
@@ -41,12 +41,12 @@ function submit() {
   <form class="grid gap-4" data-testid="organization-sso-form" @submit.prevent="submit">
     <div class="grid gap-2">
       <Label for="sso-issuer">{{ t("organization.sso.issuer") }}</Label>
-      <Input id="sso-issuer" v-model="issuer" type="url" required maxlength="2048" autocomplete="off" placeholder="https://idp.example.com" class="max-w-xl" />
+      <Input id="sso-issuer" v-model="issuer" :readonly="locked" type="url" required maxlength="2048" autocomplete="off" placeholder="https://idp.example.com" class="max-w-xl" />
       <p class="text-xs text-muted-foreground">{{ t("organization.sso.issuerHelp") }}</p>
     </div>
     <div class="grid gap-2">
       <Label for="sso-client-id">{{ t("organization.sso.clientId") }}</Label>
-      <Input id="sso-client-id" v-model="clientId" required maxlength="255" autocomplete="off" class="max-w-xl" />
+      <Input id="sso-client-id" v-model="clientId" :readonly="locked" required maxlength="255" autocomplete="off" class="max-w-xl" />
     </div>
     <div class="grid gap-2">
       <Label for="sso-client-secret">{{ t("organization.sso.clientSecret") }}</Label>

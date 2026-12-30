@@ -245,7 +245,11 @@
     "client_secret_required": "Enter the client secret when you set up the provider or change the issuer or client ID.",
     "identity_provider_not_allowed": "This identity provider cannot be used. Check the issuer URL: it must start with https:// and be reachable from the internet. To use an internal identity provider, ask the server administrator to allow it.",
     "identity_provider_changed": "Another administrator changed the provider. The current settings are now shown. Check them, then enter your changes again.",
-    "too_many_audit_sinks": "You can have at most 5 audit log destinations. Delete one you no longer use."
+    "too_many_audit_sinks": "You can have at most 5 audit log destinations. Delete one you no longer use.",
+    "organization_sso_required": "This organization requires signing in through its single sign-on.",
+    "organization_sign_in_needed": "Sign in again through this organization's single sign-on, then try again. You also need to sign in again after saving the provider settings.",
+    "self_exemption_not_allowed": "You cannot exempt yourself. Ask another administrator.",
+    "sso_required": "While single sign-on is required, the provider cannot be changed or removed. Only the client secret can be changed."
   },
   "editor": {
     "toolbar": "Formatting",
@@ -986,7 +990,8 @@
       "identity_mismatch": "The identity provider account does not match the signed-in account.",
       "session_expired": "Your session has expired. Please sign in again.",
       "oidc_not_configured": "Single sign-on is not configured on this server.",
-      "internal": "Something went wrong on the server."
+      "internal": "Something went wrong on the server.",
+      "organization_sso_required": "This organization requires signing in through its single sign-on."
     },
     "organizationAccept": "Accept with your organization's single sign-on",
     "organizationAcceptHelp": "The email address of your organization account must match the invitation. If this does not work, open the invitation link again and accept it with a password."
@@ -2018,6 +2023,60 @@
       "whoTitle": "Who can sign in",
       "whoLinked": "Members of the organization who have linked their organization account on the Account page can sign in.",
       "whoDomains": "People with an email address in the domains below who do not have an account yet get one automatically and become members when they first sign in or accept an invitation. People who already have an account must become members (for example, by invitation) and link their account first. The server administrator assigns the domains."
+    },
+    "ssoRequired": {
+      "title": "Require single sign-on",
+      "on": "On",
+      "off": "Off",
+      "help": "When on, only people signed in through this organization's single sign-on can use the organization and its workspaces. People signed in another way, such as with a password, only see the organization's name. Server administrators are not affected.",
+      "since": "Turned on {at}.",
+      "enable": "Require single sign-on",
+      "disable": "Stop requiring single sign-on",
+      "signInToEnable": "To turn this on, sign in again with the sign-in URL above. So that nobody locks themselves out, only administrators signed in through this organization's single sign-on can turn it on.",
+      "signInToDisable": "To turn this off, sign in again through this organization's single sign-on.",
+      "enableTitle": "Require single sign-on?",
+      "enableDescription": "People signed in any other way stop being able to use this organization immediately. Their use of other organizations does not change. While this is on, the identity provider cannot be changed or removed.",
+      "disableTitle": "Stop requiring single sign-on?",
+      "disableDescription": "Members signed in another way, such as with a password, can use this organization again. Sessions and personal tokens that stopped working also work again until they expire.",
+      "impact": {
+        "sessions": "Active sessions that lose access to this organization",
+        "personalTokens": "Personal tokens that lose access to this organization",
+        "unlinkedMembers": "Members who have not linked their organization account",
+        "apiKeys": "Workspace API keys that keep working"
+      },
+      "rotateKeys": "API keys keep working because your public sites depend on them. If someone who left the organization may have a copy, replace the keys in each workspace's settings.",
+      "enabled": "Single sign-on is now required.",
+      "disabled": "Single sign-on is no longer required.",
+      "locked": "While single sign-on is required, only the client secret can be changed. To change or remove the provider, stop requiring single sign-on first."
+    },
+    "ssoExemptions": {
+      "title": "Exemptions",
+      "help": "Exempt people who have no account at your identity provider, such as outside collaborators, for a limited time. They can use the organization only after confirming with a passkey registered in this CMS. You can add exemptions before requiring single sign-on. You cannot exempt yourself.",
+      "none": "Nobody is exempt.",
+      "noPasskey": "No passkey yet",
+      "until": "Until {at}",
+      "by": "Decided by {email}",
+      "byOutsider": "Decided by someone who is not a member",
+      "byUnknown": "Decided by: not recorded",
+      "choose": "Member to exempt",
+      "noCandidates": "There are no members to exempt",
+      "days": "Days from today (up to {max})",
+      "designate": "Exempt",
+      "extend": "Change expiry",
+      "extendTitle": "Change the expiry",
+      "extendDescription": "Counts the expiry of {email}'s exemption again from today. You are recorded as the person who decided it.",
+      "revoke": "Revoke",
+      "revokeTitle": "Revoke the exemption",
+      "revokeDescription": "While single sign-on is required, {email} can use the organization only by signing in through its single sign-on. Their membership is kept.",
+      "signInToManage": "To change exemptions, sign in again through this organization's single sign-on.",
+      "invite": "Exempt from required single sign-on",
+      "inviteHelp": "Choose this for people who have no account at your identity provider. After accepting, they can use the organization until the expiry once they register and confirm a passkey.",
+      "invited": "Exempt from single sign-on until {at}",
+      "reviewTitle": "Exemptions this person decided",
+      "reviewHelp": "The selected exemptions are revoked at the same time. Clear the ones you want to keep.",
+      "reviewReadOnly": "These exemptions stay in place. To revoke them, sign in again through this organization's single sign-on.",
+      "byUnavailable": "Decided by: could not be loaded",
+      "leftover": "They were removed, but some exemptions were not revoked. Press the button below again."
     },
     "templates": {
       "bundledTitle": "Bundled templates",

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 取り消しにくい操作の確認。
+// 取り消しにくい操作の確認。説明の下に、選ぶ欄や内訳を足せる（既定のスロット）。
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
@@ -16,6 +16,7 @@ const { t } = useI18n();
         <DialogTitle>{{ title }}</DialogTitle>
         <DialogDescription>{{ description }}</DialogDescription>
       </DialogHeader>
+      <slot />
       <FormError :error="error" />
       <DialogFooter>
         <Button variant="outline" @click="open = false">{{ t("common.cancel") }}</Button>
