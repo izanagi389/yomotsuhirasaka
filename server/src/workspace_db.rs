@@ -94,13 +94,42 @@ pub async fn provision(
     Ok(Ok(db))
 }
 
+/// 削除がデッドロックで取り消されたときに、試す回数の合計。
+const DESTROY_ATTEMPTS: u32 = 5;
+
+/// `PostgreSQL` がデッドロックを解くために取り消したか（`deadlock_detected`）。
+fn is_deadlock(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<sqlx::Error>()
+        .and_then(sqlx::Error::as_database_error)
+        .and_then(sqlx::error::DatabaseError::code)
+        .is_some_and(|code| code == "40P01")
+}
+
+/// ワークスペースを完全に削除する（[`destroy_once`]）。デッドロックで取り消されたら、はじめからやり直す。
+///
+/// スキーマの削除はすべてのテーブルを順にロックするので、同じテーブルを別の順に読む処理（リンクの見張りなど）と
+/// 重なると、`PostgreSQL` がどちらかを取り消す。取り消された削除は何も残さないので、やり直してよい。
+pub async fn destroy(conn: &mut PgConnection, workspace_id: Uuid) -> Result<bool> {
+    let mut attempt = 1;
+    loop {
+        match destroy_once(conn, workspace_id).await {
+            Err(e) if attempt < DESTROY_ATTEMPTS && is_deadlock(&e) => {
+                tracing::warn!(%workspace_id, attempt, "deleting the workspace hit a deadlock, will retry");
+                attempt += 1;
+            }
+            done => return done,
+        }
+    }
+}
+
 /// ワークスペースを完全に削除する（11-permissions-and-audit.md「ワークスペースと利用者」、INV-TEN-08、INV-DB-05）。
 /// 移行・ロールの作成用の接続の中で呼ぶ（デプロイのロックを持って）。消えたら true、なければ false。
 ///
 /// 1つのトランザクションで、スキーマ（記事・版・メディアの記録など）とロールを消し、個人トークンからそのワークスペースを外し、
 /// 共通のテーブルの行を消す（所属・招待・APIキー・Webhook・ジョブ・設定は `ON DELETE CASCADE` で消える）。
 /// 監査ログの行は消さない（通常の保存期間まで残す）。メディアのファイルは呼ぶ側が消す。
-pub async fn destroy(conn: &mut PgConnection, workspace_id: Uuid) -> Result<bool> {
+async fn destroy_once(conn: &mut PgConnection, workspace_id: Uuid) -> Result<bool> {
     let mut tx = sqlx::Connection::begin(&mut *conn).await?;
     let found: Option<(String, String)> =
         sqlx::query_as("SELECT db_schema, db_role FROM yomi.workspaces WHERE id = $1 FOR UPDATE")

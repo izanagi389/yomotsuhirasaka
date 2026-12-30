@@ -11,7 +11,7 @@ use common::server::*;
 use common::with_scratch;
 use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
 use uuid::Uuid;
-use yomi_server::workspace_db::WorkspaceDb;
+use yomi_server::workspace_db::{self, WorkspaceDb};
 
 fn png() -> Vec<u8> {
     let img = RgbImage::from_fn(8, 8, |x, y| {
@@ -142,6 +142,62 @@ async fn server_admins_delete_workspaces_completely() {
         // 同じ名前で作り直せる
         let again = workspace_with_template(&server, &root, "Doomed", "blog").await;
         assert_ne!(again, ws);
+    })
+    .await;
+}
+
+/// スキーマの削除は、同じテーブルを別の順に読む処理（リンクの見張りなど）とデッドロックになることがある。
+/// `PostgreSQL` が削除のほうを取り消しても、やり直して消し終える。
+#[tokio::test]
+async fn deletion_is_retried_after_a_deadlock() {
+    with_scratch(|app, migration| async move {
+        let server = start(config(&app, &migration)).await;
+        create_user(&server.pool, "root@example.test", true).await;
+        let root = login(&server, "root@example.test", PASSWORD).await;
+        enroll(&server, &root).await;
+        let ws = workspace_with_template(&server, &root, "Doomed", "blog").await;
+        let db = WorkspaceDb::names_for(ws);
+        let schema = &db.schema;
+
+        // 削除は古いテーブルから順にロックする。最後に作られたテーブルを読んだままにし、ほかをロックした後に待たせる
+        let tables = "SELECT quote_ident(n.nspname) || '.' || quote_ident(c.relname)
+                      FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                      WHERE n.nspname = $1 AND c.relkind = 'r'";
+        let newest: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("{tables} ORDER BY c.oid DESC LIMIT 1")))
+            .bind(schema.as_str())
+            .fetch_one(&server.pool)
+            .await
+            .unwrap();
+        let mut reader = workspace_db::begin(&server.pool, &db).await.unwrap();
+        let read = |table: &str| sqlx::AssertSqlSafe(format!("LOCK TABLE {table} IN ACCESS SHARE MODE"));
+        sqlx::query(read(&newest)).execute(&mut *reader).await.unwrap();
+
+        let path = format!("/api/admin/workspaces/{ws}");
+        let delete = send(&server, "DELETE", &path, &root, Some(r#"{"confirmName":"Doomed"}"#));
+        let collide = async {
+            // 削除がロックし終えたテーブルを、逆の順に読みにいく。先に待っていた削除のほうが取り消される
+            let locked = loop {
+                let locked: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                    "{tables} AND EXISTS (SELECT 1 FROM pg_locks l WHERE l.relation = c.oid AND l.granted AND l.mode = 'AccessExclusiveLock')
+                     AND EXISTS (SELECT 1 FROM pg_locks w WHERE NOT w.granted AND w.mode = 'AccessExclusiveLock') LIMIT 1"
+                )))
+                .bind(schema.as_str())
+                .fetch_optional(&server.pool)
+                .await
+                .unwrap();
+                if let Some(table) = locked {
+                    break table;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            };
+            sqlx::query(read(&locked)).execute(&mut *reader).await.unwrap();
+            reader.rollback().await.unwrap();
+        };
+        let (res, ()) = tokio::time::timeout(std::time::Duration::from_secs(30), async { tokio::join!(delete, collide) })
+            .await
+            .expect("the deletion collides once and then finishes");
+        assert_eq!(res.status, 204, "{}", res.body);
+        assert!(!exists(&server, "SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = $1)", schema.as_str()).await);
     })
     .await;
 }
