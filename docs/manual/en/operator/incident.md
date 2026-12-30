@@ -1,4 +1,4 @@
-<!-- source-sha256: 6d38fcdca63970e01a3436a62e04cc6830339ac16b3860976eac4178d396240e -->
+<!-- source-sha256: 33b8924a785ce28eea345111525e3a998ee15f476bef10c7a05cbca74490873f -->
 # Incident response
 
 These are the steps to take when you think something has leaked or been taken over. **If in doubt, stop things first, and then preserve the records.**
@@ -22,7 +22,7 @@ These are the steps to take when you think something has leaked or been taken ov
 | A webhook signing secret | "Rotate secret" under "Administration" → "Webhooks" (the old secret is also used for signing for 24 hours. If it is urgent, delete the webhook and register it again) |
 | The LLM API key of an organization or a workspace | Revoke it at the provider and enter a new key ("Organization settings" → "LLM" for an organization, "LLM settings (this workspace)" under "Budget" for a workspace) |
 | The client secret of an organization's IdP | Create a new one at the IdP, and enter it under "Organization settings" → "Single sign-on" |
-| An organization's IdP itself | An organization administrator or a server administrator presses "Remove the provider" under "Organization settings" → "Single sign-on". This revokes all sessions of people who logged in through it, and all personal tokens issued in those sessions |
+| An organization's IdP itself | An organization administrator or a server administrator presses "Remove the provider" under "Organization settings" → "Single sign-on". This revokes all sessions of people who logged in through it, and all personal tokens issued in those sessions. If the organization requires single sign-on, press "Stop requiring single sign-on" first |
 | The configuration file (DB passwords, the key in `[llm]`, the SMTP password and so on) | Replace each value and restart. For the DB passwords, follow the steps below |
 | The encryption key | [Rotate the key](#rotate-the-encryption-key). **Treat the secrets it encrypted (LLM keys, webhook secrets, the signing keys for published versions and so on) as leaked, and replace them too** |
 | The signing keys for published versions (for example, when the encryption key and the DB leaked together) | [Rotate the signing keys](#rotate-the-signing-keys) |

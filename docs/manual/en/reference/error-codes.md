@@ -1,4 +1,4 @@
-<!-- source-sha256: d47aaec7e0da2b109d8330c97adcf88b0598556051da2c126078c5802df175fe -->
+<!-- source-sha256: f654b5422dd12cd2195526033c311cccd6cd66ec6a4be0f1b022e2dcfe0b9c85 -->
 # Error codes
 
 ## Errors from the admin API and the entry point of the delivery API
@@ -39,6 +39,8 @@ How status codes are used: authentication failures are 401, permission and CSRF 
 | `oidc_unavailable` | 503 | SSO is unavailable because of a problem in the outbound HTTP settings |
 | `idp_unreachable` | 502 | The identity provider cannot be reached, or there is a problem in its settings |
 | `organization_session_restricted` | 403 | This operation is not allowed because you signed in with your organization's single sign-on. Sign in another way |
+| `organization_sso_required` | 403 | This organization requires single sign-on. Sign in again through its single sign-on. Invitations are also accepted that way |
+| `organization_sign_in_needed` | 403 | To change the single sign-on requirement or its exemptions, sign in again through the organization's current single sign-on |
 | `too_many_connections` | 429 | There are too many real-time connections |
 
 ### Permissions and membership
@@ -73,6 +75,8 @@ Other organizations, and organizations you do not manage, give the same `not_fou
 | `no_template` | 409 | A workspace cannot be created because the organization has no deployed template |
 | `workspace_limit_reached` | 409 | The organization has reached its limit on the number of workspaces |
 | `client_secret_required` | 400 | The client secret is needed when you first configure the provider, and when you change the issuer or client ID |
+| `sso_required` | 409 | While single sign-on is required, the provider cannot be changed or removed. Only the client secret can be changed |
+| `self_exemption_not_allowed` | 403 | You cannot exempt yourself from the single sign-on requirement. Ask another administrator |
 | `domain_taken` | 409 | This domain is assigned to another organization |
 | `domain_used_by_instance` | 409 | This domain is listed in `auth.oidc.jit_domains` in the config file, so it cannot be assigned to an organization |
 | `too_many_domains` | 409 | The organization has reached the limit on assigned domains (100) |

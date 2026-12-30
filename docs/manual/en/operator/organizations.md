@@ -1,4 +1,4 @@
-<!-- source-sha256: fd17a896a1e90537985bfc2f1141d034148ccdaf43b00c28ac44b2c5be4429c5 -->
+<!-- source-sha256: ef12c78096ba134ed5355ac82daf139f5735066453ba88891c47056f7ff04a25 -->
 # Organizations
 
 An organization is the unit for dividing one server between several companies or departments. Workspaces, members, templates, limits, single sign-on and audit logs are kept separately for each organization.
@@ -64,6 +64,10 @@ If an organization administrator changes the provider (IdP) to another one or re
 For people with no other way, a server administrator uses "Issue a password reset" under "Server administration" → "Users". The person sets a password, logs in, and links their account again under "Account" → "Security". When the reset is completed, all of that person's sessions and personal tokens are revoked, and all their links to external accounts are removed (including those of other organizations).
 
 Accounts are never linked again automatically just because the email address is the same.
+
+### When nobody can get into an organization that requires single sign-on
+
+Organization administrators can [require single sign-on](../editor/organization-admin.md#requiring-single-sign-on). If the IdP is down or its settings no longer match, nobody except exempt people can get into the organization. Server administrators are not affected, so you can turn the requirement off with "Stop requiring single sign-on" under "Organization settings" → "Single sign-on". **People can then get into the organization in other ways, such as with a password.** When the problem is fixed, ask an organization administrator to turn it on again (a server administrator also needs to log in with the organization's single sign-on to turn it on).
 
 ## Deleting an organization
 

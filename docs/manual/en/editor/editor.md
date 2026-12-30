@@ -1,9 +1,11 @@
-<!-- source-sha256: c2e5025fdff07a727360b62a50c8d0f206111d58c0cf410ae951f0f3f4d7eb73 -->
+<!-- source-sha256: f818a940e3d4ab2e8f4a438a4b989129a7fb1dd906124c0bf71c5bbb6b1d3eff -->
 # For editors
 
 ## Logging in for the first time
 
 Open the invitation link and press "Accept". If you are new, you choose a password (at least 12 characters. You cannot use repeated characters, sequences of letters or numbers, keyboard rows, or anything that contains your email address or the site name).
+
+If the screen says that the organization requires its single sign-on, use the button shown to accept with your organization account (your company account, for example). If you already have an account in this CMS, press "Sign in and continue", log in, and press "Link your organization account and accept".
 
 Next, set up multi-factor authentication. By default everyone needs it, and you cannot do anything else until you have set it up.
 
@@ -281,6 +283,7 @@ Press your name (a round icon on the edit screen of an entry) at the bottom left
 - **Change password**: Enter your current password and a new one. When you change it, you are logged out on your other devices.
 - **External accounts**: On a server where single sign-on is available, you can link an account such as your company account and log in with it. You cannot unlink it if you have no other way to log in.
   - If your organization has set up single sign-on, "Link your organization account" also appears. After linking, log in from the login URL that your organization administrator gives you (`…/admin/login?org=…`). **While you are logged in this way, you can use only that organization.** To change linked accounts or your password, log in again another way.
+  - If the screen says that an organization requires single sign-on, you cannot use that organization when you log in with a password, for example. Use the button shown to link your organization account or to log in again. If an organization administrator has exempted you, confirm with a passkey to use it.
 
 Before a sensitive operation, you are asked to confirm your identity (by entering a code, for example).
 
