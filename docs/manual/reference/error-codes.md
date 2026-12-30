@@ -38,6 +38,8 @@
 | `oidc_unavailable` | 503 | 外部への送信の設定に問題があり、SSOを使えません |
 | `idp_unreachable` | 502 | IdPに届かないか、IdPの設定に問題があります |
 | `organization_session_restricted` | 403 | 組織のシングルサインオンでログインしているため、できない操作です。ほかの方法でログインし直します |
+| `organization_sso_required` | 403 | この組織はSSO必須です。組織のシングルサインオンでログインし直します。招待の承諾も、組織のシングルサインオンで行います |
+| `organization_sign_in_needed` | 403 | SSO必須の設定か例外を変えるには、その組織の今のシングルサインオンでログインし直します |
 | `too_many_connections` | 429 | 即時通信の接続が多すぎます |
 
 ### 権限と所属
@@ -72,6 +74,8 @@
 | `no_template` | 409 | 組織にデプロイ済みのテンプレートがないため、ワークスペースを作れません |
 | `workspace_limit_reached` | 409 | 組織で作れるワークスペースの数の上限です |
 | `client_secret_required` | 400 | 初めて設定するときと、発行者かクライアントIDを変えるときは、クライアントの秘密の値が要ります |
+| `sso_required` | 409 | SSO必須の間は、接続先を変えたり消したりできません。変えられるのは、クライアントの秘密の値だけです |
+| `self_exemption_not_allowed` | 403 | 自分自身をSSO必須の例外にはできません。ほかの管理者に頼みます |
 | `domain_taken` | 409 | このドメインは、ほかの組織に割り当てられています |
 | `domain_used_by_instance` | 409 | このドメインは、設定ファイルの `auth.oidc.jit_domains` にあるため、組織に割り当てられません |
 | `too_many_domains` | 409 | 組織に割り当てられるドメインの数の上限（100個）です |

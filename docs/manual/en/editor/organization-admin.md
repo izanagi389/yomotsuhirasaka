@@ -1,4 +1,4 @@
-<!-- source-sha256: 023cc3acd4f7c77e83a3fd81ed183a7bf3ecc112ae9468b3d42b7f2060cea1d1 -->
+<!-- source-sha256: 02e00d0316140ba67dc629bc1eedcc975e16604ea2f11d1ffc169a90e1c352b2 -->
 # For organization administrators
 
 An organization is a unit that groups workspaces and members (such as a company or a department). Organization administrators manage the organization from "Organization settings" in their account menu. If you are an administrator of several organizations, choose one in "Organization" at the top of the screen. Server administrators open it from "Server administration" → "Organization".
@@ -30,7 +30,9 @@ The following also involve entries or visitors' questions, so you cannot manage 
 
 ### When someone leaves
 
-**Stopping their account at the IdP is not enough. Remove them from the organization too.** Personal tokens they issued keep working until they expire, even after the IdP account is stopped. People who have a password can also log in with it. Once you remove them from the organization, they can no longer get into this organization in any way.
+**Stopping their account at the IdP is not enough. Remove them from the organization too.** Personal tokens they issued and sessions they are logged in to keep working until they expire, even after the IdP account is stopped. People who have a password can also log in with it (if you [require single sign-on](#requiring-single-sign-on), they cannot use this organization that way). Once you remove them from the organization, they can no longer get into this organization in any way.
+
+Workspace API keys keep working after you remove someone. Replace any key they may have kept a copy of.
 
 ## Adding and removing organization administrators
 
@@ -97,6 +99,7 @@ Saving alone does not check that the IdP can be reached. Before you tell people,
 | Someone without an account whose email address is in an assigned domain | Log in for the first time from the sign-in URL, or accept an invitation. This creates an account and makes them a member of the organization |
 | Anyone else without an account | Open the invitation link, set a password and accept, and then link the account |
 
+- If the organization [requires single sign-on](#requiring-single-sign-on), invitations are accepted differently.
 - Server administrators assign the domains. The assigned domains are shown under "Who can sign in".
 - If the IdP does not mark the email address as verified (`email_verified` in the ID token is not true), an account can be neither created nor linked.
 - An existing account is not linked just because the email address is the same.
@@ -124,12 +127,59 @@ Personal tokens you issue also work only within that organization.
 | The issuer or the client ID | Everyone logged in this way (including you) is logged out. Personal tokens issued while logged in this way also stop working. You also need to enter a new secret |
 | Removing the provider | Same as above. The links remain, so if you set up the same IdP again, they work again |
 
+While you [require single sign-on](#requiring-single-sign-on), you can change only the secret.
+
 **If you change to a different IdP, everyone has to link their account again.** Before changing it, check the following.
 
 1. The administrators, including you, can log in another way, such as with a password.
 2. You have told a server administrator who has no other way to log in. The server administrator issues a password reset, and the person logs in and links their account again ([When switching single sign-on causes problems](../operator/organizations.md#when-switching-single-sign-on-causes-problems)).
 
 To link your account again, press "Link your organization account again" under "Account" → "Security". If the issuer URL has not changed, remove the current link first.
+
+### Requiring single sign-on
+
+When you turn on "Require single sign-on" under "Single sign-on", **only people logged in with this organization's single sign-on can use the organization and its workspaces.** People logged in with a password, or with single sign-on for the whole server, see only the organization's name and how to get access.
+
+- Server administrators are not affected. If the IdP is down and nobody can log in, a server administrator can turn the requirement off for you.
+- Nothing changes in other organizations.
+- **Workspace API keys keep working**, because public sites use them to fetch entries.
+
+#### Turning it on
+
+1. Link your own account, and register a passkey in this CMS.
+2. Under "Exemptions" (see below), exempt the people who have no account at the IdP, such as outside collaborators.
+3. Log in again from the "Sign-in URL". Only an administrator logged in this way can turn it on, to make sure that you do not lock yourself out (this also applies to server administrators).
+4. Press "Require single sign-on", check the numbers shown, and confirm your identity with your passkey.
+
+| Number shown | After you turn it on |
+|---|---|
+| Sessions and personal tokens that stop working | They stop working in this organization immediately. For tokens used in CI and so on, log in this way and issue new ones |
+| Members who have not linked their organization account | They cannot use the organization until they link it. Tell them to link it beforehand |
+| API keys that keep working | If someone who left the organization may have kept a copy of a key, replace it under "Delivery API keys" in each workspace |
+
+An organization administrator logged in this way, or a server administrator, can turn it off. The sessions and personal tokens that had stopped working then work again if they have not expired.
+
+While it is on, you cannot change or remove the IdP connection. You can change only the client secret.
+
+#### Exemptions
+
+You can exempt members who have no account at the IdP, for a limited time. Exempt people log in with a password, for example, and can use the organization **only after confirming with a passkey registered in this CMS** (an authenticator app or a recovery code is not enough).
+
+- Administrators logged in with this organization's single sign-on, and server administrators, can add, extend and revoke exemptions. You cannot exempt yourself.
+- An exemption lasts 90 days by default and at most one year. To continue it, use "Change expiry". When it expires, the person is no longer exempt.
+- Personal tokens issued before the exemption do not work. Ask the person to confirm with a passkey and issue new ones after you exempt them.
+- To exempt someone who is not a member yet, choose "Exempt from required single sign-on" when you invite them under "Invitations".
+- Adding, extending and revoking exemptions is recorded in the organization's audit log.
+
+When you remove an administrator or a member, the exemptions that person decided are shown as well. The selected ones are revoked at the same time. Clear only the people who should keep access.
+
+#### Invitations
+
+Invitations to an organization that requires single sign-on can be accepted only through its single sign-on, except for invitations with an exemption.
+
+- **People without an account**: Only people whose email address is in an assigned domain can accept with their organization account. Invite anyone else with an exemption.
+- **People who already have an account**: They log in the usual way, open the invitation link, and press "Link your organization account and accept".
+- An IdP account that is already linked to a different account cannot be linked. Ask the person to log in to that account and unlink it first.
 
 ## Notifications
 

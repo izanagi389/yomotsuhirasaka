@@ -1,4 +1,4 @@
-<!-- source-sha256: 25d3e2055fbd8d47d45e993eeaf8aebd708dbdaf6f283321746a0eeba4d94080 -->
+<!-- source-sha256: 7a0dbd3d493b9ed875dd4fc9892e69d53156611487bdeb0c8beb0f6062064ccc -->
 # Roles and permissions
 
 ## Positions in the instance
@@ -13,7 +13,7 @@ A user can belong to several organizations. Whether they are an administrator is
 
 | Position | What they can do |
 |---|---|
-| Organization administrator | Manage the organization's members and invitations, grant and remove organization administrator status, create and delete workspaces, deploy and switch templates, set ceilings within the organization's limits, change the organization's LLM settings (when a server administrator allows it), set the single sign-on provider, and see the organization's audit log and notifications. They can manage the organization's workspaces without a role in them. **To read or write entries, or to change the question log settings, hook secrets, the period in which deleted entries can be restored, or the link check interval, they must give themselves a role** (this is recorded in the audit log, and the workspace's administrators are notified). Viewing the question log also requires the heavy permission |
+| Organization administrator | Manage the organization's members and invitations, grant and remove organization administrator status, create and delete workspaces, deploy and switch templates, set ceilings within the organization's limits, change the organization's LLM settings (when a server administrator allows it), set the single sign-on provider and require single sign-on, and see the organization's audit log and notifications. They can manage the organization's workspaces without a role in them. **To read or write entries, or to change the question log settings, hook secrets, the period in which deleted entries can be restored, or the link check interval, they must give themselves a role** (this is recorded in the audit log, and the workspace's administrators are notified). Viewing the question log also requires the heavy permission |
 | Organization member | Belonging to the organization is not enough to use its workspaces. A role is needed in each workspace |
 
 Organization administrators can do these operations only in the admin UI. The only one they can do with a personal token is deploying templates.
