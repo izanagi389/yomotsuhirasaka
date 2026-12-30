@@ -552,7 +552,7 @@ async fn exempt_people_need_a_passkey_and_tokens_issued_after_the_designation() 
 async fn exemptions_are_set_from_the_entrance_and_always_expire() {
     with_scratch(|app, migration| async move {
         let server = start(config(&app, &migration)).await;
-        let (_, root) = user(&server, "root@example.test", true, true).await;
+        let (root_id, root) = user(&server, "root@example.test", true, true).await;
         let (admin, password) = user(&server, "admin@example.test", false, true).await;
         let (guest, by_code) = user(&server, "guest@example.test", false, true).await;
         let (outsider, _) = user(&server, "outsider@example.test", false, false).await;
@@ -584,6 +584,11 @@ async fn exemptions_are_set_from_the_entrance_and_always_expire() {
         assert_eq!(seen["exemptions"].as_array().unwrap().len(), 1);
         assert_eq!(seen["exemptions"][0]["userId"], json!(guest));
         assert_eq!(seen["exemptions"][0]["hasPasskey"], json!(false));
+        assert_eq!(seen["exemptions"][0]["designatedBy"], json!(admin));
+        // 期限を変えた人が、最後に決めた人になる
+        assert_ok(&exempt(&server, &root, x.id, guest, 200).await, "change the expiry");
+        let seen = parse(&read(&server, &entrance, &list).await);
+        assert_eq!(seen["exemptions"][0]["designatedBy"], json!(root_id));
 
         // 例外の管理者は、パスキーで確かめても、自分の期限を延ばせない
         assert_ok(&switch(&server, &entrance, x.id, true).await, "turn on");
@@ -612,6 +617,7 @@ async fn exemptions_are_set_from_the_entrance_and_always_expire() {
         assert_eq!(
             records,
             [
+                (set.clone(), vec![x.id, guest]),
                 (set.clone(), vec![x.id, guest]),
                 (set, vec![x.id, admin]),
                 ("organization.sso_exemption_removed".to_owned(), vec![x.id, guest]),

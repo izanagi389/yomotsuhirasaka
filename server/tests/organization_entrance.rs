@@ -1216,7 +1216,7 @@ async fn only_exempt_invitations_are_accepted_without_the_entrance() {
     with_scratch(|app, migration| async move {
         let (instance, idp) = (start_idp().await, start_idp().await);
         let server = start(cfg(&app, &migration, &instance)).await;
-        let (_, root) = user(&server, "root@example.test", true, true).await;
+        let (root_id, root) = user(&server, "root@example.test", true, true).await;
         let org = connected_org(&server, &root, "xorg", &idp, DOMAIN).await;
         let (admin, password) = join_org(&server, &root, org, "admin@example.test").await;
         let admins = format!("/api/admin/organizations/{org}/admins/{admin}");
@@ -1272,6 +1272,7 @@ async fn only_exempt_invitations_are_accepted_without_the_entrance() {
         assert_eq!(now.len(), 1);
         assert_eq!(now[0]["email"], json!("guest@example.test"));
         assert_eq!(now[0]["expiresAt"], of("guest@example.test"));
+        assert_eq!(now[0]["designatedBy"], json!(root_id), "the inviter");
 
         // 既にアカウントがある人も、例外の招待ならパスワードのセッションで承諾できる
         let (existing, s) = user(&server, "existing@example.test", false, true).await;
