@@ -1,4 +1,4 @@
-<!-- source-sha256: f654b5422dd12cd2195526033c311cccd6cd66ec6a4be0f1b022e2dcfe0b9c85 -->
+<!-- source-sha256: 28afff523e1b371e54bfd3afe6b63dbd323490d9223ac898284f1b7f739687f3 -->
 # Error codes
 
 ## Errors from the admin API and the entry point of the delivery API
@@ -236,6 +236,7 @@ The reason a question could not be answered is returned in `extensions.code` of 
 | `ANSWER_UNAVAILABLE` | No model for generating answers is configured (`[llm] chat_model`) |
 | `ANSWER_BUDGET_EXHAUSTED` | The visitor answer budget is used up |
 | `LLM_UNAVAILABLE` | The LLM could not be called. Send the question again later |
+| `ANSWER_BUSY` | The limit on answers in progress, or on queries running at the same time, has been reached. The LLM that writes answers was not called. Wait a moment and send the question again |
 | `INTERNAL_ERROR` | Something went wrong on the server |
 
 The final verdict of an answer (`status`) is not an error. There are three: `ANSWERED` (answered), `NO_INFORMATION` (the entries do not contain an answer) and `VIOLATION_DETECTED` (a rule was broken partway through the text, so it was replaced with the final text).

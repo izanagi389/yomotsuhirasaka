@@ -106,6 +106,15 @@ impl QuerySlots {
     }
 }
 
+/// 取ったクエリの実行枠。捨てれば返る。
+pub struct QuerySlot {
+    _workspace: tokio::sync::OwnedSemaphorePermit,
+    _shared: OrganizationSlot,
+}
+
+/// クエリの実行枠が空くのを待つ時間の上限。
+const QUERY_SLOT_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// リクエスト全体の上限（13-security.md「入口の上限」）。
 /// - 処理時間: 本文の読み込みを含めて打ち切る。応答を返した後のストリーム（回答、WebSocket）は含まない
 /// - 同時の数: 超えたら待たせずに断る（遅い接続でメモリを持たれ続けないように）
@@ -174,6 +183,8 @@ pub struct Inner {
     pub rate_limiter: crate::rate_limit::RateLimiter,
     /// 配信のクエリの実行枠。
     pub query_slots: QuerySlots,
+    /// 同時に進める回答の枠。
+    pub answer_slots: crate::answer::slots::AnswerSlots,
     /// 暗号化の鍵（TOTPの秘密などの保存に使う）。
     pub keys: KeyRing,
     /// 国を調べるデータ（設定したときだけ。Q175）。
@@ -301,6 +312,24 @@ impl AppState {
             .ok_or_else(ApiError::not_found)
     }
 
+    /// クエリの実行枠を取る。少しの間だけ待ち、空かなければ `None`。
+    pub(crate) async fn query_slot(
+        &self,
+        db: &crate::workspace_db::WorkspaceDb,
+    ) -> Option<QuerySlot> {
+        let per_workspace = self.query_slots.for_workspace(
+            db.workspace_id,
+            self.config.delivery.max_concurrent_queries_per_workspace,
+        );
+        let acquire = async {
+            Some(QuerySlot {
+                _workspace: per_workspace.acquire_owned().await.ok()?,
+                _shared: self.query_slots.shared.acquire(db.tenant).await.ok()?,
+            })
+        };
+        tokio::time::timeout(QUERY_SLOT_WAIT, acquire).await.ok()?
+    }
+
     /// フックを動かす処理の枠を取る（トランザクションを始める前に呼ぶ）。空かなければ `server_busy` にする。
     pub async fn hook_slot(&self, ws: uuid::Uuid) -> Result<OrganizationSlot, error::ApiError> {
         let tenant = self.tenant(ws).await?;
@@ -336,6 +365,7 @@ impl AppState {
         let media_serves = crate::media::slots::ServeSlots::new(&config.media);
         let rate_limiter = crate::rate_limit::RateLimiter::new(pool.clone());
         let query_slots = QuerySlots::new(config.delivery.max_concurrent_queries);
+        let answer_slots = crate::answer::slots::AnswerSlots::new(&config.answer);
         // 起動時の設定の検査で、読み込めることは確かめてある。ここで失敗したら国を調べずに続ける
         let geoip = config
             .login_history
@@ -382,6 +412,7 @@ impl AppState {
             issuer,
             rate_limiter,
             query_slots,
+            answer_slots,
             keys,
             geoip,
             passkeys,

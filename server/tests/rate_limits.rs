@@ -155,6 +155,7 @@ async fn answers_are_counted_per_key_and_per_visitor() {
             key_requests_per_minute: 5,
             visitor_requests_per_minute: 2,
             visitor_requests_per_day: 3,
+            ..AnswerConfig::default()
         };
         let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
         let (ka, kb) = (Uuid::new_v4(), Uuid::new_v4());
@@ -196,6 +197,7 @@ async fn visitors_have_a_daily_limit() {
             key_requests_per_minute: 100,
             visitor_requests_per_minute: 100,
             visitor_requests_per_day: 2,
+            ..AnswerConfig::default()
         };
         let (ws, key) = (Uuid::new_v4(), Uuid::new_v4());
         for _ in 0..2 {

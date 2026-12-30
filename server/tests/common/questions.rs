@@ -25,6 +25,8 @@ pub struct Provider {
     pub reply: Arc<Mutex<String>>,
     /// 持っている間は、チャットの返事を待たせる。
     pub gate: Arc<tokio::sync::Mutex<()>>,
+    /// 持っている間は、埋め込みの返事を待たせる。
+    pub embedding_gate: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Provider {
@@ -37,6 +39,7 @@ impl Provider {
             prompts: Arc::default(),
             reply: Arc::default(),
             gate: Arc::default(),
+            embedding_gate: Arc::default(),
         };
         let (received, status) = (provider.received.clone(), provider.status.clone());
         let (prompts, reply, gate) = (
@@ -44,6 +47,7 @@ impl Provider {
             provider.reply.clone(),
             provider.gate.clone(),
         );
+        let embedding_gate = provider.embedding_gate.clone();
         tokio::spawn(async move {
             while let Ok((mut socket, _)) = listener.accept().await {
                 let body = read_body(&mut socket).await;
@@ -67,6 +71,7 @@ impl Provider {
                     .collect();
                 let tokens: usize = inputs.iter().map(|i| i.chars().count()).sum();
                 received.lock().unwrap().extend(inputs);
+                drop(embedding_gate.lock().await);
                 let status = *status.lock().unwrap();
                 let reply = json!({"data": data, "usage": {"prompt_tokens": tokens, "total_tokens": tokens}})
                     .to_string();

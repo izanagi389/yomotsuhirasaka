@@ -389,6 +389,10 @@ pub struct AnswerConfig {
     pub visitor_requests_per_minute: u32,
     /// 同じく、1日あたり（既定は100）。1人の訪問者による予算の食いつぶしを止める。
     pub visitor_requests_per_day: u32,
+    /// 同時に進める回答の数の上限（サーバーのプロセスごと。既定は64）。LLMの応答を待っている分も数える。
+    pub max_concurrent_answers: u32,
+    /// 同じく、1つのワークスペースの上限（既定は16）。
+    pub max_concurrent_answers_per_workspace: u32,
 }
 
 impl Default for AnswerConfig {
@@ -397,6 +401,8 @@ impl Default for AnswerConfig {
             key_requests_per_minute: 60,
             visitor_requests_per_minute: 10,
             visitor_requests_per_day: 100,
+            max_concurrent_answers: 64,
+            max_concurrent_answers_per_workspace: 16,
         }
     }
 }

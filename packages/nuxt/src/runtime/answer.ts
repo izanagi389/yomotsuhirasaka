@@ -43,6 +43,7 @@ export interface YomiAnswer {
  * - ANSWER_BUDGET_EXHAUSTED: ワークスペースの回答の予算切れ
  * - QUESTION_EMPTY・QUESTION_TOO_LONG・QUESTION_REFUSED（ワークスペースが答えないと決めた質問）・LOCALE_NOT_SUPPORTED
  * - LLM_UNAVAILABLE: LLM を呼べなかった（時間をおいて送り直す）
+ * - ANSWER_BUSY: 同時に進める回答が上限に達している（少し待って送り直す）
  * - ANSWER_FAILED: そのほか（CMS に届かない・サイトの設定の誤りなど）
  */
 export type YomiAnswerErrorCode =
@@ -53,6 +54,7 @@ export type YomiAnswerErrorCode =
   | "QUESTION_REFUSED"
   | "LOCALE_NOT_SUPPORTED"
   | "LLM_UNAVAILABLE"
+  | "ANSWER_BUSY"
   | "ANSWER_FAILED";
 
 /** CMS の GraphQL のエラーのコードのうち、そのままブラウザに渡すもの。 */
@@ -63,6 +65,7 @@ export const PASSED_ERROR_CODES: readonly YomiAnswerErrorCode[] = [
   "QUESTION_REFUSED",
   "LOCALE_NOT_SUPPORTED",
   "LLM_UNAVAILABLE",
+  "ANSWER_BUSY",
 ];
 
 /**

@@ -30,8 +30,6 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::OwnedSemaphorePermit;
-
 use super::extract::ClientIp;
 
 use async_graphql::dynamic::Schema;
@@ -44,8 +42,8 @@ use serde_json::{Map, Value};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
-use super::AppState;
 use super::error::ApiError;
+use super::{AppState, QuerySlot};
 use crate::api_keys::{self, Denied, Grant};
 use crate::content::applied_schema;
 use crate::content::previews;
@@ -54,7 +52,6 @@ use crate::delivery::data;
 use crate::delivery::names::{ANSWER_FIELD, ANSWER_STREAM_FIELD, SEARCH_FIELD};
 use crate::delivery::queries;
 use crate::delivery::schema::{QueryLimits, RequestData, ResponseMeter};
-use crate::organization_slots::OrganizationSlot;
 use crate::rate_limit::{AnswerLimited, Subject};
 use crate::script::Host;
 use crate::workspace_db::{self, WorkspaceDb};
@@ -207,31 +204,14 @@ fn shared_cacheable(state: &AppState, grant: &Grant) -> bool {
 }
 
 /// クエリの実行枠を取る。少しの間だけ待ち、空かなければ断る。
-pub(super) async fn query_slots(
-    state: &AppState,
-    db: &WorkspaceDb,
-) -> Result<(OwnedSemaphorePermit, OrganizationSlot), ApiError> {
-    let per_workspace = state.query_slots.for_workspace(
-        db.workspace_id,
-        state.config.delivery.max_concurrent_queries_per_workspace,
-    );
-    let busy = || {
+pub(super) async fn query_slots(state: &AppState, db: &WorkspaceDb) -> Result<QuerySlot, ApiError> {
+    state.query_slot(db).await.ok_or_else(|| {
         ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
             "delivery_busy",
             "Too many queries are running. Try again shortly.",
         )
-    };
-    let wait = Duration::from_secs(QUERY_SLOT_WAIT_SECONDS);
-    let acquire = async {
-        let a = per_workspace.acquire_owned().await?;
-        let b = state.query_slots.shared.acquire(db.tenant).await?;
-        Ok::<_, tokio::sync::AcquireError>((a, b))
-    };
-    tokio::time::timeout(wait, acquire)
-        .await
-        .map_err(|_| busy())?
-        .map_err(|_| busy())
+    })
 }
 
 /// ワークスペースに適用済みのスキーマ。
@@ -329,9 +309,6 @@ pub async fn register(
     tx.commit().await.map_err(anyhow::Error::from)?;
     Ok((StatusCode::CREATED, Json(Registered { id })))
 }
-
-/// クエリの実行枠が空くのを待つ時間（秒）。
-const QUERY_SLOT_WAIT_SECONDS: u64 = 5;
 
 /// 実行するもの。
 struct Execute {
@@ -521,7 +498,7 @@ async fn execute(
         None => None,
     };
     let previewing = preview.is_some();
-    // 回答だけの文は、LLMを待つ間、クエリの実行枠を持ち続けない
+    // 回答だけの文は、LLMを待つ間、クエリの実行枠を持ち続けない（回答は、DBを使う間だけ自分で枠を取る。`answer::run`）
     let _slots = slots.filter(|_| reading);
     // 回答だけの文では、リクエストのトランザクションを開かない（回答は自分の短いトランザクションで読む。LLMを待つ間、
     // DBの接続を持ち続けないため）
