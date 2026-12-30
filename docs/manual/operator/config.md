@@ -254,6 +254,12 @@ secret_access_key_file = "s3-secret-access-key"
 | `key_requests_per_minute` | 60 | キーごとの1分あたりの回答の回数 |
 | `visitor_requests_per_minute` | 10 | 訪問者ごとの1分あたりの回数 |
 | `visitor_requests_per_day` | 100 | 訪問者ごとの1日あたりの回数 |
+| `max_concurrent_answers_per_workspace` | 16 | ワークスペースごとの同時に進める回答の数 |
+| `max_concurrent_answers` | 64 | サーバーのプロセスごとの同時に進める回答の数 |
+
+同時に進める回答には、LLM の応答を待っている分も数えます。超えた質問は、待たせずに `ANSWER_BUSY` で断ります。ワークスペースのある組織が2つ以上あるときは、1つの組織が同時に進められる回答は `max_concurrent_answers` の4分の3までです。
+
+回答も、記事や設定を DB から読む間は [配信APIのクエリ](#配信apidelivery) と同じ枠を使います（LLM や埋め込みを待つ間は使いません）。
 
 ## 外部への送信（`[egress]`）
 

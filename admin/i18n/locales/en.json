@@ -1625,6 +1625,7 @@
       "LOCALE_NOT_SUPPORTED": "This locale is not one of the template's locales.",
       "ANSWER_UNAVAILABLE": "No chat model is configured, so answers are not available ([llm] chat_model in the server config).",
       "LLM_UNAVAILABLE": "The LLM could not be reached. Try again later.",
+      "ANSWER_BUSY": "Too many questions are being answered. Try again shortly.",
       "INTERNAL_ERROR": "An error occurred on the server."
     }
   },

@@ -1625,6 +1625,7 @@
       "LOCALE_NOT_SUPPORTED": "このロケールは、テンプレートのロケールではありません。",
       "ANSWER_UNAVAILABLE": "回答の生成のモデルが設定されていないため、回答できません（サーバーの設定ファイルの [llm] chat_model）。",
       "LLM_UNAVAILABLE": "LLMを呼べませんでした。時間をおいて試してください。",
+      "ANSWER_BUSY": "混み合っています。少し待ってから試してください。",
       "INTERNAL_ERROR": "サーバーでエラーが起きました。"
     }
   },

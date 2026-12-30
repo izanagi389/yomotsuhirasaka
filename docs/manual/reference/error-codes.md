@@ -235,6 +235,7 @@
 | `ANSWER_UNAVAILABLE` | 回答の生成のモデルが設定されていません（`[llm] chat_model`） |
 | `ANSWER_BUDGET_EXHAUSTED` | 訪問者向けの回答の予算が尽きています |
 | `LLM_UNAVAILABLE` | LLM を呼べませんでした。時間をおいて送り直します |
+| `ANSWER_BUSY` | 同時に進める回答か、同時に実行するクエリが上限に達しています。回答の生成の LLM は呼んでいません。少し待って送り直します |
 | `INTERNAL_ERROR` | サーバーで問題が起きました |
 
 回答の最終判定（`status`）はエラーではありません。`ANSWERED`（回答）、`NO_INFORMATION`（記事に答えがない）、`VIOLATION_DETECTED`（本文の途中で規則が破られたので、最終の本文に差し替えた）の3つです。

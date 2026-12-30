@@ -1,4 +1,4 @@
-<!-- source-sha256: 04d99741550442d400dc0efc68948ea25609bf502df108d30eb1c3de0fb0f3b6 -->
+<!-- source-sha256: 188c2bb5e8c3364ffc7df1c9118154041f1a22df6f2c78b1fd9927f2ac431389 -->
 # Configuration file
 
 This is the TOML file that `yomi-server init` creates (`./data/yomi/config.toml` with the official Docker Compose). The server does not start if the file has an unknown item. Restart the server after changing it.
@@ -255,6 +255,12 @@ With `shared_cache = true`, responses to registered queries that were run with a
 | `key_requests_per_minute` | 60 | Answers per minute for one key |
 | `visitor_requests_per_minute` | 10 | Answers per minute for one visitor |
 | `visitor_requests_per_day` | 100 | Answers per day for one visitor |
+| `max_concurrent_answers_per_workspace` | 16 | Number of answers in progress at the same time for one workspace |
+| `max_concurrent_answers` | 64 | Number of answers in progress at the same time in one server process |
+
+Answers that are waiting for the LLM count as in progress. Questions over the limit are refused at once with `ANSWER_BUSY`. When two or more organizations have workspaces, one organization can have at most three quarters of `max_concurrent_answers` in progress at the same time.
+
+While an answer reads entries and settings from the database, it also uses the same slots as [delivery API queries](#delivery-api-delivery). It does not use them while it waits for the LLM or for embeddings.
 
 ## Outbound traffic (`[egress]`)
 

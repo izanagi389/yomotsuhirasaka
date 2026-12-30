@@ -513,28 +513,45 @@ pub async fn query_embedding(
     Transaction<'static, Postgres>,
     Result<Option<QueryEmbedding>>,
 )> {
-    if masked.trim().is_empty() {
-        return Ok((tx, Ok(None)));
-    }
-    let serving = super::switch::serving(services.embedding, &mut tx).await?;
-    let setup = match (serving, services.egress) {
-        (Some(c), Some(e)) => super::vector_schema(&mut *tx).await?.map(|_| (c, e)),
-        _ => None,
-    };
-    let Some((llm_config, egress)) = setup else {
+    let Some(model) = query_model(services, &mut tx, masked).await? else {
         return Ok((tx, Ok(None)));
     };
     tx.rollback().await?;
-    let embedding = query_vector(services, workspace_id, &llm_config, egress, masked)
-        .await
-        .map(|vector| {
-            vector.map(|vector| QueryEmbedding {
-                vector,
-                model: (llm_config.embedding_model, llm_config.embedding_dimensions),
-            })
-        });
+    let embedding = embed_query(services, workspace_id, model, masked).await;
     let tx = crate::workspace_db::begin_owned(services.pool, db).await?;
     Ok((tx, embedding))
+}
+
+/// 検索語の埋め込みに使うモデル（ベクトル検索を使わない設定なら None）。
+pub async fn query_model(
+    services: &Services<'_>,
+    tx: &mut Transaction<'static, Postgres>,
+    masked: &str,
+) -> Result<Option<LlmConfig>> {
+    if masked.trim().is_empty() || services.egress.is_none() {
+        return Ok(None);
+    }
+    let Some(model) = super::switch::serving(services.embedding, tx).await? else {
+        return Ok(None);
+    };
+    Ok(super::vector_schema(&mut **tx).await?.map(|_| model))
+}
+
+/// 検索語の埋め込みを作る（モデルは [`query_model`]）。外部の応答を待つので、トランザクションを持たずに呼ぶ。
+pub async fn embed_query(
+    services: &Services<'_>,
+    workspace_id: Uuid,
+    model: LlmConfig,
+    masked: &str,
+) -> Result<Option<QueryEmbedding>> {
+    let Some(egress) = services.egress else {
+        return Ok(None);
+    };
+    let vector = query_vector(services, workspace_id, &model, egress, masked).await?;
+    Ok(vector.map(|vector| QueryEmbedding {
+        vector,
+        model: (model.embedding_model, model.embedding_dimensions),
+    }))
 }
 
 /// 検索語の埋め込み（キャッシュになければ、予算の範囲で作る）。予算が尽きていれば None。

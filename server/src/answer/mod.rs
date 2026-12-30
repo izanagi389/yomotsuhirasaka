@@ -9,6 +9,9 @@
 //!    足りなければLLMを呼ばずに予算切れ（INV-QA-05）。呼んだ後、使用量（なければ見積もり）で精算する。
 //! 5. LLMの回答を `check` で検査しながら返す（宣言の確認・長さの打ち切り・引用の照合。INV-QA-01, 04, 13）。
 //!
+//! 同時に進める回答の枠（[`slots`]）は、1 と 2 の間で取り、終わるまで持つ。空いていなければ断る。DBを読む間は配信の
+//! クエリの実行枠も取り、埋め込みとLLMを待つ間は返す（`read_slot`）。
+//!
 //! 質問文と回答の本文はログに出さない（原則7）。ログに残すのは、規則違反の種類だけ。
 
 pub mod cache;
@@ -20,10 +23,12 @@ pub(crate) mod prompt;
 pub mod reembed;
 pub mod refuse;
 pub mod settings;
+pub mod slots;
 pub mod urls;
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Result;
 use tokio::sync::mpsc;
@@ -32,9 +37,10 @@ use uuid::Uuid;
 use self::check::{Checker, Step, Verdict};
 use crate::audit;
 use crate::budget::{self, Direction, Kind, Reservation, Reserved};
+use crate::config::LlmConfig;
 use crate::content::freshness;
 use crate::content::unpublish_schedule::not_ended;
-use crate::http::AppState;
+use crate::http::{AppState, QuerySlot};
 use crate::llm::{Llm, LlmError};
 use crate::schema::manifest::Manifest;
 use crate::search::query::{self as search, Fragment};
@@ -109,6 +115,8 @@ pub enum Refusal {
     LlmUnavailable,
     /// ワークスペースが答えないと決めた質問（拒否する語・組み込みの種類。INV-QA-16）。
     QuestionRefused,
+    /// 同時に進める回答の数か、DBの実行枠が上限に達している。
+    Busy,
     Internal,
 }
 
@@ -122,6 +130,7 @@ impl Refusal {
             Self::BudgetExhausted => "ANSWER_BUDGET_EXHAUSTED",
             Self::LlmUnavailable => "LLM_UNAVAILABLE",
             Self::QuestionRefused => "QUESTION_REFUSED",
+            Self::Busy => "ANSWER_BUSY",
             Self::Internal => "INTERNAL_ERROR",
         }
     }
@@ -135,6 +144,7 @@ impl Refusal {
             Self::BudgetExhausted => "The answer budget of this workspace is used up.",
             Self::LlmUnavailable => "The language model could not be reached. Try again later.",
             Self::QuestionRefused => "This workspace does not answer this question.",
+            Self::Busy => "Too many questions are being answered. Try again shortly.",
             Self::Internal => "internal error",
         }
     }
@@ -198,14 +208,15 @@ pub fn start(app: AppState, req: Request) -> mpsc::Receiver<Result<Event, Refusa
     let (tx, rx) = mpsc::channel(64);
     tokio::spawn(async move {
         if let Err(refusal) = run(&app, &req, &tx).await {
-            // 断った依頼は、日ごとの件数だけを残す（質問文は残さない）
-            let outcome = if refusal == Refusal::QuestionRefused {
-                log::Outcome::Refused
-            } else {
-                log::Outcome::Error
-            };
-            note(&app, &req, outcome, None).await;
-            let _ = tx.send(Err(refusal)).await;
+            // 断った依頼は、日ごとの件数だけを残す（質問文は残さない）。混み合って断った分は、DBを使わないように数えない
+            match refusal {
+                Refusal::Busy => {
+                    tracing::warn!(workspace = %req.workspace_id, "answer refused: too many answers or queries in progress");
+                }
+                Refusal::QuestionRefused => note(&app, &req, log::Outcome::Refused, None).await,
+                _ => note(&app, &req, log::Outcome::Error, None).await,
+            }
+            send(&tx, Err(refusal)).await;
         }
     });
     rx
@@ -287,6 +298,23 @@ fn internal(e: anyhow::Error) -> Refusal {
 
 type Out = mpsc::Sender<Result<Event, Refusal>>;
 
+/// 受け取る側がイベントを受け取るのを待つ時間の上限。受け取らない相手に、回答の枠を持たせ続けない。
+const SEND_WAIT: Duration = Duration::from_secs(10);
+
+/// イベントを送る。受け取る側がいないか、[`SEND_WAIT`] の間受け取らなければ false。
+async fn send(out: &Out, event: Result<Event, Refusal>) -> bool {
+    matches!(
+        tokio::time::timeout(SEND_WAIT, out.send(event)).await,
+        Ok(Ok(()))
+    )
+}
+
+/// DBを読む間だけ持つ、配信のクエリの実行枠（接続のプールは全体で共有。回答だけで使い切らせない）。
+/// 外部の応答や受け取る側を待つ前に、必ず返す。
+async fn read_slot(app: &AppState, req: &Request) -> Result<QuerySlot, Refusal> {
+    app.query_slot(&req.db).await.ok_or(Refusal::Busy)
+}
+
 async fn run(app: &AppState, req: &Request, out: &Out) -> Result<(), Refusal> {
     let question = req.question.trim();
     if question.is_empty() {
@@ -299,6 +327,8 @@ async fn run(app: &AppState, req: &Request, out: &Out) -> Result<(), Refusal> {
     let Some(locale) = req.manifest.locales.iter().find(|l| **l == req.locale) else {
         return Err(Refusal::LocaleNotSupported);
     };
+    let _answer_slot = app.answer_slots.try_acquire(&req.db).ok_or(Refusal::Busy)?;
+    let reading = read_slot(app, req).await?;
     // 答えない質問（拒否する語・組み込みの種類）。検索・埋め込み・LLM・回答キャッシュのどれよりも前に照合する
     if load_refusal(app, req)
         .await
@@ -346,28 +376,33 @@ async fn run(app: &AppState, req: &Request, out: &Out) -> Result<(), Refusal> {
         None
     };
     if let Some(hit) = hit {
-        let _ = out
-            .send(Ok(Event::Verdict {
+        drop(reading);
+        send(
+            out,
+            Ok(Event::Verdict {
                 answerable: true,
                 sources: hit.sources.clone(),
-            }))
-            .await;
+            }),
+        )
+        .await;
         if req.streaming {
-            let _ = out.send(Ok(Event::Delta(hit.text.clone()))).await;
+            send(out, Ok(Event::Delta(hit.text.clone()))).await;
         }
         note(app, req, log::Outcome::Answered, None).await;
-        let _ = out
-            .send(Ok(Event::Final(Answer {
+        send(
+            out,
+            Ok(Event::Final(Answer {
                 status: Status::Answered,
                 text: hit.text,
                 truncated: hit.truncated,
                 sources: hit.sources,
                 cached: true,
-            })))
-            .await;
+            })),
+        )
+        .await;
         return Ok(());
     }
-    let grounds = grounds(app, req, &masked).await.map_err(internal)?;
+    let (grounds, reading) = grounds(app, req, &masked, reading, out).await?;
     let mut trace = req.test.as_ref().map(|_| Trace {
         masked_question: masked.clone(),
         fragments: grounds
@@ -391,12 +426,15 @@ async fn run(app: &AppState, req: &Request, out: &Out) -> Result<(), Refusal> {
     });
     if grounds.fragments.is_empty() {
         // 根拠がなければ、LLMを呼ばない（予算も使わない）
-        let _ = out
-            .send(Ok(Event::Verdict {
+        drop(reading);
+        send(
+            out,
+            Ok(Event::Verdict {
                 answerable: false,
                 sources: Vec::new(),
-            }))
-            .await;
+            }),
+        )
+        .await;
         note(
             app,
             req,
@@ -405,9 +443,9 @@ async fn run(app: &AppState, req: &Request, out: &Out) -> Result<(), Refusal> {
         )
         .await;
         if let Some(t) = trace {
-            let _ = out.send(Ok(Event::Trace(Box::new(t)))).await;
+            send(out, Ok(Event::Trace(Box::new(t)))).await;
         }
-        let _ = out.send(Ok(Event::Final(grounds.no_information()))).await;
+        send(out, Ok(Event::Final(grounds.no_information()))).await;
         return Ok(());
     }
     let fragments: Vec<prompt::PromptFragment> = grounds
@@ -427,12 +465,23 @@ async fn run(app: &AppState, req: &Request, out: &Out) -> Result<(), Refusal> {
 
     let pool = &app.pool;
     let ws = req.workspace_id;
+    // 訪問者が離れていたら、お金のかかる呼び出しをしない
+    if out.is_closed() {
+        return Ok(());
+    }
     let (input, output) = reserve(app, ws, input_estimate).await?;
+    drop(reading);
     let llm = Llm::new(egress.clone(), llm_config.clone());
-    let mut stream = match llm
-        .chat_stream(&model, &messages, MAX_OUTPUT_TOKENS, Some(TEMPERATURE))
-        .await
-    {
+    let call = llm.chat_stream(&model, &messages, MAX_OUTPUT_TOKENS, Some(TEMPERATURE));
+    let called = tokio::select! {
+        called = call => called,
+        () = out.closed() => {
+            // 訪問者が離れた。呼び出しは届いているかもしれないので、多めに数える（Q138）
+            settle(pool, &input, input_estimate, &output, i64::from(MAX_OUTPUT_TOKENS)).await;
+            return Ok(());
+        }
+    };
+    let mut stream = match called {
         Ok(s) => s,
         Err(e) => {
             let charged = if budget::not_charged(e) {
@@ -465,8 +514,17 @@ async fn run(app: &AppState, req: &Request, out: &Out) -> Result<(), Refusal> {
     let mut failure = None;
     // LLMの応答を終わりまで読んだか（途中でやめたら、相手は出力を作り続けたかもしれない）
     let mut completed = false;
+    // 訪問者が離れたか、受け取らなくなったか（この後は何も送らない）
+    let mut left = false;
     'read: loop {
-        let text = match stream.next_text().await {
+        let next = tokio::select! {
+            next = stream.next_text() => next,
+            () = out.closed() => {
+                left = true;
+                break;
+            }
+        };
+        let text = match next {
             Ok(Some(t)) => t,
             Ok(None) => {
                 completed = true;
@@ -485,7 +543,8 @@ async fn run(app: &AppState, req: &Request, out: &Out) -> Result<(), Refusal> {
         for step in checker.push(&text) {
             note_declaration(trace.as_mut(), &step);
             if !send_step(&grounds, req.streaming, out, step, &mut refused).await {
-                // 受け取る側がいない（訪問者が離れた）。読むのをやめる
+                // 読むのをやめる
+                left = true;
                 break 'read;
             }
         }
@@ -513,8 +572,11 @@ async fn run(app: &AppState, req: &Request, out: &Out) -> Result<(), Refusal> {
 
     let (rest, verdict) = checker.finish();
     for step in rest {
+        if left {
+            break;
+        }
         note_declaration(trace.as_mut(), &step);
-        send_step(&grounds, req.streaming, out, step, &mut refused).await;
+        left = !send_step(&grounds, req.streaming, out, step, &mut refused).await;
     }
     let answer = match verdict {
         Verdict::NoInformation => grounds.no_information(),
@@ -563,10 +625,14 @@ async fn run(app: &AppState, req: &Request, out: &Out) -> Result<(), Refusal> {
     } else {
         note(app, req, log::Outcome::Answered, None).await;
     }
-    if let Some(t) = trace {
-        let _ = out.send(Ok(Event::Trace(Box::new(t)))).await;
+    // 受け取らなくなった相手には、途中までの本文を終わったものとして見せない
+    if left {
+        return Ok(());
     }
-    let _ = out.send(Ok(Event::Final(answer))).await;
+    if let Some(t) = trace {
+        send(out, Ok(Event::Trace(Box::new(t)))).await;
+    }
+    send(out, Ok(Event::Final(answer))).await;
     Ok(())
 }
 
@@ -620,7 +686,7 @@ async fn send_step(
         Step::Delta(text) if streaming => Event::Delta(text),
         Step::Delta(_) | Step::Full => return true,
     };
-    out.send(Ok(event)).await.is_ok()
+    send(out, Ok(event)).await
 }
 
 fn log_llm_error(e: LlmError) {
@@ -704,12 +770,18 @@ fn fragment_text(f: &Fragment) -> String {
     }
 }
 
-/// 根拠の断片と出典の情報を、読み取りのトランザクションで集める（LLMを呼ぶ前に閉じる）。
-async fn grounds(app: &AppState, req: &Request, masked: &str) -> Result<Grounds> {
+/// 根拠の断片と出典の情報を集める。受け取った実行枠は埋め込みを待つ間は返し、取り直したものを一緒に返す。
+async fn grounds(
+    app: &AppState,
+    req: &Request,
+    masked: &str,
+    reading: QuerySlot,
+    out: &Out,
+) -> Result<(Grounds, QuerySlot), Refusal> {
     let setup =
         crate::workspace_llm::embedding(&app.pool, &app.keys, &app.config, req.workspace_id)
-            .await?;
-    let tx = workspace_db::begin_owned(&app.pool, &req.db).await?;
+            .await
+            .map_err(internal)?;
     let services = search::Services {
         pool: &app.pool,
         config: &app.config,
@@ -718,11 +790,49 @@ async fn grounds(app: &AppState, req: &Request, masked: &str) -> Result<Grounds>
         cache: &app.search_cache,
         query_budget: Kind::VisitorEmbedding,
     };
-    let (mut tx, embedding) =
-        search::query_embedding(&services, &req.db, tx, req.workspace_id, masked).await?;
-    let embedding = embedding?;
+    let model = embedding_model(app, req, &services, masked)
+        .await
+        .map_err(internal)?;
+    drop(reading);
+    let embedding = match model {
+        // 訪問者が離れていたら、埋め込みを作らない（続きも、回答の前にやめる）
+        Some(_) if out.is_closed() => None,
+        Some(model) => search::embed_query(&services, req.workspace_id, model, masked)
+            .await
+            .map_err(internal)?,
+        None => None,
+    };
+    let reading = read_slot(app, req).await?;
+    let grounds = read_grounds(app, req, &services, masked, embedding)
+        .await
+        .map_err(internal)?;
+    Ok((grounds, reading))
+}
+
+/// 質問文の埋め込みに使うモデル（自分の短いトランザクションで）。
+async fn embedding_model(
+    app: &AppState,
+    req: &Request,
+    services: &search::Services<'_>,
+    masked: &str,
+) -> Result<Option<LlmConfig>> {
+    let mut tx = workspace_db::begin_owned(&app.pool, &req.db).await?;
+    let model = search::query_model(services, &mut tx, masked).await?;
+    tx.commit().await?;
+    Ok(model)
+}
+
+/// 根拠の断片と出典の情報を、1つの読み取りのトランザクションで読む（LLMを呼ぶ前に閉じる）。
+async fn read_grounds(
+    app: &AppState,
+    req: &Request,
+    services: &search::Services<'_>,
+    masked: &str,
+    embedding: Option<search::QueryEmbedding>,
+) -> Result<Grounds> {
+    let mut tx = workspace_db::begin_owned(&app.pool, &req.db).await?;
     let fragments = search::fragments(
-        &services,
+        services,
         &mut tx,
         &req.manifest,
         masked,
