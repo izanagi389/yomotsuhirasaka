@@ -10,6 +10,10 @@ export interface OwnOrganization {
   isAdmin: boolean;
   /** 組織の接続先（IdP）が設定されているか。 */
   ssoEnabled: boolean;
+  /** SSO必須のために、今のログインでは届かないか（`isAdmin` も偽になる）。 */
+  ssoSignInRequired: boolean;
+  /** SSO必須の、期限内の例外に指定されているか。`ssoSignInRequired` なら、パスキーで確かめれば届く。 */
+  ssoExempt: boolean;
 }
 
 /** 組織の上限（null は上限なし）。予算は月ごとのトークン数、メディアはバイト。 */

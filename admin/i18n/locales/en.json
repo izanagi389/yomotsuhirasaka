@@ -56,7 +56,26 @@
     "asMember": "Accept the invitation as {email}.",
     "asNew": "Choose a password to create your account.",
     "accept": "Accept",
-    "done": "You accepted the invitation."
+    "done": "You accepted the invitation.",
+    "ssoRequired": "This organization requires signing in through its single sign-on.",
+    "newWithSso": "Sign in with your organization account to accept. Its email address must match the invitation.",
+    "existingAccount": "If you already have an account in this CMS, sign in first.",
+    "linkHelp": "Sign in with your organization account as well. It is linked to {email} and the invitation is accepted. After that, sign in through your organization's single sign-on to use this organization.",
+    "linkAndAccept": "Link your organization account and accept",
+    "exempt": "You are exempt from the single sign-on requirement. Confirm with your registered passkey to accept.",
+    "acceptWithPasskey": "Confirm with a passkey and accept",
+    "ssoUnavailable": "This link cannot be used with the organization's single sign-on. Ask the person who invited you to send a new invitation.",
+    "reopen": "Open the invitation link again by pasting it into this tab's address bar. The link information is not stored on this page.",
+    "otherTab": "You signed in from another tab. Sign in here as well to accept the invitation.",
+    "signIn": "Sign in and continue"
+  },
+  "ssoNotice": {
+    "title": "\"{name}\" requires single sign-on",
+    "signIn": "Sign in through the organization's single sign-on to use it. You will be signed out of your current session.",
+    "link": "First link your organization account to this account. Then sign in through the organization's single sign-on to use it.",
+    "exempt": "You are exempt. Confirm with a passkey registered in this CMS to use it.",
+    "registerPasskey": "If you have not registered a passkey yet",
+    "linkAgain": "Cannot sign in? Link your account again"
   },
   "workspaces": {
     "title": "Workspaces",
@@ -983,8 +1002,8 @@
       "not_registered": "This account cannot be used here yet. Accept an invitation, or sign in and link the account first.",
       "email_not_verified": "Your email address is not verified at the identity provider.",
       "email_mismatch": "The identity provider's email address does not match the invitation.",
-      "domain_not_assigned": "Accounts with this email domain cannot be created through this organization's single sign-on. Open the invitation link and accept it by choosing a password.",
-      "account_exists": "An account with this email address already exists. Sign in, accept the invitation, and then link the account.",
+      "domain_not_assigned": "Accounts with this email domain cannot be created through this organization's single sign-on. Open the invitation link again and accept it by choosing a password. If the organization does not allow passwords, contact the person who invited you.",
+      "account_exists": "An account with this email address already exists. Sign in, then open the invitation link again to accept it.",
       "already_linked": "This identity provider account is already linked to someone else, or you already linked an account from this provider.",
       "invitation_invalid": "The invitation is invalid or has expired.",
       "identity_mismatch": "The identity provider account does not match the signed-in account.",
@@ -994,7 +1013,7 @@
       "organization_sso_required": "This organization requires signing in through its single sign-on."
     },
     "organizationAccept": "Accept with your organization's single sign-on",
-    "organizationAcceptHelp": "The email address of your organization account must match the invitation. If this does not work, open the invitation link again and accept it with a password."
+    "organizationAcceptHelp": "The email address of your organization account must match the invitation. If this does not work, open the invitation link again."
   },
   "corrections": {
     "note": "Correction note",

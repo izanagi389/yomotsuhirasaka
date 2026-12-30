@@ -31,7 +31,15 @@ const workspaceName = (id: string) => workspaces.value?.find((w) => w.id === id)
 // デプロイ先に選べる組織（サーバー管理者はすべて、ほかの人は自分が管理者の組織）
 const { data: organizations, error: organizationsError } = await useManagedOrganizations();
 const organizationName = (id: string) => organizations.value?.find((o) => o.id === id)?.name ?? id;
-const organizationId = ref(organizations.value?.[0]?.id ?? "");
+const organizationId = ref("");
+// 一覧は後から変わることがある（SSO必須の例外の人が、この画面でパスキーで確かめたときなど）ので、選んだ組織がなければ先頭にする
+watch(
+  organizations,
+  (list) => {
+    if (!list?.some((o) => o.id === organizationId.value)) organizationId.value = list?.[0]?.id ?? "";
+  },
+  { immediate: true },
+);
 
 // 範囲ごとの有効な日数の上限と、選んだときに縮める日数（サーバーも確かめる。auth/personal_tokens.rs の Lifetime）
 const MCP_DRAFT = "mcp-draft";
@@ -104,6 +112,8 @@ async function revoke() {
     <PageHeader :title="t('account.title')" />
     <AccountNav />
     <p class="text-muted-foreground">{{ t("account.tokens.help") }}</p>
+    <!-- 届かない組織のワークスペースは、下の一覧に出ない -->
+    <SsoRequiredNotice />
     <form class="grid gap-3 rounded-md border p-4" @submit.prevent="create">
       <div class="grid gap-3 sm:grid-cols-2">
         <div class="grid gap-2">

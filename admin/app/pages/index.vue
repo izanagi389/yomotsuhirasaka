@@ -10,7 +10,7 @@ import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/ca
 const { t } = useI18n();
 const { me } = useAuth();
 const { data: all, error } = await useWorkspaces();
-const { organizations, error: organizationsError, current: organization, selectable, canCreate, select } = await useOrganizationScope();
+const { organizations, allClosed, error: organizationsError, current: organization, selectable, canCreate, select } = await useOrganizationScope();
 const workspaces = computed(() => (selectable.value ? all.value?.filter((w) => w.organizationId === organization.value?.id) : all.value));
 // 組織の管理者に見えるのは、自分にロールのあるワークスペースだけ。組織のすべてのワークスペースは、組織の設定にある
 const emptyHelp = computed(() => {
@@ -37,7 +37,8 @@ async function created(w: { id: string; name: string; organizationId: string }) 
       </template>
     </PageHeader>
     <FormError :error="error ?? organizationsError" />
-    <EmptyState v-if="workspaces && workspaces.length === 0" :title="t(selectable ? 'workspaces.emptyInOrganization' : 'workspaces.empty')" :description="emptyHelp">
+    <SsoRequiredNotice />
+    <EmptyState v-if="workspaces && workspaces.length === 0 && !allClosed" :title="t(selectable ? 'workspaces.emptyInOrganization' : 'workspaces.empty')" :description="emptyHelp">
       <div class="flex flex-wrap justify-center gap-2">
         <Button v-if="canCreate" @click="createOpen = true"><Plus class="size-4" />{{ t("workspaces.new") }}</Button>
         <Button v-if="canCreate && !me?.isServerAdmin" as-child variant="outline">
