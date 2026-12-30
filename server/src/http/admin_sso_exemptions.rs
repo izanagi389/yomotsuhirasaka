@@ -2,7 +2,7 @@
 //!
 //! | メソッド | パス | 内容 | 誰が |
 //! |---|---|---|---|
-//! | GET | /api/admin/organizations/{org}/sso-exemptions | 期限内の例外の一覧と、既定・最長の日数 | サーバー管理者・その組織の管理者（多要素認証） |
+//! | GET | /api/admin/organizations/{org}/sso-exemptions | 期限内の例外の一覧（最後に決めた人のIDを含む）と、既定・最長の日数 | サーバー管理者・その組織の管理者（多要素認証） |
 //! | PUT | /api/admin/organizations/{org}/sso-exemptions/{user} | 所属者を例外に指定する。指定済みなら期限を変える | 組織の入口でログインしパスキーで確かめた管理者と、サーバー管理者（再認証） |
 //! | DELETE | /api/admin/organizations/{org}/sso-exemptions/{user} | 指定を取り消す | 同上 |
 //!

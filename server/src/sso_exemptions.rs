@@ -33,33 +33,54 @@ pub struct Exemption {
     /// CMS側のパスキーを登録しているか（なければ、登録するまで届かない）。
     pub has_passkey: bool,
     pub designated_at: String,
+    /// 最後に決めた人（指定・延長・短縮した人か、例外に指定して招待した人）。記録がなければ None。
+    /// 所属者でないサーバー管理者のこともあるので、メールアドレスは返さない（INV-TEN-04 と同じ考え方）。
+    pub designated_by: Option<Uuid>,
     pub expires_at: String,
 }
 
+type ExemptionRow = (
+    Uuid,
+    String,
+    Option<String>,
+    bool,
+    String,
+    Option<Uuid>,
+    String,
+);
+
 /// 組織の、期限内の例外の一覧（期限の近い順）。
 pub async fn list(executor: impl PgExecutor<'_>, organization: Uuid) -> Result<Vec<Exemption>> {
-    let rows: Vec<(Uuid, String, Option<String>, bool, String, String)> =
-        sqlx::query_as(crate::sql!(
-            "SELECT e.user_id, u.email, u.display_name,
+    let rows: Vec<ExemptionRow> = sqlx::query_as(crate::sql!(
+        "SELECT e.user_id, u.email, u.display_name,
                 EXISTS (SELECT 1 FROM yomi.passkeys pk WHERE pk.user_id = u.id),
-                to_char(e.designated_at AT TIME ZONE 'UTC', {RFC3339}),
+                to_char(e.designated_at AT TIME ZONE 'UTC', {RFC3339}), e.designated_by,
                 to_char(e.expires_at AT TIME ZONE 'UTC', {RFC3339})
          FROM yomi.sso_exemptions e JOIN yomi.users u ON u.id = e.user_id
          WHERE e.organization_id = $1 AND e.expires_at > now()
          ORDER BY e.expires_at, e.user_id"
-        ))
-        .bind(organization)
-        .fetch_all(executor)
-        .await?;
+    ))
+    .bind(organization)
+    .fetch_all(executor)
+    .await?;
     Ok(rows
         .into_iter()
         .map(
-            |(user_id, email, display_name, has_passkey, designated_at, expires_at)| Exemption {
+            |(
                 user_id,
                 email,
                 display_name,
                 has_passkey,
                 designated_at,
+                designated_by,
+                expires_at,
+            )| Exemption {
+                user_id,
+                email,
+                display_name,
+                has_passkey,
+                designated_at,
+                designated_by,
                 expires_at,
             },
         )
@@ -79,7 +100,7 @@ pub enum Rejected {
     SessionEnded,
 }
 
-/// 例外に指定する。期限内の指定があれば、期限だけを変える（延長と短縮）。`expires_at` は RFC 3339 の時刻。
+/// 例外に指定する。期限内の指定があれば、期限と決めた人だけを変える（延長と短縮）。`expires_at` は RFC 3339 の時刻。
 pub async fn set(
     pool: &PgPool,
     organization: Uuid,
@@ -96,9 +117,10 @@ pub async fn set(
     }
     // 所属しているかは外部キーで確かめる（組織から外す操作と同時でも、外れた人の指定を残さない）
     let written = sqlx::query(
-        "INSERT INTO yomi.sso_exemptions AS e (organization_id, user_id, designated_at, expires_at)
-         VALUES ($1, $2, clock_timestamp(), $3::timestamptz)
+        "INSERT INTO yomi.sso_exemptions AS e (organization_id, user_id, designated_at, expires_at, designated_by)
+         VALUES ($1, $2, clock_timestamp(), $3::timestamptz, $4)
          ON CONFLICT (organization_id, user_id) DO UPDATE SET
+             designated_by = EXCLUDED.designated_by,
              expires_at = EXCLUDED.expires_at,
              designated_at = CASE WHEN e.expires_at > clock_timestamp() THEN e.designated_at
                                   ELSE EXCLUDED.designated_at END",
@@ -106,6 +128,7 @@ pub async fn set(
     .bind(organization)
     .bind(user)
     .bind(expires_at)
+    .bind(actor.user_id)
     .execute(&mut *tx)
     .await;
     match written {
@@ -153,14 +176,13 @@ pub async fn apply_invitation(conn: &mut PgConnection, invitation: Uuid, user: U
     let (organization, invited_by, expires_at): (Uuid, Option<Uuid>, String) =
         sqlx::query_as(crate::sql!(
             "WITH designated AS (
-                 INSERT INTO yomi.sso_exemptions (organization_id, user_id, designated_at, expires_at)
-                 SELECT organization_id, $2, clock_timestamp(), sso_exempt_until
+                 INSERT INTO yomi.sso_exemptions (organization_id, user_id, designated_at, expires_at, designated_by)
+                 SELECT organization_id, $2, clock_timestamp(), sso_exempt_until, invited_by
                  FROM yomi.invitations WHERE id = $1
-                 RETURNING organization_id, expires_at
+                 RETURNING organization_id, expires_at, designated_by
              )
-             SELECT d.organization_id, i.invited_by,
-                    to_char(d.expires_at AT TIME ZONE 'UTC', {RFC3339})
-             FROM designated d JOIN yomi.invitations i ON i.id = $1"
+             SELECT organization_id, designated_by, to_char(expires_at AT TIME ZONE 'UTC', {RFC3339})
+             FROM designated"
         ))
         .bind(invitation)
         .bind(user)
