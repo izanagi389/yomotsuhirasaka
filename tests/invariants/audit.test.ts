@@ -1,7 +1,7 @@
 // 監査ログと通知の約束: INV-AUD-01, 02, 03, 04, 05, 06, 07, 08
 
 import { randomBytes } from "node:crypto";
-import { expect } from "vitest";
+import { expect, onTestFinished } from "vitest";
 import { inv } from "./support/inv.js";
 import { asSession, driver, type AuditActionKind, type AuditEntry, type Session } from "./support/driver.js";
 import { expectRejected, expectSuccess, expectTextNotLeaked } from "./support/assert.js";
@@ -99,7 +99,9 @@ inv("inv_aud_03", "ワークスペースの管理者は、他のワークスペ�
   try {
     // A の書き出し先（Webhook）を先に作っておく
     await yomi.reauthenticate(a.adminSession, a.admin);
-    await yomi.createAuditSink(a.adminSession, a.id, rc.url(env.harnessAllowedHost, "/aud03"));
+    const sink = await yomi.createAuditSink(a.adminSession, a.id, rc.url(env.harnessAllowedHost, "/aud03"));
+    // 書き出し先を残すと、サーバーは閉じた受け側へ送り直し続け、同じポートを使う後のテストに届いてしまう
+    onTestFinished(() => yomi.deleteAuditSink(a.adminSession, a.id, sink.id));
 
     // B の記録（APIキーの発行）と、インスタンス全体だけの記録（ワークスペースの作成）と、A の記録（対照）
     await yomi.reauthenticate(b.adminSession, b.admin);
@@ -314,7 +316,9 @@ inv("inv_aud_08", "ワークスペースの管理者への通知には、他の�
 
     // A のワークスペースの書き出し先（ワークスペースの管理者への通知の経路）
     await yomi.reauthenticate(a.adminSession, a.admin);
-    await yomi.createAuditSink(a.adminSession, a.id, rc.url(env.harnessAllowedHost, "/aud08"));
+    const sink = await yomi.createAuditSink(a.adminSession, a.id, rc.url(env.harnessAllowedHost, "/aud08"));
+    // 書き出し先を残すと、サーバーは閉じた受け側へ送り直し続け、同じポートを使う後のテストに届いてしまう
+    onTestFinished(() => yomi.deleteAuditSink(a.adminSession, a.id, sink.id));
 
     // B の事象: B の管理者が、B の所属者の多要素認証のリセットを発行する
     await yomi.reauthenticate(b.adminSession, b.admin);

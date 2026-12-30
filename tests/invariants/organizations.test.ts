@@ -5,7 +5,7 @@
 // 組織の管理者どうしは互いに信頼しない（13-security.md の脅威モデル）。拒否の確認には、必ず対照を付ける。
 
 import { randomBytes, randomUUID } from "node:crypto";
-import { expect } from "vitest";
+import { expect, onTestFinished } from "vitest";
 import { inv } from "./support/inv.js";
 import { asBearer, asSession, driver, type Session } from "./support/driver.js";
 import { expectNotLeaked, expectRefused, expectRejected, expectSuccess, expectTextNotLeaked } from "./support/assert.js";
@@ -545,7 +545,9 @@ inv(
       expect(server.outcome, `通知の設定のサーバーが起動しない:\n${server.output}`).toBe("ready");
       const s = server.client!;
       await yomi.reauthenticate(x.adminSession, x.admin);
-      await yomi.createOrganizationAuditSink(x.adminSession, x.id, rc.url(env.harnessAllowedHost, "/org09"));
+      const sink = await yomi.createOrganizationAuditSink(x.adminSession, x.id, rc.url(env.harnessAllowedHost, "/org09"));
+      // 書き出し先を残すと、サーバーは閉じた受け側へ送り直し続け、同じポートを使う後のテストに届いてしまう
+      onTestFinished(() => yomi.deleteOrganizationAuditSink(x.adminSession, x.id, sink.id));
 
       // Y の事象: Y のワークスペースのリセットの発行と、Y の所属者へのログイン失敗の急増
       await yomi.reauthenticate(y.ws.adminSession, y.ws.admin);

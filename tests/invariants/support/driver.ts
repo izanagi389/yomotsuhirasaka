@@ -954,6 +954,8 @@ export interface YomiClient {
   organizationNotificationsRaw(auth: Auth, organizationId: string): Promise<HttpResponse>;
   /** 組織の監査ログの書き出し先（Webhook）を作る（組織の管理者。必要な再認証は呼び出し側で済ませる）。 */
   createOrganizationAuditSink(session: Session, organizationId: string, url: string): Promise<{ id: string; secret: string }>;
+  /** 組織の監査ログの書き出し先を消す（後始末。必要な再認証は呼び出し側で済ませる）。成功しなければ失敗する。 */
+  deleteOrganizationAuditSink(session: Session, organizationId: string, sinkId: string): Promise<void>;
   /** 組織の管理者が、組織の所属者のパスワード・多要素認証のリセットを発行する（応答をそのまま返す）。 */
   issueOrganizationPasswordResetRaw(session: Session, organizationId: string, userId: string): Promise<HttpResponse>;
   issueOrganizationMfaResetRaw(session: Session, organizationId: string, userId: string): Promise<HttpResponse>;
@@ -1208,6 +1210,8 @@ export interface YomiClient {
   /** ワークスペースの監査ログの書き出し先（Webhook）を作る（M2）。 */
   createAuditSink(session: Session, workspaceId: string, url: string): Promise<{ id: string; secret: string }>;
   createAuditSinkRaw(auth: Auth, workspaceId: string, url: string): Promise<HttpResponse>;
+  /** ワークスペースの監査ログの書き出し先を消す（後始末）。成功しなければ失敗する。 */
+  deleteAuditSink(session: Session, workspaceId: string, sinkId: string): Promise<void>;
 
   // --- その他 ---
   /** 管理画面（SPA）の配信。 */

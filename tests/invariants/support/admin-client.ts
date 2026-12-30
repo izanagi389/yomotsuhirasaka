@@ -1808,6 +1808,12 @@ export function connectAdmin(baseUrl: string, todo: (what: string) => never): Yo
       if (typeof id !== "string" || typeof secret !== "string") throw new SetupError("組織の監査ログの書き出し先の読み取り", res);
       return { id, secret };
     },
+    async deleteOrganizationAuditSink(s: Session, organizationId: string, sinkId: string): Promise<void> {
+      ensure(
+        "組織の監査ログの書き出し先の削除",
+        await request("DELETE", `${ADMIN}/organizations/${organizationId}/audit-sinks/${sinkId}`, { auth: session(s) }),
+      );
+    },
     grantOwnWorkspaceRoleRaw: (auth: Auth, organizationId: string, workspaceId: string, role: WorkspaceRole) =>
       request("PUT", `${ADMIN}/organizations/${organizationId}/workspaces/${workspaceId}/members/me`, { auth, body: { role } }),
     issueOrganizationPasswordResetRaw: (s: Session, organizationId: string, userId: string) =>
@@ -1892,6 +1898,9 @@ export function connectAdmin(baseUrl: string, todo: (what: string) => never): Yo
       const { id, secret } = JSON.parse(res.text) as { id?: unknown; secret?: unknown };
       if (typeof id !== "string" || typeof secret !== "string") throw new SetupError("監査ログの書き出し先の読み取り", res);
       return { id, secret };
+    },
+    async deleteAuditSink(s: Session, workspaceId: string, sinkId: string): Promise<void> {
+      ensure("監査ログの書き出し先の削除", await request("DELETE", `${auditSinksPath(workspaceId)}/${sinkId}`, { auth: session(s) }));
     },
     readAuditLog: (s: Session, workspaceId: string | null) => allAuditEntries((before) => auditPageRaw(session(s), workspaceId, before)),
     readOrganizationAuditLog: (s: Session, organizationId: string) =>
