@@ -1,7 +1,10 @@
 <script setup lang="ts">
 // 組織のシングルサインオン（13-security.md「OIDC/SSO」の「組織の入口」、INV-ORG-08・12・13）。組織の管理者とサーバー管理者が使う。
+// SSO必須の間は、秘密の値の入れ替えだけができる（INV-ORG-17）。
 // 秘密の値は保存した後に読み出せないので、画面にも出さない。ドメインの割り当てはサーバー管理者だけ（「基本と上限」のタブ）。
+import OrganizationSsoExemptions from "~/components/admin/OrganizationSsoExemptions.vue";
 import OrganizationSsoForm from "~/components/admin/OrganizationSsoForm.vue";
+import OrganizationSsoRequired from "~/components/admin/OrganizationSsoRequired.vue";
 import { Button } from "@/components/ui/button";
 import type { OrganizationInfo, OrganizationOidc } from "~/utils/organization";
 
@@ -14,6 +17,9 @@ const { confirm } = useConfirm();
 const { me, refresh: refreshMe } = useAuth();
 const path = `/organizations/${props.organization.id}/oidc`;
 const { data, error } = useAsyncData(`organization-oidc:${props.organization.id}`, () => api.get<OrganizationOidc>(path));
+
+/** SSO必須か（読めるまでは null。接続先を変える操作は、必須でないとわかるまで出さない）。 */
+const required = ref<boolean | null>(null);
 
 const loginUrl = computed(() => new URL(router.resolve({ path: "/login", query: { org: props.organization.slug } }).href, window.location.origin).href);
 
@@ -98,8 +104,9 @@ async function remove() {
         <p class="text-muted-foreground" data-testid="sso-status">
           {{ data.connection ? t("organization.sso.configured", { at: formatDateTime(data.connection.updatedAt, locale) }) : t("organization.sso.notConfigured") }}
         </p>
-        <OrganizationSsoForm :connection="data.connection" :busy="busy" @save="save" />
-        <Button v-if="data.connection" type="button" variant="outline" class="w-fit text-destructive hover:text-destructive" :disabled="busy" @click="remove">
+        <OrganizationSsoForm :connection="data.connection" :busy="busy" :locked="!!data.connection && required !== false" @save="save" />
+        <p v-if="data.connection && required" class="text-muted-foreground" data-testid="sso-locked">{{ t("organization.ssoRequired.locked") }}</p>
+        <Button v-if="data.connection && required === false" type="button" variant="outline" class="w-fit text-destructive hover:text-destructive" :disabled="busy" @click="remove">
           {{ t("organization.sso.remove") }}
         </Button>
       </section>
@@ -109,6 +116,9 @@ async function remove() {
         <p class="text-muted-foreground">{{ t("organization.sso.loginUrlHelp") }}</p>
         <CopyValue :value="loginUrl" data-testid="sso-login-url" />
       </section>
+
+      <OrganizationSsoRequired v-if="data.connection" :key="data.connection.updatedAt" :organization="organization" @loaded="(v) => (required = v)" />
+      <OrganizationSsoExemptions :organization="organization" :connected="!!data.connection" />
 
       <section class="grid gap-2">
         <h2 class="text-base font-semibold">{{ t("organization.sso.whoTitle") }}</h2>

@@ -109,6 +109,35 @@ export interface OrganizationOidc {
   redirectUri: string;
 }
 
+/** GET・PUT /organizations/{org}/sso-required（SSO必須。INV-ORG-15）。 */
+export interface SsoRequirement {
+  required: boolean;
+  /** 有効にした時刻（有効でなければ null）。 */
+  since: string | null;
+  /** 有効にすると起きること。`apiKeys` は、有効にしても使えるままのワークスペースのAPIキーの数。 */
+  impact: { sessions: number; personalTokens: number; unlinkedMembers: number; apiKeys: number };
+}
+
+/** SSO必須の例外の1件（INV-ORG-16）。 */
+export interface SsoExemption {
+  userId: string;
+  email: string;
+  displayName: string | null;
+  /** パスキーを登録しているか（なければ、登録するまで組織に届かない）。 */
+  hasPasskey: boolean;
+  designatedAt: string;
+  /** 最後に決めた人の利用者ID（記録がなければ null）。所属者でないサーバー管理者のこともある。 */
+  designatedBy: string | null;
+  expiresAt: string;
+}
+
+/** GET /organizations/{org}/sso-exemptions。 */
+export interface SsoExemptions {
+  exemptions: SsoExemption[];
+  defaultDays: number;
+  maxDays: number;
+}
+
 /** 名前の長さの上限（server/src/organizations.rs の MAX_NAME_CHARS と同じ）。 */
 export const MAX_ORGANIZATION_NAME_CHARS = 200;
 

@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import IssuedReset from "~/components/admin/IssuedReset.vue";
+import SsoExemptionReview from "~/components/admin/SsoExemptionReview.vue";
 import type { OrganizationMember } from "~/utils/organization";
 
 const props = defineProps<{ organization: { id: string; name: string } }>();
@@ -19,20 +20,32 @@ const { issued, issueError, issueReset } = useIssuedReset(() => base);
 const removing = ref<OrganizationMember | null>(null);
 const removeError = ref<unknown>(null);
 const busy = ref(false);
-function askRemove(m: OrganizationMember) {
+// 外す人が決めたSSO必須の例外を見せ、一緒に取り消せるようにする（管理者から外すときと同じ）
+const { reviewed, chosen: exemptionsToRevoke, removed, canManage, review, removeAndRevoke } = useSsoExemptionReview(props.organization.id);
+const reviewError = ref<unknown>(null);
+async function askRemove(m: OrganizationMember) {
   removeError.value = null;
-  removing.value = m;
+  reviewError.value = null;
+  try {
+    await review(m.userId);
+    removing.value = m;
+  } catch (e) {
+    reviewError.value = e;
+  }
 }
 async function remove() {
-  if (!removing.value) return;
+  const target = removing.value;
+  if (!target) return;
   busy.value = true;
   removeError.value = null;
   try {
-    await api.del(`${base}/${removing.value.userId}`);
+    // 自分はこの画面では外せないので、いつも先に外す
+    await removeAndRevoke(() => api.del(`${base}/${target.userId}`), false);
     removing.value = null;
     await refresh();
   } catch (e) {
     removeError.value = e;
+    if (removed.value) await refresh();
   } finally {
     busy.value = false;
   }
@@ -42,7 +55,7 @@ async function remove() {
 <template>
   <div class="grid gap-4">
     <p class="text-muted-foreground">{{ t("organization.members.help") }}</p>
-    <FormError :error="error ?? issueError" />
+    <FormError :error="error ?? issueError ?? reviewError" />
     <IssuedReset v-model="issued" />
     <div class="relative overflow-x-auto rounded-md border">
       <table class="w-full min-w-[480px]">
@@ -87,8 +100,10 @@ async function remove() {
       destructive
       :busy="busy"
       :error="removeError"
-      @update:open="(v) => !v && (removing = null)"
+      @update:open="(v) => !v && !busy && (removing = null)"
       @confirm="remove"
-    />
+    >
+      <SsoExemptionReview v-model="exemptionsToRevoke" :exemptions="reviewed" :can-manage="canManage" :removed="removed" />
+    </ConfirmDialog>
   </div>
 </template>

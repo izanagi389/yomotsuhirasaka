@@ -65,13 +65,12 @@ async function create() {
   actionError.value = null;
   created.value = null;
   try {
-    const expiresAt = new Date(Date.now() + days.value * 86400_000).toISOString().replace(/\.\d{3}Z$/, "Z");
     created.value = await api.post<{ token: string; name: string }>("/me/tokens", {
       name: name.value.trim() || undefined,
       scopes: scopes.value,
       workspaceIds: chosen.value,
       organizationId: deploying.value && organizationId.value ? organizationId.value : undefined,
-      expiresAt,
+      expiresAt: rfc3339InDays(days.value),
     });
     name.value = "";
     await refresh();
