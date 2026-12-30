@@ -25,6 +25,9 @@ const { prefer } = usePreferredOrganization();
 const { data: organization, error, refresh } = await useAsyncData(`organization:${org}`, () => api.get<OrganizationInfo>(`/organizations/${org}`));
 const { data: managed, refresh: refreshManaged } = await useManagedOrganizations();
 const { me } = useAuth();
+// SSO必須のために届かない組織も「見つかりません」になる。自分の所属する組織なら、代わりに、使えるようにする方法を案内する
+const { data: own } = await useOwnOrganizations();
+const closed = computed(() => !organization.value && !!own.value?.some((o) => o.id === org && o.ssoSignInRequired));
 
 const TABS = ["members", "invitations", "admins", "sso", "workspaces", "templates", "usage", "llm", "notifications", "audit", ...(me.value?.isServerAdmin ? ["server"] : [])];
 // 開いているタブは URL で持つ（この画面の中のリンクでも、別のタブを開けるように）
@@ -67,7 +70,8 @@ function open(id: string) {
         <OrganizationSelect :organizations="managed" :model-value="org" @update:model-value="open" />
       </template>
     </PageHeader>
-    <FormError :error="error" />
+    <SsoRequiredNotice v-if="closed" :organization-id="org" />
+    <FormError v-else :error="error" />
     <Tabs v-if="organization" v-model="tab">
       <TabsList>
         <TabsTrigger value="members" data-testid="tab-members">{{ t("adminTabs.members") }}</TabsTrigger>

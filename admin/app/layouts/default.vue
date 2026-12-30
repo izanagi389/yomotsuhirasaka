@@ -50,6 +50,7 @@ watch(
     <main class="min-w-0 flex-1" :class="editor ? '' : 'px-4 pb-6 md:px-10 md:pb-8'">
       <div :class="editor ? '' : 'mx-auto max-w-6xl'">
         <SeasonBar v-if="!editor" class="mb-6 border-b py-3 md:mb-8" />
+        <UnreachableWorkspaceNotice :key="ws" :workspace-id="ws" />
         <slot />
       </div>
     </main>

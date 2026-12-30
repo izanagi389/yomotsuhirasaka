@@ -32,7 +32,11 @@ export async function useOrganizationScope() {
   const { me } = useAuth();
   const { preferred, prefer } = usePreferredOrganization();
   // サーバー管理者は、所属していない組織のワークスペースも使えるので、すべての組織から選ぶ
-  const { data: organizations, error } = await (me.value?.isServerAdmin ? useManagedOrganizations() : useOwnOrganizations());
+  const { data, error } = await (me.value?.isServerAdmin ? useManagedOrganizations() : useOwnOrganizations());
+  // SSO必須のために今のログインでは届かない組織は、選んでも中身を見られないので、選ぶ欄に出さない（SsoRequiredNotice で案内する）
+  const organizations = computed(() => data.value?.filter((o) => !("ssoSignInRequired" in o && o.ssoSignInRequired)));
+  /** 届かない組織しかないか。 */
+  const allClosed = computed(() => !!data.value?.length && organizations.value?.length === 0);
 
   /** 今見ている組織。一覧を取れなかったとき（と、どの組織にも所属していないとき）だけ null。 */
   const current = computed(() => organizations.value?.find((o) => o.id === preferred.value) ?? organizations.value?.[0] ?? null);
@@ -43,5 +47,5 @@ export async function useOrganizationScope() {
     return !!current.value && "isAdmin" in current.value && current.value.isAdmin;
   });
 
-  return { organizations, error, current, selectable, canCreate, select: prefer };
+  return { organizations, allClosed, error, current, selectable, canCreate, select: prefer };
 }
