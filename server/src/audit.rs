@@ -352,6 +352,16 @@ impl From<Option<Uuid>> for Place {
     }
 }
 
+/// 確定していない記録の印（勧告的ロックの1つ目の鍵。"yomi" の4文字）。2つ目の鍵は、記録の時刻（秒）。
+const UNCOMMITTED_MARK: i32 = 0x796f_6d69;
+
+/// 1件を記録する。時刻は、トランザクションの始まりではなく、記録した時。
+///
+/// 確定するまで、時刻を書いた共有のロックを持つ。記録の時刻は、ロックを持った後に決める（ロックの時刻より前にならない）。
+/// 記録したら、時間のかかる処理をせずに確定する。確定するまで、すべての書き出しが待つ。
+///
+/// 外部への書き出しは [`exportable_until`] でこれを見て、まだ確定していない
+/// 記録を追い越さない（追い越すと、確定した後も送られない）。
 async fn insert<'e>(
     executor: impl PgExecutor<'e>,
     place: Place,
@@ -369,10 +379,13 @@ async fn insert<'e>(
     let targets: Vec<String> = target_ids.iter().map(Uuid::to_string).collect();
     sqlx::query(
         "INSERT INTO yomi.audit_log
-             (id, workspace_id, organization_id, actor_user_id, action, target_ids, notify, details)
-         VALUES ($1, $2,
-                 COALESCE($3, (SELECT w.organization_id FROM yomi.workspaces w WHERE w.id = $2)),
-                 $4, $5, $6, $7, $8::jsonb)",
+             (id, workspace_id, organization_id, actor_user_id, action, target_ids, notify, details, created_at)
+         SELECT $1, $2,
+                COALESCE($3, (SELECT w.organization_id FROM yomi.workspaces w WHERE w.id = $2)),
+                $4, $5, $6, $7, $8::jsonb, clock_timestamp()
+         FROM (SELECT clock_timestamp() AS at OFFSET 0) mark
+         CROSS JOIN LATERAL pg_advisory_xact_lock_shared(
+             $9, floor(extract(epoch FROM mark.at))::bigint::bit(32)::int)",
     )
     .bind(Uuid::new_v4())
     .bind(workspace_id)
@@ -382,9 +395,41 @@ async fn insert<'e>(
     .bind(targets)
     .bind(notify)
     .bind(details.map(serde_json::Value::to_string))
+    .bind(UNCOMMITTED_MARK)
     .execute(executor)
     .await?;
     Ok(())
+}
+
+/// 外部への書き出しが送ってよい記録の、時刻の終わり。
+#[derive(Debug, Clone)]
+pub struct ExportableUntil {
+    /// DB の比較にそのまま戻す文字列（Rust 側では解釈しない）。
+    pub at: String,
+    /// 確定していない記録を待っている秒数。待っていなければ 0。
+    pub waiting_seconds: i64,
+}
+
+/// これより前の記録は、すべて確定している。5秒より前で、確定していない一番古い記録より前。
+///
+/// 記録を読む文より前に、別の文で呼ぶ（同じ文では、記録を読んだ時点の後に確定したものを見落とす）。
+/// 5秒は、サーバーの時計が少し戻ったときと、古い版のサーバーが一緒に動いている間のための余裕。
+pub async fn exportable_until(pool: &PgPool) -> Result<ExportableUntil> {
+    let (at, waiting_seconds) = sqlx::query_as(
+        r#"SELECT to_char(LEAST(now() - interval '5 seconds', oldest.at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+                  COALESCE(GREATEST(extract(epoch FROM now() - oldest.at), 0), 0)::bigint
+           FROM (SELECT to_timestamp(min(l.objid::bigint)) AS at
+                 FROM pg_locks l
+                 WHERE l.locktype = 'advisory' AND l.objsubid = 2 AND l.classid::bigint = $1
+                   AND l.database = (SELECT d.oid FROM pg_database d WHERE d.datname = current_database())) oldest"#,
+    )
+    .bind(i64::from(UNCOMMITTED_MARK))
+    .fetch_one(pool)
+    .await?;
+    Ok(ExportableUntil {
+        at,
+        waiting_seconds,
+    })
 }
 
 /// 読む範囲（11-permissions-and-audit.md「閲覧の範囲」）。
