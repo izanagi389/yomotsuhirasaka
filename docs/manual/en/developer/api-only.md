@@ -1,4 +1,4 @@
-<!-- source-sha256: 7631e3325053b36a7fc58e8fa6a80e2a7fdd34081538bbbabfeeff1e1b180724 -->
+<!-- source-sha256: eb0f587932e224be419bf218306fb6023a8866a6b92681787eaa90bd22f92ac3 -->
 # Integrating with the API only
 
 With frameworks other than Nuxt (Next.js, Astro, Vue or React sites built with Vite, and so on), you connect to the CMS using only its HTTP API, without an integration package. This chapter describes the exchange in terms of HTTP, and gives short examples for each framework. If you use Nuxt, the [Nuxt module](nuxt-module.md) handles everything in this chapter.
@@ -125,7 +125,7 @@ You can get a body (`richtext`) field in three forms. If the field is named `bod
 - The elements are `p`, `h2` to `h6`, `ul`, `ol`, `li`, `blockquote`, `pre`, `code`, `strong`, `em`, `a`, `img`, `hr`, `br` and so on. **They have no classes or styles** (except `class="language-…"` on code blocks, and anything added by the conversion functions of custom nodes). Decide the look with your site's CSS.
 - All text is already escaped, and the URLs of links have been checked against the rules of the CMS (http, https and so on). Links have `rel="noopener noreferrer"`.
 - Image URLs are the media URLs at the time of delivery. Images other than GIFs also have `srcset` (smaller WebP versions) and `sizes`. If the media file was deleted, `src` is empty.
-- Headings have the fixed anchor ID given by the CMS in `id`.
+- Headings have the fixed anchor ID given by the CMS in `id`. Names that start with `_` and the name `teleports` are used by Nuxt and other frameworks, so they are never used as an `id`. If you render the JSON yourself, do not use these names as an `id` either.
 - Embeds (videos and so on) become links to the original URL (`<p><a href="…">…</a></p>`). If you want an iframe, use the JSON and render it yourself.
 - A custom node in the template becomes the result of its function for converting to HTML (`toHtml`) if there is one. Otherwise, it becomes `<div data-node="name of the node">` (`<span>` for inline nodes) with the text of the Markdown version inside. You can find it by the `data-node` mark and replace it.
 

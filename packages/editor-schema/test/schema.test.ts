@@ -113,6 +113,12 @@ describe("アンカーIDと保存するJSON", () => {
     expect(anchorFixes(parse({ type: "doc", content: [{ type: "heading", attrs: { level: 2, id: "x" } }] }))).toEqual([]);
   });
 
+  it("サイト側の仕組みが使う名前のIDを振り直す", () => {
+    const heading = (id: string) => ({ type: "heading", attrs: { level: 2, id } });
+    const fixes = anchorFixes(parse({ type: "doc", content: [heading("__NUXT_DATA__"), heading("teleports"), heading("old_blog-1")] }));
+    expect(fixes.map((f) => f.pos)).toEqual([0, 2]);
+  });
+
   it("マニフェストにない属性を取り除く", () => {
     const json = parse({
       type: "doc",

@@ -8,9 +8,9 @@ import { Plugin, PluginKey } from "@tiptap/pm/state";
 /** 見出しのアンカーIDの属性の名前（サーバーの body.rs の ANCHOR_ATTR と同じ）。 */
 export const ANCHOR_ATTR = "id";
 
-/** サーバーが受け付けるアンカーIDの形（body.rs の valid_anchor と同じ）。 */
+/** サーバーが受け付けるアンカーIDの形（body.rs の valid_anchor と同じ）。サイト側の仕組みが使う名前は受け付けない。 */
 export function isValidAnchor(id: unknown): id is string {
-  return typeof id === "string" && id.length >= 1 && id.length <= 64 && /^[A-Za-z0-9_-]+$/.test(id);
+  return typeof id === "string" && id.length >= 1 && id.length <= 64 && /^[A-Za-z0-9-][A-Za-z0-9_-]*$/.test(id) && id !== "teleports";
 }
 
 /** 仮のアンカーID。サーバーの形（`h-` と英小文字・数字10文字）にそろえる。 */

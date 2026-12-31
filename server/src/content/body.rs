@@ -115,8 +115,21 @@ pub fn valid_embed(src: &str, providers: &[String]) -> bool {
             .is_some_and(|h| providers.iter().any(|p| p.eq_ignore_ascii_case(h)))
 }
 
-/// アンカーIDとして正しい形か（見出しのアンカーと、グループの各件のID。Q10）。
+/// サイト側の仕組みが使う名前で、記事の中の要素の `id` にしてはいけないものか（13-security.md「本文」）。
+///
+/// `_` で始まる名前（Nuxt の `__NUXT_DATA__`、Next.js の `__NEXT_DATA__` など）と、Nuxt の `teleports`。
+/// `packages/editor-schema` の `isValidAnchor` と `packages/nuxt` の `body.ts` も同じ規則。
+pub(crate) fn reserved_id(id: &str) -> bool {
+    id.starts_with('_') || id == "teleports"
+}
+
+/// アンカーIDとして受け付けるか（見出しのアンカーと、グループの各件のID。Q10）。
 pub(crate) fn valid_anchor(id: &str) -> bool {
+    well_formed_anchor(id) && !reserved_id(id)
+}
+
+/// アンカーIDの文字と長さが正しいか。保存済みのIDを読むときに使う（`reserved_id` の決まりより前に保存したものも読む）。
+pub(crate) fn well_formed_anchor(id: &str) -> bool {
     (1..=MAX_ANCHOR_LEN).contains(&id.len())
         && id
             .bytes()
@@ -664,15 +677,21 @@ mod tests {
                 h("c", Some("keep-me")),
                 h("d", Some("bad id!")),
                 h("e", None),
+                h("f", Some("__NUXT_DATA__")),
+                h("g", Some("teleports")),
+                h("h", Some("old_blog-1")),
             ]),
             &body(),
         )
         .unwrap();
         let ids = anchors(&out);
-        assert_eq!(ids.len(), 5);
+        assert_eq!(ids.len(), 8);
         assert_eq!(ids[1], "keep-me");
-        assert_eq!(ids.iter().collect::<HashSet<_>>().len(), 5, "{ids:?}");
+        assert_eq!(ids.iter().collect::<HashSet<_>>().len(), 8, "{ids:?}");
         assert!(ids[0].starts_with("h-") && ids[3].starts_with("h-"));
+        // サイト側の仕組みが使う名前は、新しいIDに替える
+        assert!(ids[5].starts_with("h-") && ids[6].starts_with("h-"));
+        assert_eq!(ids[7], "old_blog-1");
         // 2回目の保存では変わらない
         let again = validate(&out, &body()).unwrap();
         assert_eq!(anchors(&again), ids);

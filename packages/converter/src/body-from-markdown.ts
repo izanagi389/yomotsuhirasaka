@@ -102,17 +102,21 @@ function headings(n: Node): Node[] {
   return n.type === "heading" ? [n] : (n.content ?? []).flatMap(headings);
 }
 
+/** サイト側の仕組みが使う名前か（server/src/content/body.rs の reserved_id と同じ規則）。サーバーは保存のときに新しいIDに替える。 */
+const isReservedId = (id: unknown) => typeof id === "string" && (id.startsWith("_") || id === "teleports");
+
 /** IDの書かれていない見出しに、いまの本文の同じ文の見出しのIDを付ける（まだ使われていないものを、出てきた順に）。 */
 function keepAnchors(doc: Node, current: Node): void {
   const next = headings(doc);
   const used = new Set<unknown>();
   for (const h of next) {
     const id = h.attrs?.["id"];
-    // 同じIDを2つの見出しに書いたら、2つ目からは書かれていないものとして扱う
-    if (id && used.has(id)) delete h.attrs!["id"];
+    // 同じIDを2つの見出しに書いたら、2つ目からは書かれていないものとして扱う。使えない名前も同じ（保存のたびに新しい
+    // IDに替わらないよう、前に付いたIDを引き継ぐ）
+    if (id && (used.has(id) || isReservedId(id))) delete h.attrs!["id"];
     used.add(id);
   }
-  const rest = headings(current).filter((h) => h.attrs?.["id"] && !used.has(h.attrs["id"]));
+  const rest = headings(current).filter((h) => h.attrs?.["id"] && !used.has(h.attrs["id"]) && !isReservedId(h.attrs["id"]));
   const text = (h: Node) => plainText(h).trim();
   for (const h of next) {
     if (h.attrs?.["id"]) continue;
