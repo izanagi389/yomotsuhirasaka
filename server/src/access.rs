@@ -481,6 +481,7 @@ pub async fn member_list_viewer(
 /// ワークスペース・組織の管理者が、利用者のリセットを発行できるか（Q117、INV-AUTH-14、INV-ORG-06）。
 /// 対象が所属するすべてのワークスペースで、発行する人がそのワークスペースの管理者か、その組織の管理者であり、
 /// かつ、対象がワークスペースに所属せずに所属している組織があれば、発行する人がその組織の管理者であれば true。
+/// 対象が組織の管理者なら、その組織の管理者でなければ false（ワークスペースの管理者に、上の立場の人のリセットを発行させない）。
 /// 組織の入口のセッションでは、入口の組織での立場だけを数える（対象がほかの組織にも所属していれば、発行する人が
 /// その組織の管理者でもあっても false。リセットで、ほかの組織の人のアカウントに手を伸ばさせない。INV-ORG-12）。
 /// SSO必須のために届かない組織での立場も数えない（INV-ORG-14）。
@@ -504,6 +505,13 @@ pub async fn reset_within_scope(pool: &PgPool, issuer: &Current, target: Uuid) -
                                WHERE t.user_id = $2 AND t.organization_id = om.organization_id)
                AND NOT EXISTS (SELECT 1 FROM yomi.organization_admins oa
                                WHERE oa.organization_id = om.organization_id AND oa.user_id = $1
+                                 AND ($3::uuid IS NULL OR oa.organization_id = $3)
+                                 AND oa.organization_id <> ALL ($4)))
+         AND NOT EXISTS (
+             SELECT 1 FROM yomi.organization_admins ta
+             WHERE ta.user_id = $2
+               AND NOT EXISTS (SELECT 1 FROM yomi.organization_admins oa
+                               WHERE oa.organization_id = ta.organization_id AND oa.user_id = $1
                                  AND ($3::uuid IS NULL OR oa.organization_id = $3)
                                  AND oa.organization_id <> ALL ($4)))",
     )

@@ -104,6 +104,8 @@
     "yourRole": "Your role",
     "actionsColumn": "Actions",
     "emptyHelp": "Create your first workspace.",
+    "mfaNeeded": "To manage all workspaces as a server administrator, set up multi-factor authentication (with single sign-on, register a passkey). For now, you only see the workspaces you belong to.",
+    "mfaNeededLink": "Set it up",
     "emptyMember": "Workspaces appear here once a workspace admin invites you.",
     "newIn": "Organization: {name}",
     "emptyInOrganization": "There are no workspaces in this organization.",
@@ -975,7 +977,8 @@
     },
     "profile": {
       "displayName": "Display name",
-      "help": "The name other members see when choosing a reviewer and in review history. 1 to 50 characters; you can change it at any time.",
+      "help": "The name other members see when choosing a reviewer and in review history. 1 to 50 characters.",
+      "locked": "You signed in with your organization's single sign-on, so you cannot change your display name. Sign in another way to change it.",
       "required": "Choose a display name before using the admin UI.",
       "saved": "Display name saved."
     },

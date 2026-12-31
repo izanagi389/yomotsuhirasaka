@@ -1,4 +1,4 @@
-<!-- source-sha256: f818a940e3d4ab2e8f4a438a4b989129a7fb1dd906124c0bf71c5bbb6b1d3eff -->
+<!-- source-sha256: be18c800636b304a2110c0ac8032bd20b71559b13a94c57d3348791a9736f93e -->
 # For editors
 
 ## Logging in for the first time
@@ -306,7 +306,7 @@ These tokens are for the CLI (importing entries and deploying templates), and fo
 
 ### Profile
 
-Set your "Display name". Other members see it on the screen for choosing a reviewer and in the review history (1–50 characters. You can change it at any time).
+Set your "Display name". Other members see it on the screen for choosing a reviewer and in the review history (1–50 characters). You can change it later, but not while you are logged in with your organization's single sign-on (you can still set it for the first time). Log in another way to change it.
 
 ## Troubleshooting
 

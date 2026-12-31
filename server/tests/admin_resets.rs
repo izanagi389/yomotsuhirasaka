@@ -703,11 +703,29 @@ async fn outside_scope_resets_get_the_same_reply() {
         let (only_a, _) = user(&server, "only-a@example.test", false, false).await;
         let (also_b, _) = user(&server, "also-b@example.test", false, false).await;
         let (other_root, _) = user(&server, "root2@example.test", true, true).await;
+        // このワークスペースにだけ所属する、組織の管理者
+        let (org_admin, _) = user(&server, "org-admin@example.test", false, true).await;
         add_member(&server.pool, a, admin_id, "admin").await;
         add_member(&server.pool, a, only_a, "editor").await;
         add_member(&server.pool, a, also_b, "editor").await;
         add_member(&server.pool, b, also_b, "viewer").await;
         add_member(&server.pool, a, other_root, "editor").await;
+        add_member(&server.pool, a, org_admin, "editor").await;
+        let make_organization_admin = |user: Uuid| {
+            let pool = server.pool.clone();
+            async move {
+                sqlx::query(
+                    "INSERT INTO yomi.organization_admins (organization_id, user_id)
+                     SELECT organization_id, $2 FROM yomi.workspaces WHERE id = $1",
+                )
+                .bind(a)
+                .bind(user)
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+        };
+        make_organization_admin(org_admin).await;
         while worker::run_once(&server.state).await.unwrap() {}
         let in_a =
             |user: Uuid, kind: &str| format!("/api/admin/workspaces/{a}/members/{user}/{kind}");
@@ -744,6 +762,8 @@ async fn outside_scope_resets_get_the_same_reply() {
             (also_b, "mfa-reset"),
             (other_root, "password-reset"),
             (other_root, "mfa-reset"),
+            (org_admin, "password-reset"),
+            (org_admin, "mfa-reset"),
         ] {
             let res = send(&server, "POST", &in_a(target, kind), &admin, None).await;
             assert_eq!(res.status, inside.status, "{kind}: {}", res.body);
@@ -753,8 +773,20 @@ async fn outside_scope_resets_get_the_same_reply() {
         }
         assert_eq!(
             audit_count(&server.pool, Some(a), "reset.declined_outside_scope").await,
-            4
+            6
         );
+        // 同じ組織の管理者なら、組織の管理者のリセットも発行できる
+        make_organization_admin(admin_id).await;
+        let res = send(
+            &server,
+            "POST",
+            &in_a(org_admin, "password-reset"),
+            &admin,
+            None,
+        )
+        .await;
+        assert_eq!(res.status, 201, "{}", res.body);
+        assert_eq!(tokens(org_admin).await, 1);
         // 本人には、リンクのない知らせが届く
         while worker::run_once(&server.state).await.unwrap() {}
         let received = smtp.lock().unwrap().received.clone();
