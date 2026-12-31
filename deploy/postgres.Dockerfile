@@ -5,7 +5,7 @@
 # 拡張を使う機能（検索・埋め込み）はM3から。初期化のスクリプト（deploy/init.sh）が、拡張を yomi のDBに作る。
 
 # 外部のイメージは digest で固定する（13-security.md）。postgres:18-trixie のタグの、マルチアーキテクチャの一覧の digest
-FROM postgres:18-trixie@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
+FROM postgres:18-trixie@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
 
 # pg_bigm v1.2-20250903（https://github.com/pgbigm/pg_bigm、PostgreSQL License）
 ARG PG_BIGM_COMMIT=735dceba0ecdd8ac1aaaaa207226a7102b6bbd71
