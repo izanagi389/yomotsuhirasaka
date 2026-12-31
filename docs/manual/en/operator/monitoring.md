@@ -1,4 +1,4 @@
-<!-- source-sha256: 65e69ec160076c6fb73ec4ffb29b060f235c09e3624adf6b57f577003ab493c8 -->
+<!-- source-sha256: d8d3013ea485540bf622fe0222ca65cd4ef65d8b3fbe648bb20bf4187a53424a -->
 # Monitoring and audit logs
 
 ## What to watch
@@ -71,6 +71,7 @@ Sensitive operations are recorded (logins, permission changes, issuing and revok
 - Entry bodies and questions are not included, only IDs and the kind of operation.
 - It is append-only. Even administrators cannot edit or delete it from the admin UI or the admin API. DB privileges protect it as well.
 - The instance's log is under "Server administration" → "Audit log", and only server administrators can see it. A workspace's log can be seen by that workspace's admins. Organization administrators can see operations on the organization and the logs of all its workspaces under "Organization settings" → "Audit log".
+- When an administrator asks for a reset for someone out of scope, it is not issued. The logs of the workspace and the organization get the same "reset accepted" record as for an issued reset. The instance's log shows that it was not issued, as `reset.declined_outside_scope`. Its targets are the IDs of the person and of the workspace or organization where the operation was done.
 
 The retention period is set with `[audit] retention_days` (365 days by default, at least 30, one value for the instance). Older records are deleted automatically. However, records that have not been fully sent to the export destinations are kept.
 

@@ -351,12 +351,65 @@ impl Scope {
     }
 }
 
-/// 範囲の外の人へのリセットを発行せず、本人に知らせる。管理者への応答は、発行したときと同じ形にする。
+/// 管理者のリセットを受け付けたことを、操作した場所の監査ログに残す。
+///
+/// 範囲の外なので発行しなかったときも、発行したときとまったく同じ記録（種類・対象・通知・件数）にする。
+/// ワークスペースや組織のログを読む管理者に、相手のほかの所属や立場を推測させない（11-permissions-and-audit.md）。
+async fn record_accepted(
+    tx: &mut sqlx::PgConnection,
+    scope: Scope,
+    actor: Uuid,
+    target: Uuid,
+    kind: Kind,
+) -> anyhow::Result<()> {
+    let what = match kind {
+        Kind::Password => action::PASSWORD_RESET_ISSUED,
+        Kind::Mfa => action::MFA_RESET_ISSUED,
+    };
+    // 対象が所属するワークスペース（ワークスペースの操作ではそこだけ、組織の操作ではその組織の中だけ）と、
+    // そこで管理者か
+    let member_of: Vec<(Uuid, bool)> = sqlx::query_as(
+        "SELECT workspace_id, role = 'admin' FROM yomi.memberships
+         WHERE user_id = $1 AND ($2::uuid IS NULL OR workspace_id = $2)
+           AND ($3::uuid IS NULL OR organization_id = $3)",
+    )
+    .bind(target)
+    .bind(scope.workspace())
+    .bind(scope.organization())
+    .fetch_all(&mut *tx)
+    .await?;
+    // 管理者への通知（計画の15番）: 管理者のパスワードのリセット（多要素認証のリセットはいつでも知らせる。audit::NOTIFY）
+    let notify = |is_admin: bool| kind == Kind::Password && is_admin;
+    if scope.workspace().is_some() {
+        let is_admin = member_of.iter().any(|(_, is_admin)| *is_admin);
+        return scope
+            .record(&mut *tx, actor, what, target, notify(is_admin))
+            .await;
+    }
+    scope.record(&mut *tx, actor, what, target, false).await?;
+    // インスタンス・組織の操作のときも、対象が所属するワークスペースの監査ログに残す（Q122、INV-AUD-05）
+    for (ws, is_admin) in member_of {
+        audit::record_notify(
+            &mut *tx,
+            Some(ws),
+            Some(actor),
+            what,
+            &[target],
+            notify(is_admin),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// 範囲の外の人へのリセットを発行せず、本人に知らせる。管理者への応答と、操作した場所の監査ログは、
+/// 発行したときと同じ形にする。発行しなかったことは、サーバー管理者だけが読むインスタンスの監査ログに残す。
 async fn decline_outside_scope(
     state: &AppState,
     current: &session::Current,
     scope: Scope,
     target: Uuid,
+    kind: Kind,
     email: &str,
     locale: Option<&str>,
 ) -> Result<(StatusCode, Json<IssuedReset>), ApiError> {
@@ -370,15 +423,17 @@ async fn decline_outside_scope(
     .map_err(anyhow::Error::from)?;
     let notice = mail::reset_declined(email, &state.issuer, locale_of(state, locale));
     mail::enqueue(&mut *tx, &state.keys, state.config.smtp.as_ref(), &notice).await?;
-    scope
-        .record(
-            &mut *tx,
-            current.user_id,
-            action::RESET_DECLINED_OUTSIDE_SCOPE,
-            target,
-            false,
-        )
-        .await?;
+    record_accepted(&mut tx, scope, current.user_id, target, kind).await?;
+    let place = scope.workspace().or(scope.organization());
+    let targets: Vec<Uuid> = std::iter::once(target).chain(place).collect();
+    audit::record(
+        &mut *tx,
+        None,
+        Some(current.user_id),
+        action::RESET_DECLINED_OUTSIDE_SCOPE,
+        &targets,
+    )
+    .await?;
     tx.commit().await.map_err(anyhow::Error::from)?;
     Ok((
         StatusCode::CREATED,
@@ -453,8 +508,16 @@ async fn issue_reset(
         && (target_is_server_admin
             || !access::reset_within_scope(&state.pool, current, target).await?)
     {
-        return decline_outside_scope(state, current, scope, target, &email, locale.as_deref())
-            .await;
+        return decline_outside_scope(
+            state,
+            current,
+            scope,
+            target,
+            kind,
+            &email,
+            locale.as_deref(),
+        )
+        .await;
     }
     if target_is_server_admin {
         return Err(server_admin_target());
@@ -478,52 +541,7 @@ async fn issue_reset(
         locale_of(state, locale.as_deref()),
     );
     let mailed = mail::enqueue(&mut *tx, &state.keys, state.config.smtp.as_ref(), &message).await?;
-    let what = match kind {
-        Kind::Password => action::PASSWORD_RESET_ISSUED,
-        Kind::Mfa => action::MFA_RESET_ISSUED,
-    };
-    // 管理者への通知（計画の15番）: 管理者のパスワードのリセット（多要素認証のリセットはいつでも知らせる。audit::NOTIFY）
-    let admin_in = |ws: Uuid| {
-        let pool = state.pool.clone();
-        async move {
-            Ok::<bool, ApiError>(
-                access::role_in(&pool, ws, target).await? == Some(crate::access::Role::Admin),
-            )
-        }
-    };
-    let workspace = scope.workspace();
-    let notify_in_workspace = match workspace {
-        Some(ws) => kind == Kind::Password && admin_in(ws).await?,
-        None => false,
-    };
-    scope
-        .record(&mut *tx, current.user_id, what, target, notify_in_workspace)
-        .await?;
-    // インスタンス・組織の操作として発行したときも、対象が所属するワークスペース（組織の操作では、その組織の中の
-    // ワークスペース）の監査ログに残す（Q122、INV-AUD-05）
-    if workspace.is_none() {
-        let member_of: Vec<Uuid> = sqlx::query_scalar(
-            "SELECT workspace_id FROM yomi.memberships
-             WHERE user_id = $1 AND ($2::uuid IS NULL OR organization_id = $2)",
-        )
-        .bind(target)
-        .bind(scope.organization())
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(anyhow::Error::from)?;
-        for ws in member_of {
-            let notify = kind == Kind::Password && admin_in(ws).await?;
-            audit::record_notify(
-                &mut *tx,
-                Some(ws),
-                Some(current.user_id),
-                what,
-                &[target],
-                notify,
-            )
-            .await?;
-        }
-    }
+    record_accepted(&mut tx, scope, current.user_id, target, kind).await?;
     tx.commit().await.map_err(anyhow::Error::from)?;
     Ok((
         StatusCode::CREATED,
