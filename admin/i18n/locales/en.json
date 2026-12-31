@@ -762,11 +762,11 @@
       },
       "mfa_reset": {
         "completed": "MFA reset completed",
-        "issued": "MFA reset issued"
+        "issued": "MFA reset accepted"
       },
       "password_reset": {
         "completed": "Password reset completed",
-        "issued": "Password reset issued",
+        "issued": "Password reset accepted",
         "requested": "Password reset requested"
       },
       "reset": {

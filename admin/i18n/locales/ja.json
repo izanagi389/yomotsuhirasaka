@@ -762,11 +762,11 @@
       },
       "mfa_reset": {
         "completed": "多要素認証のリセットを完了",
-        "issued": "多要素認証のリセットを発行"
+        "issued": "多要素認証のリセットを受け付け"
       },
       "password_reset": {
         "completed": "パスワードのリセットを完了",
-        "issued": "パスワードのリセットを発行",
+        "issued": "パスワードのリセットを受け付け",
         "requested": "パスワードのリセットを要求"
       },
       "reset": {

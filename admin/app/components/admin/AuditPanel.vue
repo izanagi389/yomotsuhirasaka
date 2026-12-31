@@ -29,10 +29,13 @@ const action = ref("");
 const actorId = ref("");
 const from = ref("");
 const to = ref("");
+/** インスタンスの記録にだけ残る操作。ほかの範囲で選ばせると、0件を「断られていない」と誤解させる（13-security.md）。 */
+const INSTANCE_ONLY_ACTIONS = new Set(["reset.declined_outside_scope"]);
 /** 画面の言語の文言がある操作の種類（`group.name`）。 */
 const actions = computed(() =>
   Object.entries(tm("audit.actions") as Record<string, Record<string, unknown>>)
     .flatMap(([group, names]) => Object.keys(names).map((name) => `${group}.${name}`))
+    .filter((name) => !props.basePath || !INSTANCE_ONLY_ACTIONS.has(name))
     .sort(),
 );
 /** 日付（YYYY-MM-DD）の始まりの時刻（画面のタイムゾーン）。plusDays 日後。 */
