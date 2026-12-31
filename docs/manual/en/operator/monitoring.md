@@ -1,4 +1,4 @@
-<!-- source-sha256: 2fb58e6e29285e36949b86e3e54a20df99bdf9fe7d0ac038ad4fc4d06a2d0b65 -->
+<!-- source-sha256: 65e69ec160076c6fb73ec4ffb29b060f235c09e3624adf6b57f577003ab493c8 -->
 # Monitoring and audit logs
 
 ## What to watch
@@ -97,6 +97,13 @@ The format is JSON, one record per line.
 - Records are sent in order, in batches of up to 100. Failed batches are retried. If the secret file of a destination in the config file cannot be read, that also counts as a failed batch.
 - The same record can arrive twice, for example when the server stops suddenly. Use the record's `id` to tell duplicates apart.
 - Destinations in the config file do not wait for workspace and organization destinations. Workspace and organization destinations are sent to in parallel, at most 8 at the same time. When two or more organizations have workspaces, one organization can use at most 6 of them. If some of these destinations respond slowly, records can reach the other workspace and organization destinations about a minute and a half late.
+- Records are sent in order, and not losing any of them takes priority over speed. If a record has not been committed yet, later records wait for it. If the wait is longer than 1 minute, the server log shows the warning `audit export: waiting for a transaction`. The following command shows the connections that others are waiting for.
+
+  ```bash
+  docker compose exec db psql -U postgres -c "SELECT a.pid, a.usename, a.client_addr, a.state, a.xact_start FROM pg_locks l JOIN pg_stat_activity a USING (pid) WHERE l.locktype = 'advisory' AND l.classid = 2037345641 AND l.objsubid = 2 ORDER BY a.xact_start"
+  ```
+
+  If the connection belongs to a server that is stuck, close it with `SELECT pg_terminate_backend(<pid>)`. The operation that connection was performing is rolled back.
 - If sending keeps failing for 7 days, the destination becomes "Stopped", and nothing is sent until you resume it. The stop appears in the server log (error) and in the notifications to administrators. Records that passed the retention period and were deleted while it was stopped cannot be sent.
 - For the export destinations of workspaces and organizations, an administrator can continue from where it stopped with "Resume" on the screen.
 - For the export destinations in the configuration file, fix the destination and then continue from where it stopped with the following command. No restart is needed.

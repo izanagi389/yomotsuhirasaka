@@ -360,6 +360,9 @@ async fn deploy_locked(
                 return Err(error);
             }
         }
+    }
+    // 記録は、時間のかかる移行をすべて終えてから書く（記録してから確定するまで、監査ログの書き出しが待つ。`audit::insert`）
+    for &workspace_id in &targets {
         audit::record(
             &mut *tx,
             Some(workspace_id),

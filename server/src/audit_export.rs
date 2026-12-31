@@ -9,7 +9,8 @@
 //!   変わっていなければ進める。サーバーが急に止まったときなどは、同じ記録が2回届くことがある（記録のIDで見分けられる）。
 //! - インスタンス全体の書き出し先と、ワークスペース・組織の書き出し先は、別々に見回る。後者は、上限の数まで並べて送り、
 //!   1つの組織に枠を使い切らせない（13-security.md「組織ごとの上限」）。
-//! - 記録の時刻はトランザクションの中で決まるので、確定が前後しても取りこぼさないよう、5秒より前の記録だけを送る。
+//! - 確定が前後しても取りこぼさないよう、確定していない一番古い記録より前（遅くとも5秒前まで）の記録だけを送る
+//!   （`audit::exportable_until`、2026-12-31 持ち主の判断）。長く待っているときは、ログに警告を出す。
 //! - 1行は `audit::line` の形（内容は入らない。INV-AUD-01）。Webhook は `application/x-ndjson` で、記事の Webhook と同じ
 //!   形式の署名を付ける（署名のIDは、まとめて送る最初の記録のID。やり直しても変わらない）。
 //! - 止まったら、ログと監査ログ（管理者への通知）に残す。設定ファイルの書き出し先は `yomi-server resume-audit-export` で再開する。
@@ -48,6 +49,9 @@ const STOP_AFTER_SECONDS: f64 = 7.0 * 24.0 * 60.0 * 60.0;
 const MAX_BATCHES_PER_TICK: usize = 10;
 /// 1回の見回りで、1つの書き出し先に送り続ける時間の上限。過ぎたら次のまとまりを始めない。
 const MAX_TIME_PER_SINK: Duration = Duration::from_secs(30);
+/// 確定していない記録を待っている時間を見る間隔と、警告を出すまでの秒数。
+const WAITING_CHECK: Duration = Duration::from_secs(60);
+const WAITING_WARN_SECONDS: i64 = 60;
 /// ワークスペースと組織の書き出し先に、同時に送る数。
 const PARALLEL_SINKS: usize = 8;
 /// ワークスペースと組織の1回の見回りで、新しい書き出し先に送り始める時間の上限。残りは次の見回りで先に送る。
@@ -101,20 +105,21 @@ impl Range {
 /// 進み具合（記録の時刻とID）。時刻は文字列のまま DB の比較に戻す（Rust 側では解釈しない）。
 type CursorRow = (String, Uuid);
 
-/// 送る記録（進み具合より後で、5秒より前のもの）。
+/// 送る記録（進み具合より後で、`audit::exportable_until` より前のもの）。
 async fn next_batch(pool: &PgPool, range: Range, cursor: &CursorRow) -> Result<Vec<Entry>> {
     let (workspace, organization) = match range {
         Range::All => (None, None),
         Range::Workspace(id) => (Some(id), None),
         Range::Organization(id) => (None, Some(id)),
     };
+    let until = audit::exportable_until(pool).await?;
     let rows: Vec<audit::Row> = sqlx::query_as(crate::sql!(
         r"SELECT {}
            FROM yomi.audit_log a
            WHERE ($1::uuid IS NULL OR a.workspace_id = $1)
              AND ($5::uuid IS NULL OR a.organization_id = $5)
              AND (a.created_at, a.id) > ($2::timestamptz, $3)
-             AND a.created_at < now() - interval '5 seconds'
+             AND a.created_at < $6::timestamptz
            ORDER BY a.created_at, a.id
            LIMIT $4",
         audit::COLUMNS
@@ -124,6 +129,7 @@ async fn next_batch(pool: &PgPool, range: Range, cursor: &CursorRow) -> Result<V
     .bind(cursor.1)
     .bind(BATCH)
     .bind(organization)
+    .bind(until.at)
     .fetch_all(pool)
     .await?;
     Ok(rows.into_iter().map(audit::entry).collect())
@@ -637,8 +643,26 @@ pub fn spawn(state: AppState) -> tokio::task::JoinHandle<()> {
         tokio::join!(
             patrol(&state, Task::AuditExport, || export_instance(&state)),
             patrol(&state, Task::TenantAuditExport, || export_tenants(&state)),
+            warn_when_waiting(&state.pool),
         );
     })
+}
+
+/// 確定していない記録を長く待っていて、書き出しが止まっているときに、ログで知らせる。
+async fn warn_when_waiting(pool: &PgPool) {
+    let mut ticker = tokio::time::interval(WAITING_CHECK);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        ticker.tick().await;
+        match audit::exportable_until(pool).await {
+            Ok(until) if until.waiting_seconds >= WAITING_WARN_SECONDS => tracing::warn!(
+                seconds = until.waiting_seconds,
+                "audit export: waiting for a transaction that recorded an audit log entry and has not been committed"
+            ),
+            Ok(_) => {}
+            Err(e) => tracing::error!("audit export: {e:#}"),
+        }
+    }
 }
 
 /// 見回りを繰り返す。複数のプロセスで動かしても、1つのプロセスだけが書き出す（同じ記録を二重に送らない。Q3）。

@@ -4,6 +4,7 @@
 //! - 送っている間、DBの接続を持たない。書き出し先の操作も待たせない
 //! - 送っている間にほかの処理が進めた進み具合を、上書きしない
 //! - 送っている間に設定から外した書き出し先は、設定に戻せば続きから送る
+//! - 長いトランザクションの記録も、確定するのを待って、抜けずに送る（2026-12-31 持ち主の判断）
 //! - 署名の秘密を読めない書き出し先は、送信の失敗として扱い、ほかを止めない
 //!
 //! 環境変数 `YOMI_TEST_PG_SUPERUSER_URL` があるときだけ実行する。
@@ -23,6 +24,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
+use yomi_server::audit;
 use yomi_server::audit_export::{new_secret, register_instance_sinks, tick};
 use yomi_server::config::AuditWebhookConfig;
 
@@ -287,6 +289,67 @@ async fn a_destination_removed_while_sending_can_be_restored() {
         assert!(!stopped, "the destination is back in the config");
         assert!(advanced, "the records that were sent are not sent again");
         let _ = std::fs::remove_file(&secret_file);
+    })
+    .await;
+}
+
+/// 送られた記録の対象のID（送られた順）。
+fn exported_targets(file: &std::path::Path) -> Vec<Uuid> {
+    std::fs::read_to_string(file)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| {
+            let record: serde_json::Value = serde_json::from_str(line).unwrap();
+            record["targetIds"][0].as_str()?.parse().ok()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn records_of_long_transactions_are_not_skipped() {
+    with_scratch(|app, migration| async move {
+        let file = std::env::temp_dir().join(format!("yomi-audit-{}.jsonl", Uuid::new_v4()));
+        let mut cfg = config(&app, &migration);
+        cfg.audit_export.file = Some(file.clone());
+        let export = cfg.audit_export.clone();
+        let server = start(cfg).await;
+        let pool = &server.pool;
+        register_instance_sinks(pool, &export).await.unwrap();
+        let action = audit::action::ENTRIES_IMPORTED;
+        let (first, long, last) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+
+        // 長い処理が始まり、その間にほかの記録が送られる
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("SELECT now()").execute(&mut *tx).await.unwrap();
+        audit::record(pool, None, None, action, &[first])
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        tick(&server.state).await.unwrap();
+        assert_eq!(exported_targets(&file), [first]);
+
+        // 長い処理が記録したが、まだ確定していない。後の記録は、先に送らずに待つ
+        audit::record(&mut *tx, None, None, action, &[long])
+            .await
+            .unwrap();
+        audit::record(pool, None, None, action, &[last])
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        tick(&server.state).await.unwrap();
+        assert_eq!(exported_targets(&file), [first]);
+        let waiting = audit::exportable_until(pool).await.unwrap().waiting_seconds;
+        assert!((5..60).contains(&waiting), "waiting for {waiting} seconds");
+
+        // 確定したら、どちらも記録の順に送る
+        tx.commit().await.unwrap();
+        tick(&server.state).await.unwrap();
+        assert_eq!(exported_targets(&file), [first, long, last]);
+        assert_eq!(
+            audit::exportable_until(pool).await.unwrap().waiting_seconds,
+            0
+        );
+        let _ = std::fs::remove_file(&file);
     })
     .await;
 }
