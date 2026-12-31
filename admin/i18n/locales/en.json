@@ -670,6 +670,7 @@
       "timeout": "Timed out",
       "http_failed": "HTTP exchange failed",
       "response_too_large": "Response too large",
+      "secret_unreadable": "The signing secret cannot be read (contact the server administrator)",
       "http_status": "Non-success status code",
       "interrupted": "Sending kept stopping partway",
       "timed_out": "Sending did not finish",

@@ -14,8 +14,10 @@ use sqlx::PgPool;
 pub enum Task {
     /// 保存期間を過ぎた記録の削除（`worker::spawn_sweeper`）。
     Sweeper,
-    /// 監査ログの外部への書き出し（`audit_export`）。
+    /// 監査ログの外部への書き出しのうち、インスタンス全体の書き出し先（`audit_export`）。
     AuditExport,
+    /// 監査ログの外部への書き出しのうち、ワークスペースと組織の書き出し先（`audit_export`）。
+    TenantAuditExport,
     /// 管理者への通知の急増の検知（`alerts`）。
     Alerts,
     /// 関連記事の毎日の一括計算を積む（`search::batch`）。
@@ -31,6 +33,7 @@ impl Task {
         match self {
             Self::Sweeper => "yomi:periodic:sweeper",
             Self::AuditExport => "yomi:periodic:audit_export",
+            Self::TenantAuditExport => "yomi:periodic:tenant_audit_export",
             Self::Alerts => "yomi:periodic:alerts",
             Self::RelatedBatchScheduler => "yomi:periodic:related_batch_scheduler",
             Self::SigningBackfill => "yomi:periodic:signing_backfill",

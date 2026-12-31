@@ -1,4 +1,4 @@
-<!-- source-sha256: 145cc575ff5b588f03fab7078ddbbb35296d76cc374ca7a7f4b6ee3ef05200a7 -->
+<!-- source-sha256: 2fb58e6e29285e36949b86e3e54a20df99bdf9fe7d0ac038ad4fc4d06a2d0b65 -->
 # Monitoring and audit logs
 
 ## What to watch
@@ -94,7 +94,9 @@ The format is JSON, one record per line.
 {"type":"audit","id":"…","at":"2026-11-08T12:00:00.000000Z","workspaceId":"…","organizationId":"…","actorUserId":"…","action":"entry.published","targetIds":["…"],"notify":false}
 ```
 
-- Records are sent in order, in batches of up to 100. Failed batches are retried.
+- Records are sent in order, in batches of up to 100. Failed batches are retried. If the secret file of a destination in the config file cannot be read, that also counts as a failed batch.
+- The same record can arrive twice, for example when the server stops suddenly. Use the record's `id` to tell duplicates apart.
+- Destinations in the config file do not wait for workspace and organization destinations. Workspace and organization destinations are sent to in parallel, at most 8 at the same time. When two or more organizations have workspaces, one organization can use at most 6 of them. If some of these destinations respond slowly, records can reach the other workspace and organization destinations about a minute and a half late.
 - If sending keeps failing for 7 days, the destination becomes "Stopped", and nothing is sent until you resume it. The stop appears in the server log (error) and in the notifications to administrators. Records that passed the retention period and were deleted while it was stopped cannot be sent.
 - For the export destinations of workspaces and organizations, an administrator can continue from where it stopped with "Resume" on the screen.
 - For the export destinations in the configuration file, fix the destination and then continue from where it stopped with the following command. No restart is needed.
