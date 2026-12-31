@@ -82,6 +82,8 @@ pub(super) struct Me {
     display_name: Option<String>,
     /// 表示名の入力欄の初期値（SSOのIdPが返した名前。本人にだけ返す）。
     display_name_suggestion: Option<String>,
+    /// このセッションでは表示名を変えられないか（組織の入口でログインした、表示名を決めてある人）。
+    display_name_locked: bool,
 }
 
 impl Me {
@@ -102,6 +104,7 @@ impl Me {
             reauth_seconds_left: c.reauth_seconds_left,
             display_name: None,
             display_name_suggestion: None,
+            display_name_locked: false,
         }
     }
 
@@ -116,6 +119,7 @@ impl Me {
         .await
         .map_err(anyhow::Error::from)?;
         if let Some((name, suggestion, totp)) = names {
+            me.display_name_locked = display_name_locked(c, name.as_deref());
             me.display_name = name;
             me.display_name_suggestion = suggestion;
             me.totp_enabled = totp;
@@ -605,49 +609,77 @@ pub async fn update_me(
             "Send `locale`, `displayName` or both.",
         ));
     }
+    let locale: Option<Option<Locale>> = req
+        .locale
+        .map(|l| l.map(|l| l.parse()).transpose())
+        .transpose()
+        .map_err(|()| ApiError::bad_request("`locale` must be \"en\", \"ja\" or null."))?;
     let mut updated = current;
-    if let Some(locale) = req.locale {
-        let locale: Option<Locale> = locale
-            .map(|l| l.parse())
-            .transpose()
-            .map_err(|()| ApiError::bad_request("`locale` must be \"en\", \"ja\" or null."))?;
+    let mut tx = state.pool.begin().await.map_err(anyhow::Error::from)?;
+    if let Some(raw) = &req.display_name {
+        change_display_name(&mut tx, &updated, raw).await?;
+    }
+    if let Some(locale) = locale {
         sqlx::query("UPDATE yomi.users SET locale = $2 WHERE id = $1")
             .bind(updated.user_id)
             .bind(locale.map(Locale::as_str))
-            .execute(&state.pool)
+            .execute(&mut *tx)
             .await
             .map_err(anyhow::Error::from)?;
         updated.locale = locale;
     }
-    if let Some(raw) = &req.display_name {
-        let name = crate::auth::users::normalize_display_name(raw).ok_or_else(|| {
-            ApiError::bad_request(
-                "`displayName` must be 1 to 50 characters without control characters.",
-            )
-        })?;
-        let mut tx = state.pool.begin().await.map_err(anyhow::Error::from)?;
-        let changed = sqlx::query(
-            "UPDATE yomi.users SET display_name = $2, display_name_suggestion = NULL
-             WHERE id = $1 AND display_name IS DISTINCT FROM $2",
-        )
-        .bind(updated.user_id)
-        .bind(&name)
-        .execute(&mut *tx)
-        .await
-        .map_err(anyhow::Error::from)?;
-        if changed.rows_affected() == 1 {
-            audit::record(
-                &mut *tx,
-                None,
-                Some(updated.user_id),
-                action::DISPLAY_NAME_CHANGED,
-                &[updated.user_id],
-            )
-            .await?;
-        }
-        tx.commit().await.map_err(anyhow::Error::from)?;
-    }
+    tx.commit().await.map_err(anyhow::Error::from)?;
     Ok(Json(Me::load(&state, &updated).await?))
+}
+
+/// 表示名を決める・変える。
+///
+/// 組織の入口のセッションでは、まだ決めていない人が最初に決めることだけを許す。表示名はほかの組織でも見えるのに、
+/// 組織の管理者は自分のIdPでその人のログインを偽れるため（13-security.md「組織のセッション」）。
+async fn change_display_name(
+    conn: &mut sqlx::PgConnection,
+    current: &session::Current,
+    raw: &str,
+) -> Result<(), ApiError> {
+    let name = crate::auth::users::normalize_display_name(raw).ok_or_else(|| {
+        ApiError::bad_request(
+            "`displayName` must be 1 to 50 characters without control characters.",
+        )
+    })?;
+    let before: Option<String> =
+        sqlx::query_scalar("SELECT display_name FROM yomi.users WHERE id = $1 FOR UPDATE")
+            .bind(current.user_id)
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(anyhow::Error::from)?;
+    if before.as_ref() == Some(&name) {
+        return Ok(());
+    }
+    if display_name_locked(current, before.as_deref()) {
+        return Err(ApiError::organization_session_restricted());
+    }
+    sqlx::query(
+        "UPDATE yomi.users SET display_name = $2, display_name_suggestion = NULL WHERE id = $1",
+    )
+    .bind(current.user_id)
+    .bind(&name)
+    .execute(&mut *conn)
+    .await
+    .map_err(anyhow::Error::from)?;
+    audit::record(
+        &mut *conn,
+        None,
+        Some(current.user_id),
+        action::DISPLAY_NAME_CHANGED,
+        &[current.user_id],
+    )
+    .await?;
+    Ok(())
+}
+
+/// このセッションでは、決めてある表示名を変えられないか。
+fn display_name_locked(current: &session::Current, display_name: Option<&str>) -> bool {
+    current.entrance_organization_id.is_some() && display_name.is_some()
 }
 
 #[derive(Deserialize)]
