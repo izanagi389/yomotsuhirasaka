@@ -670,6 +670,7 @@
       "timeout": "時間切れ",
       "http_failed": "HTTPの通信に失敗",
       "response_too_large": "応答が大きすぎる",
+      "secret_unreadable": "署名の秘密を読めません（サーバー管理者に連絡してください）",
       "http_status": "成功以外の状態コード",
       "interrupted": "送信の処理が途中で止まり続けた",
       "timed_out": "送信の処理が終わらなかった",
