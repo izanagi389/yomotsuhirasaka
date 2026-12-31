@@ -160,7 +160,7 @@ pub fn missing_required<'a>(
 pub fn item_id(item: &Map<String, Value>) -> Option<&str> {
     item.get(GROUP_ITEM_ID_KEY)
         .and_then(Value::as_str)
-        .filter(|id| body::valid_anchor(id))
+        .filter(|id| body::well_formed_anchor(id))
 }
 
 /// すべてのグループの、IDのある件（グループのフィールド名, 件のID, 件）。フィールドの順、件の順。
@@ -261,6 +261,19 @@ mod tests {
         assert_eq!(dup[0]["id"], json!(id(0)));
         assert_ne!(dup[1]["id"], json!(id(0)));
         assert_ne!(dup[2]["id"], json!("a b"));
+    }
+
+    /// サイト側の仕組みが使う名前は、保存のときに新しいIDに替える。前に保存した件は、保存し直すまでそのIDで読む。
+    #[test]
+    fn reserved_ids_are_replaced_on_save_but_still_read() {
+        let stored = json!([{"id": "_faq1", "question": "a"}]);
+        let item = items(Some(&stored)).next().unwrap();
+        assert_eq!(item_id(item), Some("_faq1"));
+        let saved = run(&stored).unwrap();
+        assert!(
+            saved[0]["id"].as_str().unwrap().starts_with("i-"),
+            "{saved}"
+        );
     }
 
     #[test]

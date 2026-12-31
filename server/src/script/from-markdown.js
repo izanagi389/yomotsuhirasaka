@@ -4702,13 +4702,14 @@ var same = (a, b) => JSON.stringify(canonical(a)) === JSON.stringify(canonical(b
 function headings(n) {
   return n.type === "heading" ? [n] : (n.content ?? []).flatMap(headings);
 }
+var isReservedId = (id) => typeof id == "string" && (id.startsWith("_") || id === "teleports");
 function keepAnchors(doc, current) {
   let next = headings(doc), used = /* @__PURE__ */ new Set();
   for (let h of next) {
     let id = h.attrs?.id;
-    id && used.has(id) && delete h.attrs.id, used.add(id);
+    id && (used.has(id) || isReservedId(id)) && delete h.attrs.id, used.add(id);
   }
-  let rest = headings(current).filter((h) => h.attrs?.id && !used.has(h.attrs.id)), text2 = (h) => plainText(h).trim();
+  let rest = headings(current).filter((h) => h.attrs?.id && !used.has(h.attrs.id) && !isReservedId(h.attrs.id)), text2 = (h) => plainText(h).trim();
   for (let h of next) {
     if (h.attrs?.id)
       continue;

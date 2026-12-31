@@ -9,6 +9,12 @@ const text = (t: string, marks?: BodyNode["marks"]): BodyNode => ({ type: "text"
 const doc = (...content: BodyNode[]): BodyNode => ({ type: "doc", content });
 
 describe("YomiBody", () => {
+  it("サイト側の仕組みが使う名前は、見出しのIDにしない", async () => {
+    const heading = (id: string): BodyNode => ({ type: "heading", attrs: { level: 2, id }, content: [text("見出し")] });
+    const html = await render(doc(heading("__NUXT_DATA__"), heading("teleports"), heading("old_blog-1")));
+    expect(html).toContain('<h2>見出し</h2><h2>見出し</h2><h2 id="old_blog-1">見出し</h2>');
+  });
+
   it("意味のあるHTMLとして描き、見出しにアンカーIDを付ける", async () => {
     const html = await render(
       doc(

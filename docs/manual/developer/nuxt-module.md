@@ -65,7 +65,7 @@ const { data } = await useYomiQuery<{ postBySlug: Post | null }>("postBySlug", {
 
 - 本文（Tiptap の JSON）を、飾りのない意味のある HTML（`p`・`h2`・`ul`・`strong`・`a`・`img` など）として描きます。クラスもスタイルも付けません。見た目はサイトが決めます。
 - `v-html` を使わず、文字はすべて文字として描きます。リンクと画像の URL は描く前にも確かめます。
-- 見出しには、CMS が振った固定のアンカーIDを `id` に付けます。
+- 見出しには、CMS が振った固定のアンカーIDを `id` に付けます。`_` で始まる名前と `teleports` は Nuxt などが使うので、`id` に付けません。`components` で見出しを置き換えるときも、同じ名前を `id` にしないでください。
 - 埋め込みは、既定では元の URL へのリンクです。iframe にするかどうか（サイトの CSP など）はサイトが決め、`components` で置き換えます。
 - 置き換える部品は `node`（マークなら `mark`）を受け取り、子は既定のスロットに入ります。
 

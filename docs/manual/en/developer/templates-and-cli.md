@@ -1,4 +1,4 @@
-<!-- source-sha256: 88c228c8e4a77f4e85c9c08a790dd7ebfb4b8b2c1d3386116ce76285db3b384e -->
+<!-- source-sha256: df459be65ee100e377d37db548819f9edd7f632c31c7379ab083cf20d99df781 -->
 # Templates and the CLI
 
 For how to install the CLI, see [Building your first site](getting-started.md#1-build-the-cli-and-the-modules-from-source).
@@ -146,7 +146,7 @@ The server checks values when saving, and does not save a value that does not fi
 
 - **Options**: `value` is what is stored and returned by the delivery API. It follows the same rules as field names (lowercase letters, digits and `_`, starting with a lowercase letter, up to 40 characters). A field can have up to 100. `label` is shown only in the admin UI (written in the same way as a field's `label`. Without it, `value` is shown).
 - **Groups**: A group can contain `text`, `number`, `boolean`, `date`, `datetime`, `select`, `image` and `reference`. It cannot contain `slug`, `richtext` or another group. It can have up to 200 fields. `maxItems` is 20 by default and 100 at most. `id` is used for the ID of each item, so no field inside can have that name.
-- The server gives each item of a group a fixed ID (a string starting with `i-`). It does not change when items are reordered or rewritten. As with the anchors of headings in the body, put this ID on the element of each item on your site. Sources in question answering point to this ID (`entry URL#ID`). Items that have been removed appear among the deleted sections (`deletedAnchors`).
+- The server gives each item of a group a fixed ID (a string starting with `i-`). It does not change when items are reordered or rewritten. As with the anchors of headings in the body, put this ID on the element of each item on your site. (If an item saved with an earlier version has an ID that starts with `_` or is `teleports`, do not put it on the element, because Nuxt and other frameworks use such names. Saving the group again replaces it with a new ID.) Sources in question answering point to this ID (`entry URL#ID`). Items that have been removed appear among the deleted sections (`deletedAnchors`).
 - `searchable` `text` fields inside a group are covered by search and question answering. Each item is one chunk, made of "name: value" lines in the order of the schema.
 - If you list a group in `aiMarkdown.fields`, the Markdown version for AI contains a section for the group and a subheading for each item (with the ID. The heading text is the value of the first `text`). Images and references are included as URLs.
 

@@ -5,6 +5,8 @@
 //! - 許すのは文章の構造の要素だけ。`script`・`style`・`iframe`・`svg`・`math`・フォームなどは許さない
 //!   （SVG・MathML を経由した mXSS の報告が続いているため、どちらも使わせない）。
 //! - 属性は、要素ごとに必要なものと、`id`・`class`・`title`・`data-*` だけ。`style` とイベントの属性は許さない。
+//! - `id` が、サイト側の仕組みが使う名前（`body::reserved_id`）なら省く。保存のときの検証より前に保存した記事と、
+//!   カスタムノードの `toHtml` の出力にも効く。
 //! - URLは http(s)・mailto・tel と相対パスだけ。リンクには `rel="noopener noreferrer"` を付ける。
 //! - 画像の `srcset`・`sizes`（配信のときに足す。02「本文のHTML」）は、決まった形のものだけを残す。ammonia は `srcset` の
 //!   URL を確かめないので、ここで http(s) と相対パスの URL と幅の記述（`640w`）だけに限る。
@@ -14,6 +16,8 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 use ammonia::{Builder, UrlRelative};
+
+use super::body::reserved_id;
 
 const TAGS: &[&str] = &[
     "p",
@@ -81,6 +85,7 @@ fn builder() -> &'static Builder<'static> {
             .attribute_filter(|element, attribute, value| match (element, attribute) {
                 ("img", "srcset") => valid_srcset(value).then_some(Cow::Borrowed(value)),
                 ("img", "sizes") => valid_sizes(value).then_some(Cow::Borrowed(value)),
+                (_, "id") => (!reserved_id(value)).then_some(Cow::Borrowed(value)),
                 _ => Some(Cow::Borrowed(value)),
             })
             .add_tag_attributes("ol", ["start"])
@@ -187,6 +192,14 @@ mod tests {
         assert!(!sanitize("<img src=\"/a.png\" sizes=\"x;y\">").contains("sizes"));
         // img のほかの要素には付けない
         assert!(!sanitize("<p srcset=\"/a.png 1w\">x</p>").contains("srcset"));
+    }
+
+    #[test]
+    fn ids_used_by_site_frameworks_are_removed() {
+        let out = sanitize(
+            "<h2 id=\"__NUXT_DATA__\">a</h2><div id=\"teleports\">b</div><h2 id=\"old_blog-1\">c</h2>",
+        );
+        assert_eq!(out, "<h2>a</h2><div>b</div><h2 id=\"old_blog-1\">c</h2>");
     }
 
     #[test]

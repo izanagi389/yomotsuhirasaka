@@ -124,7 +124,7 @@ export async function yomiQuery(name, variables = {}, { previewToken } = {}) {
 - 要素は `p`、`h2`〜`h6`、`ul`・`ol`・`li`、`blockquote`、`pre`・`code`、`strong`・`em`・`a`、`img`、`hr`、`br` などです。**クラスもスタイルも付きません**（例外は、コードのかたまりの `class="language-…"` と、カスタムノードの変換関数が付けたもの）。見た目はサイトの CSS で決めます。
 - 文字はすべてエスケープ済みで、リンクの URL は CMS の規則（http、https など）で確かめてあります。リンクには `rel="noopener noreferrer"` が付きます。
 - 画像の URL は、配信のときのメディアの URL です。GIF のほかは、縮めた WebP の `srcset` と `sizes` も付きます。メディアが削除されていれば、`src` は空になります。
-- 見出しには、CMS が振った固定のアンカー ID が `id` に付きます。
+- 見出しには、CMS が振った固定のアンカー ID が `id` に付きます。`_` で始まる名前と `teleports` は Nuxt などが使うので、`id` に付けません。JSON から自分で描くときも、同じ名前を `id` にしないでください。
 - 埋め込み（動画など）は、元の URL へのリンク（`<p><a href="…">…</a></p>`）になります。iframe にしたいときは、JSON を使って自分で描いてください。
 - テンプレートのカスタムノードは、HTML への変換関数（`toHtml`）があればその結果、なければ `<div data-node="ノードの名前">`（インラインのものは `<span>`）に Markdown 版の文字を入れたものです。`data-node` の印で探して置き換えられます。
 

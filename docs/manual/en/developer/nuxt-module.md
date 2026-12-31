@@ -1,4 +1,4 @@
-<!-- source-sha256: b75219c535d3b18530f6d326368b0b3fc16697b3eeb7e4d4decc8c1c09ba55fb -->
+<!-- source-sha256: 62ea25631c4ddfbdbd81e90555e55883616beb9ef98fa991f4af6d527c098083 -->
 # Nuxt module
 
 This is the official Nuxt module (`@yomotsuhirasaka/nuxt`). It handles fetching from the delivery API, rendering bodies, redirects, the webhook endpoint, the list and feeds of corrections, notices about deleted anchors, materials for AI, the sitemap, previews, site search, and relaying chatbot answers.
@@ -66,7 +66,7 @@ const { data } = await useYomiQuery<{ postBySlug: Post | null }>("postBySlug", {
 
 - It renders the body (Tiptap JSON) as plain semantic HTML (`p`, `h2`, `ul`, `strong`, `a`, `img` and so on). It adds no classes or styles. Your site decides the look.
 - It does not use `v-html`, and all text is rendered as text. The URLs of links and images are also checked before rendering.
-- Headings get the fixed anchor ID assigned by the CMS as their `id`.
+- Headings get the fixed anchor ID assigned by the CMS as their `id`. Names that start with `_` and the name `teleports` are used by Nuxt and other frameworks, so they are never used as an `id`. If you replace headings with `components`, do not use these names as an `id` either.
 - An embed is a link to the original URL by default. Your site decides whether to use an iframe (depending on its CSP and so on). To use one, replace the component through `components`.
 - A replacement component receives `node` (`mark` for marks), and the children go into the default slot.
 

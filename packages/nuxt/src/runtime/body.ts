@@ -4,7 +4,8 @@
 // - v-html を使わず、仮想DOMで組み立てる（文字はすべて文字として描く）
 // - リンクと画像のURLは描く前にも確かめ、使えないものはリンクや画像にしない
 // - 埋め込みは、既定では元のURLへのリンクにする（iframe を出すかどうかはサイトのCSPなどで決めるため、サイトの部品で置き換える）
-// - 見出しには、CMSが振った固定のアンカーID（Q28）を id に付ける。共有されたリンクの `#` と一致する
+// - 見出しには、CMSが振った固定のアンカーID（Q28）を id に付ける。共有されたリンクの `#` と一致する。
+//   Nuxt などが使う名前なら付けない（同じIDの要素が2つになると、Nuxt が本文のほうを読むことがある）
 
 import { type Component, type PropType, type VNode, type VNodeArrayChildren, defineComponent, h } from "vue";
 
@@ -23,6 +24,12 @@ type Overrides = Record<string, Component>;
 
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 const num = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+
+/** 見出しの `id`。サイト側の仕組みが使う名前なら付けない（サーバーの body.rs の `reserved_id` と同じ規則）。 */
+function headingId(value: unknown): string | undefined {
+  const id = str(value);
+  return id === undefined || id.startsWith("_") || id === "teleports" ? undefined : id;
+}
 
 /** マークを外側から順にかける。 */
 function withMarks(node: BodyNode, text: VNode | string, overrides: Overrides): VNode | string {
@@ -95,7 +102,7 @@ function renderNode(node: BodyNode, overrides: Overrides): VNode | string | null
       return h("p", children());
     case "heading": {
       const level = Math.min(Math.max(num(a["level"]) ?? 2, 1), 6);
-      return h(`h${level}`, { id: str(a["id"]) }, children());
+      return h(`h${level}`, { id: headingId(a["id"]) }, children());
     }
     case "bulletList":
       return h("ul", children());

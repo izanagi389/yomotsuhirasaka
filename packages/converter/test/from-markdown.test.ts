@@ -155,6 +155,12 @@ describe("heading anchors", () => {
     expect(ids(from("## 見出し", doc(h("見出し ", "h-1"))))).toEqual(["h-1"]);
   });
 
+  test("names used by site frameworks count as not written", () => {
+    expect(ids(from("## 見出し {#_intro}\n\n## 別 {#teleports}", doc(h("見出し", "h-1"))))).toEqual(["h-1", undefined]);
+    // 前の版で保存した名前は引き継がない（サーバーが新しいIDを付ける）
+    expect(ids(from("## 見出し", doc(h("見出し", "_intro"))))).toEqual([undefined]);
+  });
+
   test("escaped braces and invalid IDs stay as text", () => {
     expect(from("## 見出し \\{#x\\}")).toEqual({ doc: doc(h("見出し {#x}")) });
     expect(from("## 見出し {#日本語}")).toEqual({ doc: doc(h("見出し {#日本語}")) });
