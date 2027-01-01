@@ -114,21 +114,21 @@ export function limitKey(ip: string): string {
 
 /** 1分ごとの回数の制限（固定の窓）。 */
 export class RateLimiter {
-  private readonly counts = new Map<string, { window: number; n: number }>();
+  /** 今の窓の回数だけを持つ。窓が変わったらまとめて捨てる（1回ごとに全件を調べない）。 */
+  private readonly counts = new Map<string, number>();
+  private window = Number.NaN;
   constructor(private readonly perMinute: number) {}
 
   /** 1回分を数え、上限を超えていなければ true。 */
   take(key: string, now: number = Date.now()): boolean {
     const window = Math.floor(now / 60_000);
-    const c = this.counts.get(key);
-    if (!c || c.window !== window) {
-      // 古い窓の記録は、ここで捨てる（メモリを使い続けないように）
-      if (this.counts.size > 10_000) for (const [k, v] of this.counts) if (v.window !== window) this.counts.delete(k);
-      this.counts.set(key, { window, n: 1 });
-      return this.perMinute > 0;
+    if (window !== this.window) {
+      this.counts.clear();
+      this.window = window;
     }
-    c.n += 1;
-    return c.n <= this.perMinute;
+    const n = (this.counts.get(key) ?? 0) + 1;
+    this.counts.set(key, n);
+    return n <= this.perMinute;
   }
 }
 

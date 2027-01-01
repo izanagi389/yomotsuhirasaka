@@ -79,7 +79,8 @@ jobs:
                 options: >-
                     --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 5s --health-retries 30
             pg15:
-                image: postgres:15
+                # pg15 のタグの、マルチアーキテクチャの一覧の digest（pg16 と同じ理由で固定する）
+                image: postgres:15@sha256:5d4ebd8c2a83b1322d09de54bbc5cf9aa452dad0437209204f6410603599b538
                 env:
                     POSTGRES_PASSWORD: ci-only-superuser-pw-15
                 ports: ["5433:5432"]
