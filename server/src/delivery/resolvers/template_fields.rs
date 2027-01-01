@@ -6,6 +6,8 @@
 //! - 公開中の版の値は、公開したときの定義に従う。いまの定義の型に合わない値（グループの中のフィールドの型を変えた後の
 //!   古い版など）は `null` として返し、配信を止めない。
 
+use std::sync::Arc;
+
 use async_graphql::Value as GqlValue;
 use async_graphql::dynamic::{FieldFuture, FieldValue};
 use serde_json::{Map, Value};
@@ -13,8 +15,9 @@ use uuid::Uuid;
 use yomi_schema::delivery::resolve::{FieldResolver, Holder};
 
 use super::super::data::{self, Entry};
-use super::{internal, list_of, request, resolver};
-use crate::schema::manifest::{Field as TemplateField, FieldType, GROUP_ITEM_ID_KEY};
+use super::super::needs::Needs;
+use super::{internal, list_of, needs_of, request, resolver};
+use crate::schema::manifest::{Field as TemplateField, FieldType, GROUP_ITEM_ID_KEY, Manifest};
 
 /// テンプレートのフィールドの値を持つもの（記事と、グループの各件）。
 trait Values: Send + Sync + 'static {
@@ -48,10 +51,14 @@ impl Values for GroupItem {
 }
 
 /// テンプレートのフィールドのリゾルバー。
-pub(super) fn for_field(holder: Holder, f: &TemplateField) -> FieldResolver {
+pub(super) fn for_field(
+    holder: Holder,
+    f: &TemplateField,
+    manifest: &Arc<Manifest>,
+) -> FieldResolver {
     match holder {
-        Holder::Entry => field::<Entry>(f),
-        Holder::GroupItem => field::<GroupItem>(f),
+        Holder::Entry => field::<Entry>(f, manifest),
+        Holder::GroupItem => field::<GroupItem>(f, manifest),
     }
 }
 
@@ -60,7 +67,7 @@ pub(super) fn group_item_id() -> FieldResolver {
     plain::<GroupItem, _>(GROUP_ITEM_ID_KEY, string)
 }
 
-fn field<T: Values>(f: &TemplateField) -> FieldResolver {
+fn field<T: Values>(f: &TemplateField, manifest: &Arc<Manifest>) -> FieldResolver {
     match f.kind {
         FieldType::Select if f.multiple => plain::<T, _>(&f.name, |v| Some(strings(v))),
         FieldType::Text
@@ -76,7 +83,7 @@ fn field<T: Values>(f: &TemplateField) -> FieldResolver {
         FieldType::Number => plain::<T, _>(&f.name, |v| v.as_f64().map(GqlValue::from)),
         FieldType::Boolean => plain::<T, _>(&f.name, |v| v.as_bool().map(GqlValue::from)),
         FieldType::Image => image::<T>(&f.name),
-        FieldType::Reference => reference::<T>(f),
+        FieldType::Reference => reference::<T>(f, manifest.clone()),
         FieldType::Group => group::<T>(&f.name),
         FieldType::Richtext => richtext::<T>(&f.name),
     }
@@ -161,12 +168,15 @@ fn image<T: Values>(name: &str) -> FieldResolver {
 }
 
 /// 参照のフィールド: 参照先の翻訳グループの、同じロケールの公開中の記事。
-fn reference<T: Values>(f: &TemplateField) -> FieldResolver {
+fn reference<T: Values>(f: &TemplateField, manifest: Arc<Manifest>) -> FieldResolver {
     let key = f.name.clone();
     let target_ct = f.reference_to.clone().unwrap_or_default();
     let multiple = f.multiple;
     resolver(move |ctx| {
         let (key, target_ct) = (key.clone(), target_ct.clone());
+        let needs = manifest
+            .content_type(&target_ct)
+            .map_or(Needs::ALL, |ct| needs_of(&ctx, ct));
         FieldFuture::new(async move {
             let p = ctx.parent_value.try_downcast_ref::<T>()?;
             let groups: Vec<Uuid> = match p.values().get(&key) {
@@ -181,7 +191,7 @@ fn reference<T: Values>(f: &TemplateField) -> FieldResolver {
             let req = request(&ctx)?;
             let mut guard = req.tx.lock().await;
             let resolved = match guard.as_mut() {
-                Some(tx) => data::resolve_groups(tx, &target_ct, p.locale(), &groups)
+                Some(tx) => data::resolve_groups(tx, &target_ct, p.locale(), &groups, &needs)
                     .await
                     .map_err(internal)?,
                 None => Vec::new(),
