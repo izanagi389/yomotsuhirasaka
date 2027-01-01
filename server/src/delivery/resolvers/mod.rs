@@ -24,8 +24,9 @@ use yomi_schema::delivery::resolve::{
 pub use self::metered::ResponseMeter;
 use self::metered::metered;
 use super::data::Entry;
+use super::needs::Needs;
 use super::schema::RequestData;
-use crate::schema::manifest::Manifest;
+use crate::schema::manifest::{ContentType, Manifest};
 
 /// サーバーのリゾルバー（DB を読む）。
 pub struct ServerResolvers {
@@ -44,7 +45,9 @@ impl Resolvers for ServerResolvers {
         metered(match which {
             Resolve::Query(f) => query::for_field(f, manifest),
             Resolve::Entry(f) => entry::for_field(f, manifest),
-            Resolve::Template { holder, field } => template_fields::for_field(holder, field),
+            Resolve::Template { holder, field } => {
+                template_fields::for_field(holder, field, manifest)
+            }
             Resolve::GroupItemId => template_fields::group_item_id(),
             Resolve::Alternate(f) => values::alternate(f),
             Resolve::Image(f) => values::image(f),
@@ -83,6 +86,12 @@ fn internal(e: anyhow::Error) -> async_graphql::Error {
 
 fn parent<'a>(ctx: &'a ResolverContext<'a>) -> async_graphql::Result<&'a Entry> {
     ctx.parent_value.try_downcast_ref::<Entry>()
+}
+
+/// 記事の型 `ct` を返すフィールドで、選ばれたものから、DBから読む値を決める。
+fn needs_of(ctx: &ResolverContext<'_>, ct: &ContentType) -> Needs {
+    let field = ctx.ctx.field();
+    Needs::of(ct, field.selection_set().map(|selected| selected.name()))
 }
 
 fn request<'a>(ctx: &'a ResolverContext<'a>) -> async_graphql::Result<&'a RequestData> {

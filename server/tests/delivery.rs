@@ -226,6 +226,132 @@ async fn delivering_published_entries() {
     .await;
 }
 
+/// 選んだフィールドの分だけをDBから読んでも、返す値は変わらない（1つずつ選んでも、まとめて選んでも、別名でも、同じ値）。
+#[tokio::test]
+async fn values_do_not_depend_on_what_else_is_selected() {
+    const FIELDS: [&str; 24] = [
+        "id",
+        "locale",
+        "url",
+        "publishedAt",
+        "firstPublishedAt",
+        "translationGroupId",
+        "alternates { id }",
+        "relatedEntries { id title }",
+        "corrections { correctedAt }",
+        "deletedAnchors { anchor }",
+        "lastVerifiedAt",
+        "reviewDueAt",
+        "reviewExpired",
+        "aiTrainingOptOut",
+        "versionSignature { value }",
+        "aiMarkdown",
+        "readingTime",
+        "title",
+        "slug",
+        "subtitle",
+        "body",
+        "bodyHtml",
+        "bodyMarkdown",
+        "related { id title bodyHtml }",
+    ];
+    with_scratch(|app, migration| async move {
+        let server = start(config(&app, &migration)).await;
+        let (root, token) = root_with_deploy_token(&server).await;
+        let mut manifest = serde_json::from_str::<Value>(&blog_manifest()).unwrap();
+        manifest["contentTypes"][0]["titleField"] = json!("title");
+        manifest["contentTypes"][0]["aiMarkdown"] =
+            json!({"title": "title", "fields": ["body"], "relations": ["related"]});
+        let res = deploy(&server, &token, "blog", &manifest.to_string(), "").await;
+        assert_eq!(res.status, 200, "{}", res.body);
+        let ws = workspace_with_template(&server, &root, "A", "blog").await;
+        create_user(&server.pool, "editor@example.test", false).await;
+        add_member(&server, ws, "editor@example.test", "editor").await;
+        let editor = login(&server, "editor@example.test", PASSWORD).await;
+        let entries = format!("/api/admin/workspaces/{ws}/entries");
+        let key = api_key(&server, &root, ws, &["read", "register"]).await;
+        let mut related = Vec::new();
+        // 読了時間が最小の1分にならない長さにする（値を読まなくても1分になるため）
+        for slug in ["dep", "main"] {
+            let text = "あ".repeat(1200);
+            let body = json!({"type": "doc", "content": [
+                {"type": "paragraph", "content": [{"type": "text", "text": text}]}
+            ]});
+            let fields = json!({"title": format!("title-{slug}"), "slug": slug, "subtitle": "sub",
+                "body": body, "related": related});
+            let created = send(
+                &server,
+                "POST",
+                &entries,
+                &editor,
+                Some(&json!({"contentType": "post", "fields": fields}).to_string()),
+            )
+            .await;
+            let created = parse(&created);
+            let publish = format!("{entries}/{}/publish", created["id"].as_str().unwrap());
+            let res = send(&server, "POST", &publish, &editor, Some("{\"revision\":1}")).await;
+            assert_eq!(res.status, 200, "{}", res.body);
+            // 前に作った記事を、関連記事に固定する
+            let path = format!("{entries}/{}/related", created["id"].as_str().unwrap());
+            let pinned = json!({"pinned": related, "excluded": []}).to_string();
+            let res = send(&server, "PUT", &path, &editor, Some(&pinned)).await;
+            assert_eq!(res.status, 200, "{}", res.body);
+            related = vec![created["translationGroupId"].clone()];
+        }
+
+        let ask = |selection: String| {
+            let (server, key) = (&server, &key);
+            async move {
+                let query = format!(
+                    "{{ postList(locale: \"ja\") {{ {selection} }}
+                        postBySlug(slug: \"main\", locale: \"ja\") {{ {selection} }} }}"
+                );
+                let registered = register(server, ws, key, &query).await;
+                assert_eq!(registered.status, 201, "{selection}: {}", registered.body);
+                let id = registered.json_str("id").unwrap();
+                parse(&run(server, ws, key, &id, json!({})).await)["data"].clone()
+            }
+        };
+        let all = ask(FIELDS.join(" ")).await;
+        let main = &all["postBySlug"];
+        assert_eq!(&all["postList"][0], main);
+        assert_eq!(all["postList"].as_array().unwrap().len(), 2);
+        for name in [
+            "title",
+            "subtitle",
+            "body",
+            "bodyHtml",
+            "bodyMarkdown",
+            "aiMarkdown",
+        ] {
+            assert!(!main[name].is_null(), "{name}");
+        }
+        assert_eq!(main["readingTime"], 3);
+        assert!(main["related"][0]["bodyHtml"].is_string());
+        assert_eq!(main["relatedEntries"][0]["title"], "title-dep");
+        // フラグメントで選んだものと、同じ名前を別の中身で2回選んだものも欠けない
+        let split = "id ... on Post { title } ...F } postBySlug(slug: \"main\", locale: \"ja\") { subtitle } }
+             fragment F on Post { bodyHtml related { title } related { bodyHtml }";
+        let split = register(&server, ws, &key, &format!("{{ postBySlug(slug: \"main\", locale: \"ja\") {{ {split} }}")).await;
+        assert_eq!(split.status, 201, "{}", split.body);
+        let split = parse(&run(&server, ws, &key, &split.json_str("id").unwrap(), json!({})).await);
+        let split = &split["data"]["postBySlug"];
+        for name in ["id", "title", "subtitle", "bodyHtml"] {
+            assert_eq!(split[name], main[name], "{name}");
+        }
+        for name in ["title", "bodyHtml"] {
+            assert_eq!(split["related"][0][name], main["related"][0][name], "{name}");
+        }
+        for field in FIELDS {
+            let name = field.split(' ').next().unwrap();
+            let one = ask(format!("x: {field}")).await;
+            assert_eq!(&one["postBySlug"]["x"], &main[name], "{name}");
+            assert_eq!(one["postList"][1]["x"], all["postList"][1][name], "{name}");
+        }
+    })
+    .await;
+}
+
 /// サイトマップの一覧（05-urls-and-redirects.md「サイトマップ」）。公開中の記事だけが載ることは INV-PUB-07・08 で確かめ、
 /// ここでは、続きの取り方・最終更新日・テンプレートでの除外の細部を確かめる。
 #[tokio::test]

@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 use super::ai_groups;
 use super::data::{self, Entry};
+use super::needs::Needs;
 use crate::content::unpublish_schedule::not_ended;
 use crate::content::{corrections, freshness};
 use crate::schema::manifest::{ContentType, FieldType, Manifest};
@@ -186,12 +187,14 @@ pub(super) async fn material_urls(
     target_ct: &str,
     groups: &[Uuid],
 ) -> Result<Vec<String>> {
-    Ok(data::resolve_groups(conn, target_ct, &e.locale, groups)
-        .await?
-        .into_iter()
-        .filter(|t| is_material(manifest, t) && t.id != e.id)
-        .map(|t| t.url)
-        .collect())
+    Ok(
+        data::resolve_groups(conn, target_ct, &e.locale, groups, &Needs::NOTHING)
+            .await?
+            .into_iter()
+            .filter(|t| is_material(manifest, t) && t.id != e.id)
+            .map(|t| t.url)
+            .collect(),
+    )
 }
 
 /// 記事のMarkdown版。素材にならない記事では None。
