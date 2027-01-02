@@ -1,4 +1,4 @@
-<!-- source-sha256: 188c2bb5e8c3364ffc7df1c9118154041f1a22df6f2c78b1fd9927f2ac431389 -->
+<!-- source-sha256: 2233c496f9cd92a716b73f9e9ff5961de9163cf230d54b7b01af96f61d12150c -->
 # Configuration file
 
 This is the TOML file that `yomi-server init` creates (`./data/yomi/config.toml` with the official Docker Compose). The server does not start if the file has an unknown item. Restart the server after changing it.
@@ -170,6 +170,7 @@ Media used in drafts and private entries can also be fetched by anyone who knows
 Adding `?w=640` to an image URL returns the image shrunk to that width, and `?w=640&format=webp` returns it as WebP. Only the widths in `transform_widths` are accepted (others get 400), and an image is never made larger than the original. `url(width:, format:)` and `widths` in the delivery API, and `srcset` in the HTML of entry bodies, are also built from this list.
 
 - A converted image is created and saved to storage the first time it is requested, and the saved one is returned from then on. It does not count toward the workspace's media size.
+- If a conversion takes longer than `processing_timeout_seconds`, the answer is 503 (with `Retry-After`) for now. The conversion continues in the background and its result is saved, so requests made after it finishes get the image. While it continues, it counts toward the number of images converted at the same time, and the same conversion is not started again.
 - When you delete the original image, the converted images also stop being returned immediately, and are deleted later.
 - Changing the widths does not convert anything again. New widths are created when they are requested. Images in widths that are no longer used remain (they are deleted together with the original image).
 - Conversion uses CPU. If a server with few CPUs returns many 503s, put a CDN in front so that it is not asked to convert the same image repeatedly.

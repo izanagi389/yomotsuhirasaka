@@ -217,6 +217,8 @@ pub struct Inner {
     pub media_serves: crate::media::slots::ServeSlots,
     /// 同時に行う画像の変換の枠（INV-MED-08）。
     pub media_transforms: Arc<tokio::sync::Semaphore>,
+    /// 続いている画像の変換。
+    pub running_transforms: crate::media::running::RunningTransforms,
     /// メディアのファイルの保存先。
     pub media_storage: crate::media::storage::Storage,
 }
@@ -399,6 +401,7 @@ impl AppState {
             media_transforms: Arc::new(tokio::sync::Semaphore::new(
                 config.media.max_concurrent_transforms as usize,
             )),
+            running_transforms: crate::media::running::RunningTransforms::default(),
             media_storage,
             scripts,
             oidc,

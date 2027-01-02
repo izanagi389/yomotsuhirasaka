@@ -10,24 +10,27 @@
 //!   送る時間（`media::serve`）に上限を付ける。
 //! - 幅は設定の一覧（`media.transform_widths`）の中からだけ選べる。一覧にない幅、WebP 以外の形式は断る（INV-MED-07）。
 //! - 一度作った画像は保存して次から返す。変換は同時に行う数に上限を付け、超えたら待たせずに 503 を返す（INV-MED-08）。
-//!   変換にも、アップロードのときと同じ画素数と時間の上限を当てる。
+//!   変換にも、アップロードのときと同じ画素数と時間の上限を当てる。時間を超えたら 503 を返すが、変換は最後まで続けて保存し、
+//!   次からはそれを返す。
 //! - 変換した画像は、返すたびに元のファイルがあるかを確かめる。元を削除したら、保存したものが残っていても返さない
 //!   （原則3、INV-MED-09）。
 //! - 下書きや非公開の記事で使っているメディアも、URLを知っていれば取得できる（13-security.md「メディア」）。
 //! - 保存先に届かない（S3互換の保存先が止まっているなど）ときは 503。ローカルに代わりに置くことはしない（01-architecture.md「メディア」）。
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
+use tokio::sync::{OwnedSemaphorePermit, oneshot};
 use uuid::Uuid;
 
 use super::AppState;
-use super::admin_media::{Slowed, run_with_permit};
 use super::extract::ClientIp;
 use crate::media::process::Format;
+use crate::media::removal;
+use crate::media::running::RunningMark;
 use crate::media::serve;
 use crate::media::slots::Full;
 use crate::media::storage::{Opened, Variant};
@@ -187,6 +190,11 @@ async fn transformed(
         // 読めなければ作り直す
         Err(e) => tracing::error!("cannot open transformed image: {e:#}"),
     }
+    let key = (ws, file.to_owned(), variant);
+    // 時間の上限を超えて続いている同じ変換があれば、重ねて始めない
+    if state.running_transforms.is_overdue(&key) {
+        return Err(Refused::Busy);
+    }
     // 同時に行う変換の数の上限。待たせずに断る（INV-MED-08）。元を読む前に取る（断る要求でメモリを使わない）
     let Ok(slot) = state.media_transforms.clone().try_acquire_owned() else {
         return Err(Refused::Busy);
@@ -197,40 +205,98 @@ async fn transformed(
         Ok(None) => return Err(Refused::NotFound),
         Err(e) => return Err(unavailable("cannot read media file", &e)),
     };
-    let max_pixels = media.max_pixels;
-    let deadline = tokio::time::Instant::now()
-        + Duration::from_secs(u64::from(media.processing_timeout_seconds));
-    let bytes = match run_with_permit(slot, deadline, move || {
-        transform::transform(&source, source_format, variant.width, output, max_pixels)
-    })
-    .await
-    {
-        Ok(Ok(bytes)) => bytes,
-        Ok(Err(rejected)) => {
-            // 保存した画像は検査してエンコードし直したものなので、ここには来ないはず
-            tracing::error!("cannot transform media file: {rejected:?}");
-            return Err(Refused::Failed);
-        }
-        Err(Slowed::Timeout | Slowed::NoSlot) => return Err(Refused::Busy),
-        Err(Slowed::Panicked) => return Err(Refused::Failed),
+    let job = Transform {
+        ws,
+        file: file.to_owned(),
+        source,
+        source_format,
+        variant,
+        output,
     };
-    if let Err(e) = storage.put_variant(ws, file, variant, &bytes).await {
-        // 保存できなくても、作った画像は返す（次の要求でまた作る）
-        tracing::error!("cannot save transformed image: {e:#}");
+    let limit = Duration::from_secs(u64::from(media.processing_timeout_seconds));
+    let mark = state.running_transforms.start(key, Instant::now() + limit);
+    let (finished, transformed) = oneshot::channel();
+    // 応答を待つ時間が過ぎても、要求が切れても、変換と保存は最後まで続ける。変換のスレッドは止められないので、結果を
+    // 捨てると、時間のかかる画像は求められるたびに同じ変換を繰り返し、いつまでも返せない
+    let made = tokio::spawn(job.run(state.clone(), slot, mark, finished));
+    // 時間の上限は変換にだけ当てる。保存先への書き込みには、保存先の時間の上限がある
+    if tokio::time::timeout(limit, transformed).await.is_err() {
+        return Err(Refused::Busy);
     }
-    // 変換の間に元が削除されていたら、作ったものを消して返さない
-    if let Err(refused) = ensure_live(state, ws, file).await {
-        if refused == Refused::NotFound
-            && let Err(e) = storage.remove_variants(ws, file).await
-        {
-            tracing::error!("cannot remove transformed images: {e:#}");
-        }
-        return Err(refused);
-    }
+    let bytes = made.await.map_err(|e| {
+        tracing::error!("image transform stopped: {e}");
+        Refused::Failed
+    })??;
     Ok(Opened {
         len: bytes.len() as u64,
         reader: Box::pin(std::io::Cursor::new(bytes)),
     })
+}
+
+/// 画像の変換1件。
+struct Transform {
+    ws: Uuid,
+    file: String,
+    source: Vec<u8>,
+    source_format: Format,
+    variant: Variant,
+    output: Output,
+}
+
+impl Transform {
+    /// 変換して保存する。枠は、変換と保存が終わるまで持ち続ける（応答を返した後に続くものも、同時に行う数に数える。INV-MED-08）。
+    /// 変換が終わったら（失敗でも）`finished` で知らせる。
+    async fn run(
+        self,
+        state: AppState,
+        slot: OwnedSemaphorePermit,
+        mark: RunningMark,
+        finished: oneshot::Sender<()>,
+    ) -> Result<Vec<u8>, Refused> {
+        let _held = (slot, mark);
+        let Self {
+            ws,
+            file,
+            source,
+            source_format,
+            variant,
+            output,
+        } = self;
+        let max_pixels = state.config.media.max_pixels;
+        let transformed = tokio::task::spawn_blocking(move || {
+            transform::transform(&source, source_format, variant.width, output, max_pixels)
+        });
+        let transformed = transformed.await;
+        // 時間切れか切断で、もう待っていないこともある
+        let _ = finished.send(());
+        let bytes = match transformed {
+            Ok(Ok(bytes)) => bytes,
+            Ok(Err(rejected)) => {
+                // 保存した画像は検査してエンコードし直したものなので、ここには来ないはず
+                tracing::error!("cannot transform media file: {rejected:?}");
+                return Err(Refused::Failed);
+            }
+            Err(e) => {
+                tracing::error!("image transform stopped: {e}");
+                return Err(Refused::Failed);
+            }
+        };
+        // 変換の間に元が削除されていたら、保存しない
+        ensure_live(&state, ws, &file).await?;
+        let storage = &state.media_storage;
+        if let Err(e) = storage.put_variant(ws, &file, variant, &bytes).await {
+            // 保存できなくても、作った画像は返す（次の要求でまた作る）
+            tracing::error!("cannot save transformed image: {e:#}");
+        }
+        // 保存の間に元が削除されていたら、作ったものを消して返さない
+        if let Err(refused) = ensure_live(&state, ws, &file).await {
+            if refused == Refused::NotFound {
+                removal::remove_or_retry(&state.pool, &state.keys, storage, ws, Some(&file)).await;
+            }
+            return Err(refused);
+        }
+        Ok(bytes)
+    }
 }
 
 /// 削除されていないメディアのファイルかを、DB で照合する（原則3。保存先にファイルがあるかは信用しない）。
