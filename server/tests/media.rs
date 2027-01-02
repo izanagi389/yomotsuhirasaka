@@ -4,12 +4,15 @@
 
 mod common;
 
+use std::time::Duration;
+
 use common::content::*;
 use common::organizations::{create_org, create_ws_in};
 use common::server::*;
 use common::with_scratch;
 use image::ImageFormat;
 use serde_json::{Value, json};
+use yomi_server::config::DatabaseConfig;
 use yomi_server::{worker, workspace_db};
 
 fn parse(res: &Resp) -> Value {
@@ -264,14 +267,121 @@ async fn one_organization_cannot_hold_every_slot() {
 
 /// 画像を1つアップロードして、配信のパスを返す。
 async fn uploaded_image(server: &Server, s: &Login, ws: uuid::Uuid) -> String {
+    uploaded_png(server, s, ws, &png(60, 60, 3)).await
+}
+
+/// 渡した PNG をアップロードして、配信のパスを返す。
+async fn uploaded_png(server: &Server, s: &Login, ws: uuid::Uuid, bytes: &[u8]) -> String {
     let media = format!("/api/admin/workspaces/{ws}/media");
-    let res = upload(server, &media, s, "image/png", &png(60, 60, 3)).await;
+    let res = upload(server, &media, s, "image/png", bytes).await;
     assert_eq!(res.status, 201, "{}", res.body);
     path_of(&res.json_str("url").unwrap()).to_owned()
 }
 
 async fn fetch_from(server: &Server, path: &str, ip: &str) -> RawResp {
     request_bytes(server, "GET", path, &[("X-Forwarded-For", ip)], None).await
+}
+
+/// 変換が時間の上限を超えると 503 を返すが、変換は続けて保存し、次の要求にはそれを返す。
+#[tokio::test]
+async fn a_slow_transform_is_kept_for_the_next_request() {
+    with_scratch(|app, migration| async move {
+        let (uploader, slow) = uploader_and_slow_server(&app, &migration).await;
+        let (root, token) = root_with_deploy_token(&uploader).await;
+        assert_eq!(
+            deploy(&uploader, &token, "blog", &blog_manifest(), "")
+                .await
+                .status,
+            200
+        );
+        let ws = workspace_with_template(&uploader, &root, "A", "blog").await;
+        let variant = format!(
+            "{}?w=320&format=webp",
+            uploaded_png(&uploader, &root, ws, &png(400, 200, 1)).await
+        );
+        let free = slow.state.media_transforms.available_permits();
+
+        let res = request_bytes(&slow, "GET", &variant, &[], None).await;
+        assert_eq!(res.status, 503);
+        assert!(res.header("retry-after").is_some());
+        wait_for_transforms(&slow, free).await;
+        // 時間の上限は0のままなので、返るのは保存したもの
+        let res = request_bytes(&slow, "GET", &variant, &[], None).await;
+        assert_eq!(res.status, 200);
+        assert_eq!(res.header("content-type"), Some("image/webp"));
+    })
+    .await;
+}
+
+/// 応答を返した後に続く変換の間に元の画像を削除したら、変換した画像を保存先に残さない。同じ変換は重ねて始めない。
+#[tokio::test]
+async fn a_slow_transform_of_deleted_media_is_not_kept() {
+    with_scratch(|app, migration| async move {
+        let (uploader, slow) = uploader_and_slow_server(&app, &migration).await;
+        let (root, token) = root_with_deploy_token(&uploader).await;
+        assert_eq!(
+            deploy(&uploader, &token, "blog", &blog_manifest(), "")
+                .await
+                .status,
+            200
+        );
+        let ws = workspace_with_template(&uploader, &root, "A", "blog").await;
+        // 削除を確定するまでに変換が終わらない大きさ
+        let path = uploaded_png(&uploader, &root, ws, &png(3000, 2000, 1)).await;
+        let file = path.rsplit('/').next().unwrap();
+        let db = workspace_db::lookup(&uploader.pool, ws)
+            .await
+            .unwrap()
+            .unwrap();
+        let free = slow.state.media_transforms.available_permits();
+
+        // 確定するまでは、ほかからは削除されていないように見える
+        let mut tx = workspace_db::begin(&uploader.pool, &db).await.unwrap();
+        sqlx::query("UPDATE media SET deleted_at = now() WHERE file = $1")
+            .bind(file)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let variant = format!("{path}?w=1920&format=webp");
+        let res = request_bytes(&slow, "GET", &variant, &[], None).await;
+        assert_eq!(res.status, 503);
+        // 続いている間に求め直しても、同じ変換を重ねない
+        let res = request_bytes(&slow, "GET", &variant, &[], None).await;
+        assert_eq!(res.status, 503);
+        assert_eq!(slow.state.media_transforms.available_permits(), free - 1);
+        tx.commit().await.unwrap();
+        assert!(slow.state.media_transforms.available_permits() < free);
+        wait_for_transforms(&slow, free).await;
+        let stem = file.split_once('.').unwrap().0;
+        let root_dir = &slow.state.config.media.root;
+        let kept = root_dir.join(format!("{}/variants/{stem}", ws.simple()));
+        assert!(!kept.exists());
+    })
+    .await;
+}
+
+/// 同じDBと保存先を使う2つのサーバー。2つ目は画像の処理の時間の上限が0なので、変換は必ず時間切れになる。
+async fn uploader_and_slow_server(
+    app: &DatabaseConfig,
+    migration: &DatabaseConfig,
+) -> (Server, Server) {
+    let cfg = config(app, migration);
+    let mut slow = config(app, migration);
+    slow.media = cfg.media.clone();
+    slow.media.processing_timeout_seconds = 0;
+    slow.media.max_concurrent_transforms = 2;
+    (start(cfg).await, start(slow).await)
+}
+
+/// 続いている変換がすべて終わるまで待つ。
+async fn wait_for_transforms(server: &Server, free: usize) {
+    for _ in 0..600 {
+        if server.state.media_transforms.available_permits() == free {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("transforms did not finish");
 }
 
 /// 接続元ごとの回数（R17）。上限を超えたら、ファイルを開かずに 429 を返す。0 なら数えない。
