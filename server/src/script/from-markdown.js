@@ -46,7 +46,7 @@ OTHER DEALINGS IN THE SOFTWARE.
 
 ----
 
-markdown-it 15.2.1
+markdown-it 15.2.2
 
 Copyright (c) 2014 Vitaly Puzrin, Alex Kocharin.
 
@@ -1475,11 +1475,11 @@ var lib = {
 };
 function parseLinkLabel(state, start, disableNested) {
   var _state$linkLabelEnds, _state$imageLabelEnds;
-  let cache = disableNested ? (_state$linkLabelEnds = state.linkLabelEnds) !== null && _state$linkLabelEnds !== void 0 ? _state$linkLabelEnds : state.linkLabelEnds = {} : (_state$imageLabelEnds = state.imageLabelEnds) !== null && _state$imageLabelEnds !== void 0 ? _state$imageLabelEnds : state.imageLabelEnds = {}, max = state.posMax, cached = cache[start];
+  let cache = disableNested ? (_state$linkLabelEnds = state.linkLabelEnds) !== null && _state$linkLabelEnds !== void 0 ? _state$linkLabelEnds : state.linkLabelEnds = /* @__PURE__ */ new Map() : (_state$imageLabelEnds = state.imageLabelEnds) !== null && _state$imageLabelEnds !== void 0 ? _state$imageLabelEnds : state.imageLabelEnds = /* @__PURE__ */ new Map(), max = state.posMax, cached = cache.get(start);
   if (cached !== void 0) return cached < max ? cached : -1;
   let oldPos = state.pos, labelEnd = -1, level = 1;
   for (state.pos = start + 1; state.pos < max; ) {
-    var _cache$prevPos, _state$linkLabelEnds2;
+    var _state$linkLabelEnds2;
     let marker = state.src.charCodeAt(state.pos);
     if (marker === 93 && (level--, level === 0)) {
       labelEnd = state.pos;
@@ -1491,11 +1491,12 @@ function parseLinkLabel(state, start, disableNested) {
       if (disableNested) break;
       continue;
     }
-    if (cache[prevPos] === -1) break;
-    let end = (_cache$prevPos = cache[prevPos]) !== null && _cache$prevPos !== void 0 ? _cache$prevPos : (_state$linkLabelEnds2 = state.linkLabelEnds) === null || _state$linkLabelEnds2 === void 0 ? void 0 : _state$linkLabelEnds2[prevPos];
+    let nestedEnd = cache.get(prevPos);
+    if (nestedEnd === -1) break;
+    let end = nestedEnd ?? ((_state$linkLabelEnds2 = state.linkLabelEnds) === null || _state$linkLabelEnds2 === void 0 ? void 0 : _state$linkLabelEnds2.get(prevPos));
     end !== void 0 && end >= 0 && (state.pos = end), level++;
   }
-  return state.pos = oldPos, (labelEnd >= 0 || max === state.src.length) && (cache[start] = labelEnd), labelEnd;
+  return state.pos = oldPos, (labelEnd >= 0 || max === state.src.length) && cache.set(start, labelEnd), labelEnd;
 }
 function parseLinkDestination(str2, start, max) {
   let code2, pos = start, result = {
