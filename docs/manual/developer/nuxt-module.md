@@ -231,6 +231,7 @@ const { text, result, status } = useYomiSearch({ locale: "ja", mode: "HYBRID", f
 
 - 回数の制限は、訪問者の入力のたびにCMSが呼ばれ、ベクトル検索ならワークスペースの予算（訪問者の検索語の埋め込みの分）も減るためです。数えるのはサイトのサーバーのメモリの中だけです（プロセスごと）。
 - CDN やリバースプロキシの後ろでは、接続元のアドレスが全員同じになり、訪問者全員で1つの上限を共有します。手前のプロキシが付けるヘッダーを `ipHeader` に書いてください（`x-forwarded-for` はいちばん右の値を使います）。訪問者が偽れるヘッダーは書かないでください。本番のビルドで空のままなら、ビルドのログに注意を出します。
+- ルートは、`Content-Type: application/json` でないリクエスト（415）と、ブラウザがほかのオリジンから送ったと示したリクエスト（`Sec-Fetch-Site` が `same-origin` 以外。403）を断ります。ほかのサイトのページから、訪問者の回数や予算を使わせないためです。`useYomiSearch` と `<YomiSearchBox>` は、そのまま使えます。
 - 検索語は 500 文字まで。空の検索語では CMS を呼ばずに空の結果を返します。同じ検索の結果は 60 秒だけサーバーの中に覚えておき、CMSのWebhookを受けたら消します。応答は `Cache-Control: private, no-store` です。
 - `useYomiSearch` の `locale` は必須です（サイトのロケールの決め方はサイトごとに違うので、モジュールは推測しません）。既定は `HYBRID` で 10 件（上限 50）。入力が止まってから（既定 300 ミリ秒）検索し、後から始めた検索の結果を古い結果で上書きしません。`status` は `idle`・`loading`・`done`・`error`・`rateLimited` です。
 - `<YomiSearchBox>` は、`<search>` の中にラベル付きの検索欄と結果の `<ol>` を描きます。クラスもスタイルも、決まった文言も持ちません。状態はスロット（`loading`・`empty`・`budgetExhausted`・`keywordDisabled`・`rateLimited`・`error`）でだけ描きます。結果1件は `#hit="{ hit, href, segments }"` で置き換えられます。既定は、パンくず（なければURL）のリンクと、一致した箇所を `<mark>` で囲んだ抜粋です。

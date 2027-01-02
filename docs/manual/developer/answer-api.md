@@ -44,6 +44,7 @@ const question = ref("");
 
 - ルートは SSE で、`verdict`（判定。`answerable` が false なら本文は来ない）→ `delta`（本文の断片）→ `final`（最終判定）の順にイベントを返します。`error` が来たら終わりです。予算切れや質問の拒否など、CMS が断ったときは、最初に `error` が来ることもあります。
 - ブラウザに渡すエラーはコードだけです: `RATE_LIMITED`、`ANSWER_BUDGET_EXHAUSTED`、`QUESTION_EMPTY`、`QUESTION_TOO_LONG`、`QUESTION_REFUSED`、`LOCALE_NOT_SUPPORTED`、`LLM_UNAVAILABLE`、`ANSWER_BUSY`、`ANSWER_FAILED`。ストリームが始まる前に断られたら、状態コードと `{ "code": "…" }` を返します（回数の制限は 429 と `Retry-After`）。
+- ルートは、`Content-Type: application/json` でないリクエスト（415）と、ブラウザがほかのオリジンから送ったと示したリクエスト（`Sec-Fetch-Site` が `same-origin` 以外。403）を、`ANSWER_FAILED` で断ります。ほかのサイトのページから、訪問者の回数や予算を使わせないためです。`useYomiAnswer` は、そのまま使えます。
 - 訪問者の識別子は、訪問者の IP アドレスを回答のキーで HMAC-SHA256 にかけたものです。IP アドレスそのものは CMS に送りません。CDN やリバースプロキシの後ろでは `ipHeader` を設定してください。しないと、訪問者全員で1つの上限を共有します。
 - `<YomiAnswerText>` は、段落、箇条書き、太字、リンク（http、https だけ）、インラインのコード、コードのかたまりだけを、`v-html` を使わずに描きます。画像は描きません。見出しは太字の段落になります。クラスもスタイルも付けません。
 - 本文の `[n]` は、`citation` が同じ出典のセクションへのリンク（`<sup><a href="url#anchor">[n]</a></sup>`）です。`#citation="{ n, source, href }"` のスロットで置き換えられます。
@@ -86,6 +87,7 @@ subscription AskStream($q: String!, $locale: String!, $visitor: String) {
 - **`cached`（回答キャッシュから返したか）を訪問者に渡さないでください。** 誰かが同じ質問をしたかどうかが分かってしまいます。Nuxt モジュールはクエリでも選びません。
 - CMS のエラーのメッセージをそのまま渡さず、コードから自分の文言を出してください。
 - サイトの側でも回数を制限してください。
+- `Content-Type: application/json` でないリクエストと、`Sec-Fetch-Site` が `same-origin` 以外のリクエストを断ってください（ヘッダーがなければ通します）。ほかのサイトのページから呼ばれるのを防ぎます。
 - 回答の応答をキャッシュしないでください。
 
 ## 回答の中身

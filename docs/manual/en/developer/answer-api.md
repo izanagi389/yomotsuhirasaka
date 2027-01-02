@@ -1,4 +1,4 @@
-<!-- source-sha256: 9d952efebcc336bc49d0573e77ed9fb34851541ef63a67fb69aeb5d4f4150eca -->
+<!-- source-sha256: a95b6b75e846c670f6378bb5f07f989034bbdfe349ba39733bcaaec12a2f302c -->
 # Answer API (chatbot)
 
 This API answers visitors' questions with sources, based only on published entries. No UI components are provided. Your site builds the screen.
@@ -45,6 +45,7 @@ const question = ref("");
 
 - The route uses SSE, and returns events in the order `verdict` (if `answerable` is false, no text follows) → `delta` (a piece of the text) → `final` (the final verdict). If `error` arrives, the stream ends there. When the CMS refuses the question, for example because the budget has run out, `error` can be the first event.
 - Errors are passed to the browser only as codes: `RATE_LIMITED`, `ANSWER_BUDGET_EXHAUSTED`, `QUESTION_EMPTY`, `QUESTION_TOO_LONG`, `QUESTION_REFUSED`, `LOCALE_NOT_SUPPORTED`, `LLM_UNAVAILABLE`, `ANSWER_BUSY`, `ANSWER_FAILED`. If the request is refused before the stream starts, a status code and `{ "code": "…" }` are returned (429 and `Retry-After` for rate limits).
+- The route refuses requests whose `Content-Type` is not `application/json` (415), and requests that the browser marks as sent from another origin (a `Sec-Fetch-Site` other than `same-origin`. 403), with `ANSWER_FAILED`. This is so that pages on other sites cannot use up a visitor's limit or the budget. `useYomiAnswer` works as it is.
 - The visitor identifier is the visitor's IP address put through HMAC-SHA256 with the answer key. The IP address itself is not sent to the CMS. Behind a CDN or reverse proxy, set `ipHeader`. Otherwise, all visitors share one limit.
 - `<YomiAnswerText>` renders only paragraphs, lists, bold, links (http and https only), inline code and code blocks, without using `v-html`. It does not render images. Headings become bold paragraphs. It adds no classes or styles.
 - `[n]` in the text is a link to the section of the source with the same `citation` (`<sup><a href="url#anchor">[n]</a></sup>`). You can replace it with the slot `#citation="{ n, source, href }"`.
@@ -87,6 +88,7 @@ Pass a value for each visitor in `visitorId`, **as a hash** (up to 128 character
 - **Do not pass `cached` (whether the answer came from the answer cache) to visitors.** It would reveal whether someone has asked the same question. The Nuxt module does not even select it in the query.
 - Do not pass on the CMS's error messages as they are. Show your own text based on the code.
 - Limit the number of requests on your site too.
+- Refuse requests whose `Content-Type` is not `application/json`, and requests whose `Sec-Fetch-Site` is not `same-origin` (let requests without the header through). This keeps pages on other sites from calling the route.
 - Do not cache answer responses.
 
 ## What an answer contains
