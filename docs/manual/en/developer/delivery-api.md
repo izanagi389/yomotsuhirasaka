@@ -1,4 +1,4 @@
-<!-- source-sha256: 6490b87c89568ce046e87e74b5f8c67dca34231e6d7450b55700c9da6babc9b4 -->
+<!-- source-sha256: bb5c32f33428f232f834ae66a03f8140e5eaa9a737dd410bef41b4559f661084 -->
 # Delivery API
 
 This is a GraphQL API. Call it from your site's server. **Do not let browsers call it directly.** There are no public keys.
@@ -363,7 +363,7 @@ If the server administrator turns on shared caches ([Shared caches](../operator/
 
 ## Preview
 
-If you send a preview token in the `X-Yomi-Preview-Token` header, in addition to a key for reading, only that entry is returned as a draft (only for queries that get one entry). The token does not work by itself. The response has `Cache-Control: private, no-store`. **Do not put it in a shared cache or in your site's cache.**
+If you send a preview token in the `X-Yomi-Preview-Token` header, in addition to a key for reading, only that entry is returned as a draft (only for queries that get one entry). The token does not work by itself. If the person who issued it can no longer edit entries (because their membership or role changed), the token stops working even before it expires (`invalid_preview_token`). The response has `Cache-Control: private, no-store`. **Do not put it in a shared cache or in your site's cache.**
 
 ## Errors
 

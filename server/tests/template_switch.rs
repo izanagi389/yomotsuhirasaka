@@ -831,6 +831,18 @@ async fn entries_of_a_removed_type_cannot_be_restored() {
         )
         .await;
 
+        let wdb = workspace_db::lookup(&server.pool, ws).await.unwrap().unwrap();
+        let mut tx = workspace_db::begin(&server.pool, &wdb).await.unwrap();
+        sqlx::query(
+            "INSERT INTO review_requests (id, entry_id, requested_by, requested_revision, state, comment, closed_at)
+             VALUES (gen_random_uuid(), $1, gen_random_uuid(), 1, 'rejected', 'COMMENT', now())",
+        )
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+
         let switch = format!("/api/admin/workspaces/{ws}/template");
         for template in ["tpl-b", "tpl-a"] {
             let body = json!({"template": template, "allowDestructive": true}).to_string();
@@ -843,11 +855,11 @@ async fn entries_of_a_removed_type_cannot_be_restored() {
         let deleted = get(&server, &format!("/api/admin/workspaces/{ws}/deleted-entries"), &root).await;
         assert_eq!(deleted.status, 200, "{}", deleted.body);
         assert!(!deleted.body.contains(&id.to_string()), "{}", deleted.body);
-        let wdb = workspace_db::lookup(&server.pool, ws).await.unwrap().unwrap();
         let mut tx = workspace_db::begin(&server.pool, &wdb).await.unwrap();
         let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM versions WHERE entry_id = $1 AND url IS NOT NULL").bind(id).fetch_one(&mut *tx).await.unwrap();
         let contents: i64 = sqlx::query_scalar("SELECT count(*) FROM versions WHERE num_nonnulls(fields, rendered, signed_content) > 0").fetch_one(&mut *tx).await.unwrap();
-        assert_eq!((kept, contents), (1, 0));
+        let reviews: i64 = sqlx::query_scalar("SELECT count(*) FROM review_requests").fetch_one(&mut *tx).await.unwrap();
+        assert_eq!((kept, contents, reviews), (1, 0, 0));
     })
     .await;
 }

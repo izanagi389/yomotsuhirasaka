@@ -4,13 +4,17 @@
 // サーバー管理者と組織の管理者は、ここでワークスペースを作る（WorkspaceCreateDialog）。
 import { Plus } from "@lucide/vue";
 
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 
 const { t } = useI18n();
 const { me } = useAuth();
 const { data: all, error } = await useWorkspaces();
-const { organizations, allClosed, error: organizationsError, current: organization, selectable, canCreate, select } = await useOrganizationScope();
+const { organizations, allClosed, error: organizationsError, current: organization, selectable, canCreate: createAllowed, select } = await useOrganizationScope();
+// サーバー管理者は、多要素認証（SSOなら CMS のパスキー）を設定するまで、自分が所属するものだけが見え、作ることもできない
+const mfaNeeded = computed(() => !!me.value?.isServerAdmin && (me.value.sso ? me.value.passkeyRequired : !me.value.mfaEnabled));
+const canCreate = computed(() => createAllowed.value && !mfaNeeded.value);
 const workspaces = computed(() => (selectable.value ? all.value?.filter((w) => w.organizationId === organization.value?.id) : all.value));
 // 組織の管理者に見えるのは、自分にロールのあるワークスペースだけ。組織のすべてのワークスペースは、組織の設定にある
 const emptyHelp = computed(() => {
@@ -38,7 +42,13 @@ async function created(w: { id: string; name: string; organizationId: string }) 
     </PageHeader>
     <FormError :error="error ?? organizationsError" />
     <SsoRequiredNotice />
-    <EmptyState v-if="workspaces && workspaces.length === 0 && !allClosed" :title="t(selectable ? 'workspaces.emptyInOrganization' : 'workspaces.empty')" :description="emptyHelp">
+    <Alert v-if="mfaNeeded" data-testid="workspaces-mfa-needed">
+      <AlertDescription>
+        {{ t("workspaces.mfaNeeded") }}
+        <NuxtLink to="/account/security" class="underline">{{ t("workspaces.mfaNeededLink") }}</NuxtLink>
+      </AlertDescription>
+    </Alert>
+    <EmptyState v-if="workspaces && workspaces.length === 0 && !allClosed && !mfaNeeded" :title="t(selectable ? 'workspaces.emptyInOrganization' : 'workspaces.empty')" :description="emptyHelp">
       <div class="flex flex-wrap justify-center gap-2">
         <Button v-if="canCreate" @click="createOpen = true"><Plus class="size-4" />{{ t("workspaces.new") }}</Button>
         <Button v-if="canCreate && !me?.isServerAdmin" as-child variant="outline">

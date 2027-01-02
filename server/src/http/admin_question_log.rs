@@ -23,7 +23,8 @@ use super::admin_publishing::holder;
 use super::error::ApiError;
 use super::extract::{AuthSession, JsonBody};
 use crate::access::{self, Permission};
-use crate::answer::groups::{MAX_QUESTIONS, SLOTS};
+use crate::answer::group_slots::{Busy, SLOTS};
+use crate::answer::groups::MAX_QUESTIONS;
 use crate::answer::log::{self, Settings, SettingsChange, View};
 use crate::answer::reembed;
 use crate::audit::{self, action};
@@ -105,7 +106,9 @@ pub async fn view(
     let db = db(&state, ws).await?;
     // DBから読む前に枠を取り、計算が終わるまで持つ（待っている間は埋め込みをメモリに持たない。計算のスレッドは
     // 切断では止まらないので、要求と一緒に枠を手放すと、いくつでも重なる）
-    let slot = SLOTS.acquire().await.map_err(anyhow::Error::from)?;
+    let slot = SLOTS.acquire(&db).await.map_err(|Busy| grouping_busy())?;
+    // 枠を待つ間に、権限が外れていることがある（原則3）
+    holder(&state, &current, ws, Permission::ViewQuestionLog).await?;
     // LLM の設定が読めない（鍵の不備など）ときは、意味ではまとめずに見せる（質問ログの閲覧に LLM は要らない）
     let embedding = crate::workspace_llm::embedding(&state.pool, &state.keys, &state.config, ws)
         .await
@@ -134,6 +137,15 @@ pub async fn view(
     .await
     .map_err(anyhow::Error::from)?;
     Ok(Json(out))
+}
+
+/// 質問をまとめる計算の枠が、待つ時間の上限までに空かなかった。
+fn grouping_busy() -> ApiError {
+    ApiError::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "question_grouping_busy",
+        "Too many questions are being grouped. Try again later.",
+    )
 }
 
 #[derive(Serialize)]

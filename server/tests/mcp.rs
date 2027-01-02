@@ -164,6 +164,10 @@ async fn reading_through_mcp() {
         let mut got = ids(&found);
         got.sort();
         assert_eq!(got, expected);
+        for entry in found["entries"].as_array().unwrap() {
+            let slug = entry["url"].as_str().unwrap().rsplit('/').next().unwrap();
+            assert_eq!(entry["title"], format!("題名 {slug}"));
+        }
         assert_eq!(found["keywordSearch"], "AVAILABLE");
         assert_eq!(found["vectorSearch"], "DISABLED");
         assert_eq!(found["entries"][0]["url"].as_str().unwrap().split('/').nth(2), Some("site.example.test"));

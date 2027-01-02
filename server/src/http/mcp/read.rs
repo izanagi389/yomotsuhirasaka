@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 use super::{Reader, ToolError, refused};
 use crate::content::applied_schema;
+use crate::delivery::needs::Needs;
 use crate::delivery::{MAX_OFFSET, ai, data};
 use crate::http::admin_media;
 use crate::schema::manifest::Manifest;
@@ -206,7 +207,7 @@ async fn search(
         None => ToolError::Internal(e),
     })?;
     let ids: Vec<Uuid> = found.hits.iter().map(|h| h.entry_id).collect();
-    let entries = data::by_ids(&mut tx, &ids).await?;
+    let entries = data::by_ids(&mut tx, &ids, &Needs::titles(manifest)).await?;
     tx.rollback().await?;
     let entries: Vec<Value> = entries
         .iter()
@@ -250,7 +251,7 @@ async fn get(
     // 非公開・削除済み・素材にならない記事は、ないものと同じに扱う（あることも知らせない）
     let missing = || refused("No published entry has this ID.");
     let mut tx = workspace_db::begin(&reader.state.pool, &reader.db).await?;
-    let entry = data::by_ids(&mut tx, &[arguments.id])
+    let entry = data::by_ids(&mut tx, &[arguments.id], &Needs::ALL)
         .await?
         .pop()
         .ok_or_else(missing)?;

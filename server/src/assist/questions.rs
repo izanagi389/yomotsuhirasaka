@@ -5,7 +5,7 @@
 //! - 渡すたびに質問ログを読み直す。質問を保存した後に、「拒否する語」やマスクの決まりが増えていることがあるので、
 //!   拒否する語に当てはまる質問は渡さず、渡す文はもう一度マスクする（INV-QA-15, 16。`answer::reembed` と同じ）。
 //! - まとめる計算には1〜2秒かかることがある。その間に消した質問を送らないよう、送る直前に [`confirm`] で照合し直す。
-//! - 対象は、画面と同じく、件数の多い順に [`groups::MAX_QUESTIONS`] 種類まで（ロケールでは分けない）。
+//! - 対象は、画面と同じく、件数の多い順に [`MAX_QUESTIONS`](crate::answer::groups::MAX_QUESTIONS) 種類まで（ロケールでは分けない）。
 
 use std::collections::HashMap;
 
@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use crate::answer::log::Group;
 use crate::answer::refuse;
-use crate::answer::{groups, reembed, settings};
+use crate::answer::{group_slots, reembed, settings};
 use crate::http::AppState;
 use crate::workspace_db::WorkspaceDb;
 
@@ -65,7 +65,7 @@ async fn current(
     db: &WorkspaceDb,
     ws: Uuid,
 ) -> Result<(Vec<Group>, refuse::Rules)> {
-    let slot = groups::SLOTS.acquire().await?;
+    let slot = group_slots::SLOTS.acquire(db).await?;
     let (_, stored) = reembed::load(state, db, ws).await?;
     let refusal = stored.refusal.clone();
     let groups = tokio::task::spawn_blocking(move || {

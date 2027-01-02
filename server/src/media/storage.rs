@@ -32,7 +32,7 @@ pub enum Storage {
 }
 
 /// 変換した画像の種類（幅と形式）。幅は設定の一覧で確かめたもの。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Variant {
     pub width: u32,
     pub format: Format,

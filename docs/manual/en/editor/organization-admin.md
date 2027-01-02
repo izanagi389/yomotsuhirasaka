@@ -1,4 +1,4 @@
-<!-- source-sha256: 02e00d0316140ba67dc629bc1eedcc975e16604ea2f11d1ffc169a90e1c352b2 -->
+<!-- source-sha256: 24920a3e5b59e41f6b7b06685ecea9fe7b71eeed7b4dbd61cba26d59ffb2504c -->
 # For organization administrators
 
 An organization is a unit that groups workspaces and members (such as a company or a department). Organization administrators manage the organization from "Organization settings" in their account menu. If you are an administrator of several organizations, choose one in "Organization" at the top of the screen. Server administrators open it from "Server administration" → "Organization".
@@ -26,7 +26,7 @@ The following also involve entries or visitors' questions, so you cannot manage 
   - You can also invite them to the workspace first. When they accept, they become a member of the organization too.
   - You cannot invite anyone if SMTP is not set up on the server. Ask a server administrator.
 - **Removing from the organization**: Use "Remove from organization" under "Members". The person is also removed from all workspaces of the organization. Their account, and their entries and versions, remain. You cannot remove someone who is the only admin of a workspace, or the last administrator of the organization. Make someone else an admin first.
-- **Resetting a password or multi-factor authentication**: You can issue a reset from "Members" (the link expires after the same time as an invitation). It is issued only for **people who belong only to organizations and workspaces that you manage**. It is not issued for anyone else or for server administrators, and the screen shows the same thing as when it is issued. If the link does not reach the person, ask a server administrator. Also ask a server administrator when SMTP is not set up on the server, and for a password reset for someone who logs in only with single sign-on.
+- **Resetting a password or multi-factor authentication**: You can issue a reset from "Members" (the link expires after the same time as an invitation). It is issued only for **people who belong only to organizations and workspaces that you manage**. It is not issued for anyone else or for server administrators, and the screen and the audit log look the same as when it is issued. If the link does not reach the person, ask a server administrator. Also ask a server administrator when SMTP is not set up on the server, and for a password reset for someone who logs in only with single sign-on.
 
 ### When someone leaves
 
@@ -187,6 +187,6 @@ Invitations to an organization that requires single sign-on can be accepted only
 
 ## Audit log
 
-Under "Audit log", you can see the operations on the organization and the records of all its workspaces. You can filter by kind of operation, by who did it and by period, and download the records (up to 10,000). A column in the list shows which workspace a record belongs to. The text of entries and questions is not included. Even administrators cannot edit or delete records.
+Under "Audit log", you can see the operations on the organization and the records of all its workspaces. You can filter by kind of operation, by who did it and by period, and download the records (up to 10,000). A column in the list shows which workspace a record belongs to. A "reset accepted" record looks the same even when the reset was not issued because the person is out of scope. To find out whether it was issued, ask a server administrator. The text of entries and questions is not included. Even administrators cannot edit or delete records.
 
 With "Export destinations", you can send the records to an external webhook. Each organization can have up to 5. Only records made after the destination was created are sent. If delivery keeps failing for 7 days, it stops, so fix the destination and then press "Resume". For how to build the destination, see [Receiving webhooks](../developer/webhooks.md#audit-log-export-destinations).

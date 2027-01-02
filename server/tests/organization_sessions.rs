@@ -222,6 +222,80 @@ async fn the_session_reaches_only_its_organization() {
     .await;
 }
 
+/// 表示名はほかの組織でも見えるので、組織の入口のセッションでは、最初に決めることだけができる。
+/// 断るかどうかは、ほかの組織に所属しているかどうかで変えない。
+#[tokio::test]
+async fn the_display_name_can_be_chosen_but_not_changed() {
+    with_scratch(|app, migration| async move {
+        let server = start(config(&app, &migration)).await;
+        let (_, root) = user(&server, "root@example.test", true, true).await;
+        let x = organization(&server, &root, "xorg").await;
+        let y = organization(&server, &root, "yorg").await;
+        for (email, orgs) in [
+            ("only-x@example.test", vec![&x]),
+            ("both@example.test", vec![&x, &y]),
+        ] {
+            let (id, password) = user(&server, email, false, false).await;
+            for org in orgs {
+                insert_membership(&server.pool, org.ws, id, "editor").await;
+            }
+            sqlx::query("UPDATE yomi.users SET display_name = NULL WHERE id = $1")
+                .bind(id)
+                .execute(&server.pool)
+                .await
+                .unwrap();
+            let s = entrance_session(&server, id, x.id, "oidc").await;
+            let me = async |s: &Login| parse(&call(&server, s, "GET", "/me", None).await);
+            let patch =
+                async |s: &Login, body: Value| call(&server, s, "PATCH", "/me", Some(body)).await;
+            assert_eq!(me(&s).await["displayNameLocked"], json!(false), "{email}");
+
+            assert_ok(&patch(&s, json!({"displayName": "First"})).await, email);
+            assert_eq!(me(&s).await["displayNameLocked"], json!(true), "{email}");
+            // 変えられず、一緒に送った言語も変わらない
+            let res = patch(&s, json!({"displayName": "Second", "locale": "ja"})).await;
+            assert_error(&res, RESTRICTED, email);
+            let now = me(&s).await;
+            assert_eq!(
+                (&now["displayName"], &now["locale"]),
+                (&json!("First"), &Value::Null),
+                "{email}"
+            );
+            // 同じ名前を送り直すことと、言語だけの変更はできる
+            assert_ok(
+                &patch(&s, json!({"displayName": "First", "locale": "ja"})).await,
+                email,
+            );
+            assert_eq!(me(&s).await["locale"], json!("ja"), "{email}");
+            // この入口で発行した個人トークンでも変えられない
+            let token = json!({"scopes": ["read", "write"], "workspaceIds": [x.ws]});
+            let res = call(&server, &s, "POST", "/me/tokens", Some(token)).await;
+            let secret = res.json_str("token").unwrap();
+            let res = request(
+                &server,
+                "PATCH",
+                "/api/admin/me",
+                &[
+                    ("Authorization", &format!("Bearer {secret}")),
+                    ("Content-Type", "application/json"),
+                ],
+                Some("{\"displayName\":\"Second\"}"),
+            )
+            .await;
+            assert_error(&res, RESTRICTED, email);
+
+            // ほかの方法でログインすれば変えられる
+            assert_eq!(me(&password).await["displayNameLocked"], json!(false));
+            assert_ok(
+                &patch(&password, json!({"displayName": "Second"})).await,
+                email,
+            );
+            assert_eq!(me(&s).await["displayName"], json!("Second"), "{email}");
+        }
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn personal_lists_show_only_what_the_entrance_made() {
     with_scratch(|app, migration| async move {
