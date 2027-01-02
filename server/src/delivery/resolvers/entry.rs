@@ -10,6 +10,7 @@ use yomi_schema::delivery::resolve::{EntryField as E, FieldResolver, Rendering};
 
 use super::super::ai;
 use super::super::data::{self, Entry};
+use super::super::needs::Needs;
 use super::values::RelatedView;
 use super::{empty_list, internal, list_of, parent, request, resolver, value};
 use crate::content::corrections;
@@ -179,7 +180,9 @@ fn related_entries(manifest: Arc<Manifest>) -> FieldResolver {
                 .await
                 .map_err(internal)?;
             let ids: Vec<Uuid> = picked.iter().map(|p| p.entry_id).collect();
-            let found = data::by_ids(tx, &ids).await.map_err(internal)?;
+            let found = data::by_ids(tx, &ids, &Needs::titles(&manifest))
+                .await
+                .map_err(internal)?;
             let views: Vec<RelatedView> = picked
                 .iter()
                 .filter_map(|p| {

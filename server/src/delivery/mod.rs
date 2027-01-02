@@ -4,6 +4,7 @@ pub mod ai;
 mod ai_groups;
 pub mod data;
 mod list_filter;
+pub mod needs;
 pub use yomi_schema::names;
 pub mod queries;
 mod resolvers;

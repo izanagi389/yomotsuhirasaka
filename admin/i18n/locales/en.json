@@ -104,6 +104,8 @@
     "yourRole": "Your role",
     "actionsColumn": "Actions",
     "emptyHelp": "Create your first workspace.",
+    "mfaNeeded": "To manage all workspaces as a server administrator, set up multi-factor authentication (with single sign-on, register a passkey). For now, you only see the workspaces you belong to.",
+    "mfaNeededLink": "Set it up",
     "emptyMember": "Workspaces appear here once a workspace admin invites you.",
     "newIn": "Organization: {name}",
     "emptyInOrganization": "There are no workspaces in this organization.",
@@ -250,8 +252,10 @@
     "domain_used_by_instance": "This domain is used by the server's own single sign-on (auth.oidc.jit_domains) and cannot be assigned to an organization.",
     "too_many_domains": "No more domains can be assigned to this organization.",
     "request_timeout": "This did not finish in time. Part of it may already be done. Try again.",
+    "database_busy": "The database is busy with another operation. Wait a moment, check the list for a partly finished change, and try again.",
     "deploy_busy": "Another deployment to this organization is in progress, or the server is busy. Wait a moment and try again.",
     "too_many_long_requests": "Four long operations are already in progress. Wait for one to finish and try again.",
+    "question_grouping_busy": "Grouping similar questions is busy. Wait a moment and try again.",
     "import_busy": "Another import for this organization is in progress. Wait for it to finish and try again.",
     "llm_override_not_allowed": "The server administrator does not allow changing the LLM connection here.",
     "llm_override_forbidden_by_organization": "An organization administrator has forbidden LLM settings per workspace.",
@@ -760,11 +764,11 @@
       },
       "mfa_reset": {
         "completed": "MFA reset completed",
-        "issued": "MFA reset issued"
+        "issued": "MFA reset accepted"
       },
       "password_reset": {
         "completed": "Password reset completed",
-        "issued": "Password reset issued",
+        "issued": "Password reset accepted",
         "requested": "Password reset requested"
       },
       "reset": {
@@ -975,7 +979,8 @@
     },
     "profile": {
       "displayName": "Display name",
-      "help": "The name other members see when choosing a reviewer and in review history. 1 to 50 characters; you can change it at any time.",
+      "help": "The name other members see when choosing a reviewer and in review history. 1 to 50 characters.",
+      "locked": "You signed in with your organization's single sign-on, so you cannot change your display name. Sign in another way to change it.",
       "required": "Choose a display name before using the admin UI.",
       "saved": "Display name saved."
     },

@@ -1,4 +1,4 @@
-<!-- source-sha256: 28afff523e1b371e54bfd3afe6b63dbd323490d9223ac898284f1b7f739687f3 -->
+<!-- source-sha256: 7c46c4080ba2b8bfb883fc98e06dc79f618e5618127b129019a7a81f0d91a1bb -->
 # Error codes
 
 ## Errors from the admin API and the entry point of the delivery API
@@ -117,6 +117,7 @@ Other organizations, and organizations you do not manage, give the same `not_fou
 | Code | Status | Meaning |
 |---|---|---|
 | `invalid_manifest` | 422 | There is a problem in the template |
+| `database_busy` | 503 | A long query, a backup or similar is using the tables, so a deployment, a template switch, or the creation or deletion of a workspace could not proceed after waiting 10 seconds. Try again after it ends. After a failed creation, a partly created workspace may be in the list. If it is, delete it before you create the workspace again |
 | `deploy_busy` | 429 | Another deployment to the same organization (including a dry run) is in progress, or the checks are busy with deployments of other organizations. Try again after the number of seconds in `Retry-After` |
 | `too_many_long_requests` | 429 | Four deployments, imports and template switches by the same person are already in progress. Try again after the number of seconds in `Retry-After` (counted per server process) |
 | `import_busy` | 429 | Another import for the same organization is in progress. Try again after the number of seconds in `Retry-After` (counted per server process) |
@@ -215,6 +216,7 @@ Other organizations, and organizations you do not manage, give the same `not_fou
 | `embedding_switch_organization_admin` | 403 | An organization administrator starts the switch to the embedding model chosen by the organization, for all its workspaces at once |
 | `invalid_answer_settings` | 422 | The answer settings are invalid |
 | `invalid_question_log_settings` | 422 | The question log settings are invalid |
+| `question_grouping_busy` | 503 | Grouping similar questions is busy, and could not start within 10 seconds (at most one at a time per workspace, and two per server process. When two or more organizations have workspaces, also at most one per organization). Wait a moment and try again |
 | `nothing_to_reembed` | 409 | There are no questions that need new embeddings. You also get this response when grouping by similar meaning is off, or when the embedding model is unavailable |
 
 ### Other

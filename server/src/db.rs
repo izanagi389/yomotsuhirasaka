@@ -7,7 +7,8 @@ use std::fmt;
 use std::time::Duration;
 
 use sqlx::ConnectOptions as _;
-use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
+use sqlx::Connection as _;
+use sqlx::postgres::{PgConnectOptions, PgConnection, PgPool, PgPoolOptions};
 
 use crate::config::DatabaseConfig;
 
@@ -81,13 +82,60 @@ pub async fn app_pool(db: &DatabaseConfig) -> Result<PgPool, sqlx::Error> {
         .await
 }
 
-/// 移行・ロールの作成用の接続。1本だけにする（Q179）。
+/// 移行・ロールの作成用の接続が、テーブルや行のロックを待つ時間の上限。
+///
+/// テーブルの変更がロックを待つ間は、後から来た配信などの問い合わせも、その後ろに並んで止まる。長い問い合わせや
+/// バックアップと重なったときに全体を止め続けないよう、諦めて、そのトランザクションを取り消す。
+const MIGRATION_LOCK_TIMEOUT: &str = "10s";
+
+/// 移行・ロールの作成用の接続。1本だけにする（Q179）。ロックは [`MIGRATION_LOCK_TIMEOUT`] までしか待たない。
 pub async fn migration_pool(db: &DatabaseConfig) -> Result<PgPool, sqlx::Error> {
     PgPoolOptions::new()
         .max_connections(1)
         .acquire_timeout(Duration::from_secs(30))
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                sqlx::query("SELECT set_config('lock_timeout', $1, false)")
+                    .bind(MIGRATION_LOCK_TIMEOUT)
+                    .execute(conn)
+                    .await?;
+                Ok(())
+            })
+        })
         .connect_with(connect_options(db)?)
         .await
+}
+
+/// 順番待ちの勧告的ロックを取る（接続が持ち続ける）。ほかの問い合わせを止めないので、接続の `lock_timeout` によらず
+/// 順番が来るまで待つ。上限を外すのは、このトランザクションの中だけ（ロックは、確定した後も残る）。
+pub async fn wait_for_advisory_lock(conn: &mut PgConnection, key: i64) -> Result<(), sqlx::Error> {
+    let mut tx = conn.begin().await?;
+    sqlx::query("SET LOCAL lock_timeout TO 0")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("SELECT pg_advisory_lock($1)")
+        .bind(key)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await
+}
+
+/// ロックを待ちきれずに取り消されたか（`lock_not_available`）。
+pub fn is_lock_timeout(error: &anyhow::Error) -> bool {
+    has_code(error, "55P03")
+}
+
+/// デッドロックを解くために取り消されたか（`deadlock_detected`）。
+pub fn is_deadlock(error: &anyhow::Error) -> bool {
+    has_code(error, "40P01")
+}
+
+fn has_code(error: &anyhow::Error, code: &str) -> bool {
+    error
+        .downcast_ref::<sqlx::Error>()
+        .and_then(sqlx::Error::as_database_error)
+        .and_then(sqlx::error::DatabaseError::code)
+        .is_some_and(|found| found == code)
 }
 
 /// 接続しているロールの名前。

@@ -687,6 +687,20 @@ async fn mfa_reset_keeps_the_oldest_link_of_people_without_a_password() {
     .await;
 }
 
+/// 利用者を対象にした、ワークスペースと組織の監査ログの記録（古い順）。対象の利用者のIDは「対象」に置き換える。
+async fn records_outside_the_instance_log(pool: &PgPool, user: Uuid) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT replace((to_jsonb(a) - 'id' - 'created_at')::text, $1, 'target')
+         FROM yomi.audit_log a
+         WHERE organization_id IS NOT NULL AND action LIKE '%reset%' AND $1 = ANY (target_ids)
+         ORDER BY created_at, id",
+    )
+    .bind(user.to_string())
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
 /// 範囲の外の人（ほかのワークスペースにも所属する人、サーバー管理者）へのワークスペースの管理者のリセットは、
 /// 発行せずに本人に知らせ、管理者には発行したときと同じ形で応答する（他のワークスペースへの所属を推測させない。R27）。
 #[tokio::test]
@@ -703,11 +717,35 @@ async fn outside_scope_resets_get_the_same_reply() {
         let (only_a, _) = user(&server, "only-a@example.test", false, false).await;
         let (also_b, _) = user(&server, "also-b@example.test", false, false).await;
         let (other_root, _) = user(&server, "root2@example.test", true, true).await;
+        // このワークスペースにだけ所属する、組織の管理者
+        let (org_admin, _) = user(&server, "org-admin@example.test", false, true).await;
         add_member(&server.pool, a, admin_id, "admin").await;
         add_member(&server.pool, a, only_a, "editor").await;
         add_member(&server.pool, a, also_b, "editor").await;
         add_member(&server.pool, b, also_b, "viewer").await;
         add_member(&server.pool, a, other_root, "editor").await;
+        add_member(&server.pool, a, org_admin, "editor").await;
+        // 管理者のパスワードのリセットは、ワークスペースの管理者に通知される
+        let (admin_only_a, _) = user(&server, "admin-only-a@example.test", false, false).await;
+        let (admin_also_b, _) = user(&server, "admin-also-b@example.test", false, false).await;
+        add_member(&server.pool, a, admin_only_a, "admin").await;
+        add_member(&server.pool, a, admin_also_b, "admin").await;
+        add_member(&server.pool, b, admin_also_b, "viewer").await;
+        let make_organization_admin = |user: Uuid| {
+            let pool = server.pool.clone();
+            async move {
+                sqlx::query(
+                    "INSERT INTO yomi.organization_admins (organization_id, user_id)
+                     SELECT organization_id, $2 FROM yomi.workspaces WHERE id = $1",
+                )
+                .bind(a)
+                .bind(user)
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+        };
+        make_organization_admin(org_admin).await;
         while worker::run_once(&server.state).await.unwrap() {}
         let in_a =
             |user: Uuid, kind: &str| format!("/api/admin/workspaces/{a}/members/{user}/{kind}");
@@ -744,6 +782,8 @@ async fn outside_scope_resets_get_the_same_reply() {
             (also_b, "mfa-reset"),
             (other_root, "password-reset"),
             (other_root, "mfa-reset"),
+            (org_admin, "password-reset"),
+            (org_admin, "mfa-reset"),
         ] {
             let res = send(&server, "POST", &in_a(target, kind), &admin, None).await;
             assert_eq!(res.status, inside.status, "{kind}: {}", res.body);
@@ -751,9 +791,83 @@ async fn outside_scope_resets_get_the_same_reply() {
             assert!(res.json_str("expiresAt").is_some());
             assert_eq!(tokens(target).await, 0, "{kind}");
         }
+        // ワークスペースの監査ログも、発行したときと見分けられない。発行しなかったことは、インスタンスの記録にだけ残る
+        let res = send(&server, "POST", &in_a(only_a, "mfa-reset"), &admin, None).await;
+        assert_eq!(res.status, 201, "{}", res.body);
+        let issued = records_outside_the_instance_log(&server.pool, only_a).await;
+        assert_eq!(issued.len(), 2);
+        for target in [also_b, other_root, org_admin] {
+            assert_eq!(
+                records_outside_the_instance_log(&server.pool, target).await,
+                issued
+            );
+        }
         assert_eq!(
             audit_count(&server.pool, Some(a), "reset.declined_outside_scope").await,
-            4
+            0
+        );
+        assert_eq!(
+            audit_count(&server.pool, None, "reset.declined_outside_scope").await,
+            6
+        );
+        // 相手が管理者のときの通知の有無でも、見分けられない
+        for target in [admin_only_a, admin_also_b] {
+            let res = send(
+                &server,
+                "POST",
+                &in_a(target, "password-reset"),
+                &admin,
+                None,
+            )
+            .await;
+            assert_eq!(res.status, 201, "{}", res.body);
+        }
+        assert_eq!(tokens(admin_only_a).await, 1);
+        assert_eq!(tokens(admin_also_b).await, 0);
+        let issued = records_outside_the_instance_log(&server.pool, admin_only_a).await;
+        assert_eq!(issued.len(), 1);
+        assert!(issued[0].contains(r#""notify": true"#), "{}", issued[0]);
+        assert_eq!(
+            records_outside_the_instance_log(&server.pool, admin_also_b).await,
+            issued
+        );
+        // 同じ組織の管理者なら、組織の管理者のリセットも発行できる
+        make_organization_admin(admin_id).await;
+        let res = send(
+            &server,
+            "POST",
+            &in_a(org_admin, "password-reset"),
+            &admin,
+            None,
+        )
+        .await;
+        assert_eq!(res.status, 201, "{}", res.body);
+        assert_eq!(tokens(org_admin).await, 1);
+        // 組織の操作でも、組織とそのワークスペースの監査ログの記録は、発行したときと同じになる
+        let organization: Uuid =
+            sqlx::query_scalar("SELECT organization_id FROM yomi.workspaces WHERE id = $1")
+                .bind(a)
+                .fetch_one(&server.pool)
+                .await
+                .unwrap();
+        for target in [only_a, other_root] {
+            for kind in ["password-reset", "mfa-reset"] {
+                let path =
+                    format!("/api/admin/organizations/{organization}/members/{target}/{kind}");
+                let res = send(&server, "POST", &path, &admin, None).await;
+                assert_eq!(res.status, 201, "{kind}: {}", res.body);
+            }
+        }
+        assert_eq!(tokens(other_root).await, 0);
+        let issued = records_outside_the_instance_log(&server.pool, only_a).await;
+        assert_eq!(issued.len(), 6);
+        assert_eq!(
+            records_outside_the_instance_log(&server.pool, other_root).await,
+            issued
+        );
+        assert_eq!(
+            audit_count(&server.pool, None, "reset.declined_outside_scope").await,
+            9
         );
         // 本人には、リンクのない知らせが届く
         while worker::run_once(&server.state).await.unwrap() {}

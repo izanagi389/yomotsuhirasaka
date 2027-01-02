@@ -25,7 +25,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 use super::AppState;
@@ -65,15 +65,6 @@ async fn run_in_slot<T: Send + 'static>(
         .await
         .map_err(|_| Slowed::NoSlot)?
         .map_err(|_| Slowed::Panicked)?;
-    run_with_permit(permit, deadline, work).await
-}
-
-/// 取った枠で、別のスレッドで処理する。枠は `work` が終わるまで持ち続ける（[`run_in_slot`] と同じ理由）。
-pub(super) async fn run_with_permit<T: Send + 'static>(
-    permit: OwnedSemaphorePermit,
-    deadline: tokio::time::Instant,
-    work: impl FnOnce() -> T + Send + 'static,
-) -> Result<T, Slowed> {
     let job = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         work()
@@ -87,7 +78,7 @@ pub(super) async fn run_with_permit<T: Send + 'static>(
 
 /// [`run_in_slot`] で結果が得られなかった理由。
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum Slowed {
+enum Slowed {
     NoSlot,
     Timeout,
     Panicked,

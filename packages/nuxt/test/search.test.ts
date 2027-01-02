@@ -126,6 +126,17 @@ describe("RateLimiter", () => {
     expect([l.take("a", t), l.take("a", t + 1), l.take("a", t + 2), l.take("b", t + 3)]).toEqual([true, true, false, true]);
     expect(l.take("a", t + 60_000)).toBe(true);
   });
+
+  it("次の1分では、どの訪問者も数え直す", () => {
+    const l = new RateLimiter(1);
+    const t = 60_000 * 100;
+    expect([l.take("a", t), l.take("b", t), l.take("a", t), l.take("b", t)]).toEqual([true, true, false, false]);
+    expect([l.take("a", t + 60_000), l.take("b", t + 60_000), l.take("a", t + 60_001)]).toEqual([true, true, false]);
+  });
+
+  it("上限が0なら、すべて断る", () => {
+    expect(new RateLimiter(0).take("a")).toBe(false);
+  });
 });
 
 describe("cachedSearch", () => {
@@ -228,6 +239,8 @@ describe("useYomiSearch", () => {
     await vi.advanceTimersByTimeAsync(10);
     expect(fetchMock.mock.calls[0]![0]).toBe("/_yomi/search");
     expect(JSON.parse(String(fetchMock.mock.calls[0]![1]?.body))).toEqual({ q: "トマト", locale: "ja", mode: "KEYWORD", first: 5 });
+    // JSON でなければ、ルートが断る（request-guard.ts）
+    expect(new Headers(fetchMock.mock.calls[0]![1]?.headers).get("content-type")).toBe("application/json");
     expect(s.status.value).toBe("rateLimited");
     scope.stop();
   });
