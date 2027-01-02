@@ -313,22 +313,26 @@ pub async fn role_in(pool: &PgPool, workspace_id: Uuid, user_id: Uuid) -> Result
     Ok(role.and_then(|r| r.parse().ok()))
 }
 
-/// 利用者が今もワークスペースの記事を編集できるか（記事を編集できるロールでの所属か、サーバー管理者）。
-/// 発行した人の立場に頼るもの（プレビュー用トークン）を、使うたびに照合するために使う（原則3）。
+/// 利用者が今もワークスペースの記事を編集できるか（記事を編集できるロールでの所属か、サーバー管理者）。無効にした利用者は、
+/// どちらでもできない。発行した人の立場に頼るもの（プレビュー用トークン）を、使うたびに照合するために使う（原則3）。
 /// ログイン中の本人の操作の可否は [`member`] で判定する。
 pub async fn user_can_edit(pool: &PgPool, workspace_id: Uuid, user_id: Uuid) -> Result<bool> {
-    if role_in(pool, workspace_id, user_id)
-        .await?
-        .is_some_and(Role::can_edit)
-    {
-        return Ok(true);
-    }
-    Ok(
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM yomi.users WHERE id = $1 AND is_server_admin)")
-            .bind(user_id)
-            .fetch_one(pool)
-            .await?,
+    let row: Option<(bool, Option<String>)> = sqlx::query_as(
+        "SELECT u.is_server_admin, m.role
+         FROM yomi.users u
+         LEFT JOIN yomi.memberships m ON m.user_id = u.id AND m.workspace_id = $1
+         WHERE u.id = $2 AND NOT u.disabled",
     )
+    .bind(workspace_id)
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.is_some_and(|(server_admin, role)| {
+        server_admin
+            || role
+                .and_then(|r| r.parse().ok())
+                .is_some_and(Role::can_edit)
+    }))
 }
 
 async fn workspace_exists(pool: &PgPool, workspace_id: Uuid) -> Result<bool> {

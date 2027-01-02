@@ -36,6 +36,15 @@ async fn set_role(server: &Server, ws: Uuid, person: Uuid, role: &str) {
         .unwrap();
 }
 
+async fn set_disabled(server: &Server, email: &str, disabled: bool) {
+    sqlx::query("UPDATE yomi.users SET disabled = $2 WHERE email = $1")
+        .bind(email)
+        .bind(disabled)
+        .execute(&server.pool)
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn preview_tokens_stop_working_when_the_issuer_can_no_longer_edit() {
     with_scratch(|app, migration| async move {
@@ -65,6 +74,13 @@ async fn preview_tokens_stop_working_when_the_issuer_can_no_longer_edit() {
         for role in ["author", "editor", "admin"] {
             set_role(&server, ws, author, role).await;
             assert_eq!(preview(&server, ws, &key, &by_author).await.0, 200, "{role}");
+        }
+        // 無効にした利用者は、ロールが残っていても、サーバー管理者でも使えない
+        for (email, token) in [("author@example.test", &by_author), ("root@example.test", &by_root)] {
+            set_disabled(&server, email, true).await;
+            assert_eq!(preview(&server, ws, &key, token).await, refused, "disabled {email}");
+            set_disabled(&server, email, false).await;
+            assert_eq!(preview(&server, ws, &key, token).await.0, 200, "enabled {email}");
         }
         set_role(&server, ws, author, "viewer").await;
         assert_eq!(preview(&server, ws, &key, &by_author).await, refused, "viewer");
