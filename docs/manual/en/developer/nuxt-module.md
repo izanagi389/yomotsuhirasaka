@@ -1,4 +1,4 @@
-<!-- source-sha256: 793621db28a7d84a00d05192e7a74889d8e446a7c542acef45c2d75a4a64fdbf -->
+<!-- source-sha256: 85b37712936b971e9673a7f0226a5079435c32f3f0c4403ed9058e4a039985df -->
 # Nuxt module
 
 This is the official Nuxt module (`@yomotsuhirasaka/nuxt`). It handles fetching from the delivery API, rendering bodies, redirects, the webhook endpoint, the list and feeds of corrections, notices about deleted anchors, materials for AI, the sitemap, previews, site search, and relaying chatbot answers.
@@ -54,9 +54,24 @@ const { data } = await useYomiQuery<{ postBySlug: Post | null }>("postBySlug", {
 
 - A route on your site's server (`/_yomi/q/<name>`) does the fetching, and calls the delivery API from there. **The API key is never passed to the browser** (this is so that browsers never call the delivery API directly).
 - The module uses the following names, so you cannot use them for your site's queries, whatever your settings (the build stops): `yomiRedirects`, `yomiCorrections`, `yomiAiCatalog`, `yomiAiMarkdown`, `yomiAiOptOuts`, `yomiSitemap`, `yomiSearch`, `yomiAnswer`.
+- This route limits the number of requests of each visitor (`queryRateLimit` below). **It works only when you set `ipHeader`, so always set it in production.** If it is empty, the build log shows a warning.
 - Only registered queries can be called. Variables are a JSON object, with a size limit.
 - With SSG, the result from build time (the payload) is used. With SSR, your site's server fetches on every request. Your site is responsible for caching ([About caching](getting-started.md#about-caching)).
 - If a value that looks like a key or token is in the public configuration (`runtimeConfig.public`), the build stops.
+
+```ts
+// nuxt.config.ts
+yomi: { queryRateLimit: { perMinute: 300, ipHeader: "cf-connecting-ip" } }
+```
+
+| Setting | Description |
+|---|---|
+| `queryRateLimit.ipHeader` | The header to read the visitor's IP address from. Write only a header that is added by the CDN or reverse proxy directly in front of your site (for `x-forwarded-for`, the rightmost value is used). It is empty by default, and there is no limit |
+| `queryRateLimit.perMinute` | Requests per minute for each visitor IP address (a /64 for IPv6. 300 by default). Beyond it, the response is 429 |
+
+- Only requests that come to this route from browsers count (such as fetching when moving between pages). Queries made while a page is rendered on the server do not count, so limit the number of page requests at the CDN or reverse proxy in front.
+- If the value of the header is not the visitor's (for example, there are two proxies and it is the address of the first one), or the header does not arrive (for example, its name is misspelled), many visitors share one limit, and moving between pages may fail with 429. Check the value after you set it.
+- The count is kept only in the memory of your site's server (per process). It does not work in serverless or edge environments where the source address of the connection is not available, so use the rate limiting of that environment.
 
 ### Rendering bodies
 
