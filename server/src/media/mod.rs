@@ -2,6 +2,7 @@
 
 pub mod process;
 pub mod removal;
+pub mod running;
 pub mod s3;
 pub mod serve;
 pub mod slots;
