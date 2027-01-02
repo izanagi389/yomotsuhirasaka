@@ -10,10 +10,55 @@ use common::content::*;
 use common::server::*;
 use common::with_scratch;
 use serde_json::{Value, json};
-use yomi_server::workspace_db;
+use yomi_server::workspace_db::{self, WorkspaceDb};
 
 fn parse(res: &Resp) -> Value {
     serde_json::from_str(&res.body).unwrap_or_else(|_| panic!("{}", res.body))
+}
+
+/// すべての記事に、差し戻したレビュー依頼と「確認済み」の記録を足す。
+async fn add_notes(server: &Server, db: &WorkspaceDb) {
+    let mut tx = workspace_db::begin(&server.pool, db).await.unwrap();
+    sqlx::query(
+        "INSERT INTO review_requests (id, entry_id, requested_by, requested_revision, state, comment, closed_at)
+         SELECT gen_random_uuid(), id, gen_random_uuid(), 1, 'rejected', 'PURGE-ME-4821', now() FROM entries",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO verifications (id, entry_id, memo) SELECT gen_random_uuid(), id, 'PURGE-ME-4821' FROM entries")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+}
+
+/// 前の版が残したレビュー依頼と「確認済み」の記録を消す移行だけを、起動の準備と同じ接続で動かす。
+async fn run_purge_migration(server: &Server, db: &WorkspaceDb) {
+    let mut tx = server.state.migration.begin().await.unwrap();
+    sqlx::query("SELECT set_config('search_path', $1, true)")
+        .bind(format!("ws_{}", db.workspace_id.simple()))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::raw_sql(include_str!(
+        "../migrations/workspace/0042_purge_entry_notes.sql"
+    ))
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+}
+
+/// レビュー依頼か「確認済み」の記録の残っている記事。
+async fn noted_entries(server: &Server, db: &WorkspaceDb) -> Vec<String> {
+    let mut tx = workspace_db::begin(&server.pool, db).await.unwrap();
+    sqlx::query_scalar(
+        "SELECT entry_id::text FROM review_requests UNION SELECT entry_id::text FROM verifications",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap()
 }
 
 #[tokio::test]
@@ -65,6 +110,8 @@ async fn restoring_and_purging_deleted_entries() {
             .await
             .unwrap();
         tx.commit().await.unwrap();
+        // どちらの記事にも、差し戻したレビュー依頼と「確認済み」の記録がある
+        add_notes(&server, &db).await;
 
         // 期間を過ぎた記事は、一覧に出ず、復元できない
         let list = parse(&get(&server, &deleted, &editor).await);
@@ -97,6 +144,13 @@ async fn restoring_and_purging_deleted_entries() {
         let (purged, _, _, with_body, _, has_draft) = state(kept).fetch_one(&mut *tx).await.unwrap();
         assert_eq!((purged, with_body, has_draft), (false, 1, true));
         tx.commit().await.unwrap();
+        // レビュー依頼と「確認済み」の記録も、中身を消した記事の分だけ消える
+        assert_eq!(noted_entries(&server, &db).await, vec![kept.clone()]);
+        // 前の版が残したものは、更新の後の移行で消える
+        add_notes(&server, &db).await;
+        assert_eq!(noted_entries(&server, &db).await.len(), 2);
+        run_purge_migration(&server, &db).await;
+        assert_eq!(noted_entries(&server, &db).await, vec![kept.clone()]);
         let res = send(&server, "POST", &format!("{entries}/{expired}/restore"), &editor, None).await;
         assert_eq!(res.status, 409, "a purged entry stays unrestorable");
 

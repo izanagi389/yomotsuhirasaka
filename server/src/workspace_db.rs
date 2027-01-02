@@ -314,6 +314,10 @@ pub const BASE_MIGRATIONS: &[(i32, &str)] = &[
         41,
         include_str!("../migrations/workspace/0041_unpublish_cancels_schedule.sql"),
     ),
+    (
+        42,
+        include_str!("../migrations/workspace/0042_purge_entry_notes.sql"),
+    ),
 ];
 
 /// 1つのワークスペースの土台のテーブルを、最新の版にそろえる。移行・ロールの作成用の接続で呼ぶ。

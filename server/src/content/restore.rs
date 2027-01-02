@@ -5,7 +5,7 @@
 //! - 復元した記事は下書きに戻す（公開中だった版を自動で公開し直さない）。URLは公開し直すまで「消えた（410）」のまま
 //!   （`entries.url_gone`。`content/redirects.rs`）。
 //! - 同じスラッグ（またはURL）を別の記事が使っていたら、何も変えずに断る。
-//! - 期間を過ぎた記事は、版の本文・下書き・検索用のチャンクなどの中身を消す。記事の行（ID）・URLの変更履歴・版の番号と
+//! - 期間を過ぎた記事は、版の本文・下書き・検索用のチャンク・レビュー依頼・「確認済み」の記録などの中身を消す。記事の行（ID）・URLの変更履歴・版の番号と
 //!   URL・訂正の記録は残す（原則8）。
 
 use anyhow::Result;
@@ -252,6 +252,9 @@ pub(crate) async fn delete_derived(
         crate::sql!("DELETE FROM {schema}.preview_tokens WHERE entry_id = ANY($1)"),
         crate::sql!("DELETE FROM {schema}.edit_locks WHERE entry_id = ANY($1)"),
         crate::sql!("DELETE FROM {schema}.assist_conflicts WHERE entry_id = ANY($1)"),
+        // 差し戻しのコメントと「確認済み」のメモは、本文を引用しうる。誰がいつ行ったかは、保存期間のあいだ監査ログに残る
+        crate::sql!("DELETE FROM {schema}.review_requests WHERE entry_id = ANY($1)"),
+        crate::sql!("DELETE FROM {schema}.verifications WHERE entry_id = ANY($1)"),
         // 記事ごとの支援の結果（対象のIDの先頭が記事のID。`assist::tasks`）
         crate::sql!(
             "DELETE FROM {schema}.assist_tasks
