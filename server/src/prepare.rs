@@ -25,9 +25,7 @@ pub async fn database(migration: &PgPool, app_role: &Ident, config: &Config) -> 
         .connect()
         .await
         .context("connect with migration_database to lock the preparation")?;
-    sqlx::query("SELECT pg_advisory_lock($1)")
-        .bind(PREPARE_LOCK_KEY)
-        .execute(&mut lock)
+    db::wait_for_advisory_lock(&mut lock, PREPARE_LOCK_KEY)
         .await
         .context("lock the database preparation")?;
     let result = steps(migration, app_role, config).await;
@@ -35,7 +33,16 @@ pub async fn database(migration: &PgPool, app_role: &Ident, config: &Config) -> 
     if let Err(e) = lock.close().await {
         tracing::warn!("cannot close the preparation lock connection: {e:#}");
     }
-    result
+    result.map_err(|e| {
+        if db::is_lock_timeout(&e) {
+            e.context(
+                "gave up waiting for a database lock: a long query, a backup or another process is using \
+                 the tables. Start again after it ends",
+            )
+        } else {
+            e
+        }
+    })
 }
 
 async fn steps(migration: &PgPool, app_role: &Ident, config: &Config) -> Result<Vec<i32>> {

@@ -252,6 +252,7 @@
     "domain_used_by_instance": "This domain is used by the server's own single sign-on (auth.oidc.jit_domains) and cannot be assigned to an organization.",
     "too_many_domains": "No more domains can be assigned to this organization.",
     "request_timeout": "This did not finish in time. Part of it may already be done. Try again.",
+    "database_busy": "The database is busy with another operation. Wait a moment, check the list for a partly finished change, and try again.",
     "deploy_busy": "Another deployment to this organization is in progress, or the server is busy. Wait a moment and try again.",
     "too_many_long_requests": "Four long operations are already in progress. Wait for one to finish and try again.",
     "import_busy": "Another import for this organization is in progress. Wait for it to finish and try again.",

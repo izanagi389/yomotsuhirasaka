@@ -97,15 +97,6 @@ pub async fn provision(
 /// 削除がデッドロックで取り消されたときに、試す回数の合計。
 const DESTROY_ATTEMPTS: u32 = 5;
 
-/// `PostgreSQL` がデッドロックを解くために取り消したか（`deadlock_detected`）。
-fn is_deadlock(error: &anyhow::Error) -> bool {
-    error
-        .downcast_ref::<sqlx::Error>()
-        .and_then(sqlx::Error::as_database_error)
-        .and_then(sqlx::error::DatabaseError::code)
-        .is_some_and(|code| code == "40P01")
-}
-
 /// ワークスペースを完全に削除する（[`destroy_once`]）。デッドロックで取り消されたら、はじめからやり直す。
 ///
 /// スキーマの削除はすべてのテーブルを順にロックするので、同じテーブルを別の順に読む処理（リンクの見張りなど）と
@@ -114,7 +105,7 @@ pub async fn destroy(conn: &mut PgConnection, workspace_id: Uuid) -> Result<bool
     let mut attempt = 1;
     loop {
         match destroy_once(conn, workspace_id).await {
-            Err(e) if attempt < DESTROY_ATTEMPTS && is_deadlock(&e) => {
+            Err(e) if attempt < DESTROY_ATTEMPTS && crate::db::is_deadlock(&e) => {
                 tracing::warn!(%workspace_id, attempt, "deleting the workspace hit a deadlock, will retry");
                 attempt += 1;
             }

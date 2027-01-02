@@ -1,4 +1,4 @@
-<!-- source-sha256: 28afff523e1b371e54bfd3afe6b63dbd323490d9223ac898284f1b7f739687f3 -->
+<!-- source-sha256: 69c6c3136cc8df86cdf67cf75d5508637a0005637d55c3ccdc353a7fc13012a0 -->
 # Error codes
 
 ## Errors from the admin API and the entry point of the delivery API
@@ -117,6 +117,7 @@ Other organizations, and organizations you do not manage, give the same `not_fou
 | Code | Status | Meaning |
 |---|---|---|
 | `invalid_manifest` | 422 | There is a problem in the template |
+| `database_busy` | 503 | A long query, a backup or similar is using the tables, so a deployment, a template switch, or the creation or deletion of a workspace could not proceed after waiting 10 seconds. Try again after it ends. After a failed creation, a partly created workspace may be in the list. If it is, delete it before you create the workspace again |
 | `deploy_busy` | 429 | Another deployment to the same organization (including a dry run) is in progress, or the checks are busy with deployments of other organizations. Try again after the number of seconds in `Retry-After` |
 | `too_many_long_requests` | 429 | Four deployments, imports and template switches by the same person are already in progress. Try again after the number of seconds in `Retry-After` (counted per server process) |
 | `import_busy` | 429 | Another import for the same organization is in progress. Try again after the number of seconds in `Retry-After` (counted per server process) |

@@ -141,6 +141,16 @@ impl ApiError {
         )
     }
 
+    /// デプロイやワークスペースの作成・削除が、ほかの処理の持つDBのロックを待ちきれなかった。何も変えていないとは限らない
+    /// （ワークスペースの作成は、途中まで進んでいることがある）ので、そうは書かない。
+    fn database_busy() -> Self {
+        Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_busy",
+            "The database is busy with another operation. Try again later.",
+        )
+    }
+
     pub fn internal() -> Self {
         Self::new(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -192,6 +202,9 @@ impl From<anyhow::Error> for ApiError {
     fn from(e: anyhow::Error) -> Self {
         // エラーの連鎖には、SQLの文や入力の値は含まれない（sqlx は束縛した値を表示しない）
         tracing::error!("request failed: {e:#}");
+        if crate::db::is_lock_timeout(&e) {
+            return Self::database_busy();
+        }
         Self::internal()
     }
 }

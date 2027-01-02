@@ -201,3 +201,33 @@ async fn deletion_is_retried_after_a_deadlock() {
     })
     .await;
 }
+
+/// テーブルを使い続けている処理があれば、削除は待ち続けずに断り、何も消さない。使い終われば、やり直して消せる。
+#[tokio::test]
+async fn deletion_gives_up_while_the_workspace_is_in_use() {
+    with_scratch(|app, migration| async move {
+        let server = start(config(&app, &migration)).await;
+        create_user(&server.pool, "root@example.test", true).await;
+        let root = login(&server, "root@example.test", PASSWORD).await;
+        enroll(&server, &root).await;
+        let ws = workspace_with_template(&server, &root, "Doomed", "blog").await;
+        let db = WorkspaceDb::names_for(ws);
+        let path = format!("/api/admin/workspaces/{ws}");
+        let confirm = Some(r#"{"confirmName":"Doomed"}"#);
+
+        let mut reader = workspace_db::begin(&server.pool, &db).await.unwrap();
+        sqlx::query("LOCK TABLE entries IN ACCESS SHARE MODE")
+            .execute(&mut *reader)
+            .await
+            .unwrap();
+        let res = send(&server, "DELETE", &path, &root, confirm).await;
+        assert_eq!(res.status, 503, "{}", res.body);
+        assert_eq!(res.json_str("error").as_deref(), Some("database_busy"));
+        reader.rollback().await.unwrap();
+        assert_eq!(send(&server, "GET", &path, &root, None).await.status, 200);
+
+        let res = send(&server, "DELETE", &path, &root, confirm).await;
+        assert_eq!(res.status, 204, "{}", res.body);
+    })
+    .await;
+}

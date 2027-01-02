@@ -71,6 +71,16 @@ pub async fn ensure_keyword_index(conn: &mut PgConnection, db: &WorkspaceDb) -> 
         return Ok(());
     };
     let schema = &db.schema;
+    // `IF NOT EXISTS` でも、確かめる前にテーブルのロックを取る。索引がそろっている普段の起動では、ロックを待たない
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname = $1 AND indexname = 'search_chunks_bigm')",
+    )
+    .bind(schema.as_str())
+    .fetch_one(&mut *conn)
+    .await?;
+    if exists {
+        return Ok(());
+    }
     sqlx::query(crate::sql!(
         "CREATE INDEX IF NOT EXISTS search_chunks_bigm ON {schema}.search_chunks
          USING gin (lower(content) {bs}.gin_bigm_ops)"
@@ -169,9 +179,12 @@ pub async fn ensure_vector_index(
     .bind(schema.as_str())
     .fetch_all(&mut *conn)
     .await?;
-    for name in existing {
-        let name = Ident::new(&name)?;
-        if !wanted.contains(&name) {
+    let existing = existing
+        .iter()
+        .map(|name| Ident::new(name))
+        .collect::<Result<Vec<_>, _>>()?;
+    for name in &existing {
+        if !wanted.contains(name) {
             sqlx::query(crate::sql!("DROP INDEX IF EXISTS {schema}.{name}"))
                 .execute(&mut *conn)
                 .await?;
@@ -179,6 +192,10 @@ pub async fn ensure_vector_index(
     }
     for (model, d) in models {
         let name = vector_index_name(&model, d);
+        // あるものは飛ばす（`ensure_keyword_index` と同じく、そろっていればロックを待たない）
+        if existing.contains(&name) {
+            continue;
+        }
         // モデル名は文字列の定数として書く（索引の条件には、パラメーターを使えない）。引用は PostgreSQL の quote_literal に任せる
         let literal: String = sqlx::query_scalar("SELECT quote_literal($1::text)")
             .bind(&model)
