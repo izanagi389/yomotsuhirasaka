@@ -17,6 +17,7 @@
 pub mod cache;
 pub mod check;
 pub mod format;
+pub mod group_slots;
 pub mod groups;
 pub mod log;
 pub(crate) mod prompt;

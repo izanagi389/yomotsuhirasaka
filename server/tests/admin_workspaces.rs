@@ -67,7 +67,7 @@ async fn audit_count(
 async fn only_server_admins_with_mfa_create_workspaces() {
     with_scratch(|app, migration| async move {
         let server = start(config(&app, &migration)).await;
-        let (_, plain_admin) = user(&server, "root-nomfa@example.test", true, false).await;
+        let (plain_id, plain_admin) = user(&server, "root-nomfa@example.test", true, false).await;
         let (_, member) = user(&server, "member@example.test", false, true).await;
         let (root_id, root) = user(&server, "root@example.test", true, true).await;
         let body = Some("{\"name\":\"Blog\"}");
@@ -132,6 +132,15 @@ async fn only_server_admins_with_mfa_create_workspaces() {
         );
         let list = get(&server, "/api/admin/workspaces", &member).await;
         assert_eq!(list.body, "[]");
+        // 多要素認証を設定していないサーバー管理者には、自分が所属するものだけが見える
+        let list = get(&server, "/api/admin/workspaces", &plain_admin).await;
+        assert_eq!((list.status, list.body.as_str()), (200, "[]"));
+        add_member(&server.pool, ws, plain_id, "viewer").await;
+        create_ws(&server, &root, "Other").await;
+        let list = get(&server, "/api/admin/workspaces", &plain_admin).await;
+        let list: serde_json::Value = serde_json::from_str(&list.body).unwrap();
+        assert_eq!(list.as_array().unwrap().len(), 1, "{list}");
+        assert_eq!(list[0]["id"], ws.to_string());
 
         // 再認証の有効時間を過ぎると作れない
         expire_reauth(&server.pool, "root@example.test").await;

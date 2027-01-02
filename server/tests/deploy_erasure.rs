@@ -280,11 +280,16 @@ async fn entries_of_a_removed_type_are_purged() {
         publish(&server, &root, &gone).await;
         let (_, scheduled) = draft(&server, &root, ws, "note", json!({"title": "GONE-2", "slug": "b"})).await;
         schedule(&server, &root, &scheduled).await;
+        write(&server, ws, "INSERT INTO review_requests (id, entry_id, requested_by, requested_revision, state, comment, closed_at)
+            SELECT gen_random_uuid(), id, gen_random_uuid(), 1, 'rejected', 'COMMENT', now() FROM entries").await;
 
         let res = deploy(&server, &token, "blog", &template(&json!([]), &json!([])), DESTRUCTIVE).await;
         assert_eq!(res.status, 200, "{}", res.body);
         let found = stored(&server, ws).await;
         assert!(!found.contains("GONE") && found.contains("KEPT"), "{found}");
+        // 差し戻しのコメントも、消した記事の分だけ消える
+        let reviewed = "SELECT string_agg(e.content_type, ',') FROM review_requests r JOIN entries e ON e.id = r.entry_id";
+        assert_eq!(read::<String>(&server, ws, reviewed).await, "post");
         assert_eq!(read::<i64>(&server, ws, "SELECT count(*) FROM schedules WHERE state = 'pending'").await, 0);
 
         assert_eq!(deploy(&server, &token, "blog", &with_note, "").await.status, 200);

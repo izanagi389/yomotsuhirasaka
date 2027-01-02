@@ -38,7 +38,7 @@ pub(super) fn parse(id: &str) -> Result<Uuid, ApiError> {
 
 /// 記事を作成・保存できる立場か（Q192）。
 pub(super) fn can_edit(access: &Access) -> bool {
-    access.server_admin || matches!(access.role, Some(Role::Admin | Role::Editor | Role::Author))
+    access.server_admin || access.role.is_some_and(Role::can_edit)
 }
 
 pub(super) fn not_deployed() -> ApiError {

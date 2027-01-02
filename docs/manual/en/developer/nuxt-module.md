@@ -1,4 +1,4 @@
-<!-- source-sha256: 62ea25631c4ddfbdbd81e90555e55883616beb9ef98fa991f4af6d527c098083 -->
+<!-- source-sha256: 85b37712936b971e9673a7f0226a5079435c32f3f0c4403ed9058e4a039985df -->
 # Nuxt module
 
 This is the official Nuxt module (`@yomotsuhirasaka/nuxt`). It handles fetching from the delivery API, rendering bodies, redirects, the webhook endpoint, the list and feeds of corrections, notices about deleted anchors, materials for AI, the sitemap, previews, site search, and relaying chatbot answers.
@@ -54,9 +54,24 @@ const { data } = await useYomiQuery<{ postBySlug: Post | null }>("postBySlug", {
 
 - A route on your site's server (`/_yomi/q/<name>`) does the fetching, and calls the delivery API from there. **The API key is never passed to the browser** (this is so that browsers never call the delivery API directly).
 - The module uses the following names, so you cannot use them for your site's queries, whatever your settings (the build stops): `yomiRedirects`, `yomiCorrections`, `yomiAiCatalog`, `yomiAiMarkdown`, `yomiAiOptOuts`, `yomiSitemap`, `yomiSearch`, `yomiAnswer`.
+- This route limits the number of requests of each visitor (`queryRateLimit` below). **It works only when you set `ipHeader`, so always set it in production.** If it is empty, the build log shows a warning.
 - Only registered queries can be called. Variables are a JSON object, with a size limit.
 - With SSG, the result from build time (the payload) is used. With SSR, your site's server fetches on every request. Your site is responsible for caching ([About caching](getting-started.md#about-caching)).
 - If a value that looks like a key or token is in the public configuration (`runtimeConfig.public`), the build stops.
+
+```ts
+// nuxt.config.ts
+yomi: { queryRateLimit: { perMinute: 300, ipHeader: "cf-connecting-ip" } }
+```
+
+| Setting | Description |
+|---|---|
+| `queryRateLimit.ipHeader` | The header to read the visitor's IP address from. Write only a header that is added by the CDN or reverse proxy directly in front of your site (for `x-forwarded-for`, the rightmost value is used). It is empty by default, and there is no limit |
+| `queryRateLimit.perMinute` | Requests per minute for each visitor IP address (a /64 for IPv6. 300 by default). Beyond it, the response is 429 |
+
+- Only requests that come to this route from browsers count (such as fetching when moving between pages). Queries made while a page is rendered on the server do not count, so limit the number of page requests at the CDN or reverse proxy in front.
+- If the value of the header is not the visitor's (for example, there are two proxies and it is the address of the first one), or the header does not arrive (for example, its name is misspelled), many visitors share one limit, and moving between pages may fail with 429. Check the value after you set it.
+- The count is kept only in the memory of your site's server (per process). It does not work in serverless or edge environments where the source address of the connection is not available, so use the rate limiting of that environment.
 
 ### Rendering bodies
 
@@ -232,6 +247,7 @@ const { text, result, status } = useYomiSearch({ locale: "en", mode: "HYBRID", f
 
 - The rate limit exists because the CMS is called as visitors type, and vector search also uses the workspace's budget (the part for embeddings of visitors' search terms). It is counted only in the memory of your site's server (per process).
 - Behind a CDN or a reverse proxy, everyone has the same source address, so all visitors share one limit. Set `ipHeader` to the name of the header that the proxy in front adds (for `x-forwarded-for`, the rightmost value is used). Do not use a header that visitors can forge. If it is empty in a production build, there is a warning in the build log.
+- The route refuses requests whose `Content-Type` is not `application/json` (415), and requests that the browser marks as sent from another origin (a `Sec-Fetch-Site` other than `same-origin`. 403). This is so that pages on other sites cannot use up a visitor's limit or the budget. `useYomiSearch` and `<YomiSearchBox>` work as they are.
 - A search term can have up to 500 characters. With an empty search term, the CMS is not called and an empty result is returned. The result of the same search is remembered on the server for 60 seconds, and cleared when a CMS webhook arrives. Responses have `Cache-Control: private, no-store`.
 - `locale` in `useYomiSearch` is required (each site decides its locale differently, so the module does not guess). The default is `HYBRID` with 10 results (50 at most). It searches after typing has stopped (300 milliseconds by default), and an older result never overwrites the result of a later search. `status` is `idle`, `loading`, `done`, `error` or `rateLimited`.
 - `<YomiSearchBox>` renders a labeled search field and an `<ol>` of results inside `<search>`. It has no classes, styles or fixed text. States are rendered only through slots (`loading`, `empty`, `budgetExhausted`, `keywordDisabled`, `rateLimited`, `error`). You can replace each result with `#hit="{ hit, href, segments }"`. By default, a result is a link with the breadcrumb (or the URL if there is none) and an excerpt with the matches in `<mark>`.

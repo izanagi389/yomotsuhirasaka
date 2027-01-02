@@ -50,10 +50,14 @@ pub mod action {
     pub const INVITATION_REVOKED: &str = "invitation.revoked";
     pub const MEMBER_JOINED: &str = "member.joined";
     pub const PASSWORD_RESET_REQUESTED: &str = "password_reset.requested";
+    /// 管理者のパスワードのリセットを受け付けた。範囲の外なので発行しなかったときも、ワークスペースと組織の記録では同じ
+    /// （発行しなかったことは、インスタンスの記録の `RESET_DECLINED_OUTSIDE_SCOPE` で分かる）。
     pub const PASSWORD_RESET_ISSUED: &str = "password_reset.issued";
-    /// ワークスペースの管理者がリセットを求めたが、範囲の外なので発行しなかった（本人には知らせる）。
+    /// ワークスペース・組織の管理者がリセットを求めたが、範囲の外なので発行しなかった（本人には知らせる）。
+    /// インスタンスの記録にだけ残す。対象は、相手と、操作したワークスペースか組織。
     pub const RESET_DECLINED_OUTSIDE_SCOPE: &str = "reset.declined_outside_scope";
     pub const PASSWORD_RESET_COMPLETED: &str = "password_reset.completed";
+    /// 管理者の多要素認証のリセットを受け付けた（扱いは `PASSWORD_RESET_ISSUED` と同じ）。
     pub const MFA_RESET_ISSUED: &str = "mfa_reset.issued";
     pub const MFA_RESET_COMPLETED: &str = "mfa_reset.completed";
     pub const PERSONAL_TOKEN_ISSUED: &str = "personal_token.issued";

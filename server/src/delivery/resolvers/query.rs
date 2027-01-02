@@ -13,8 +13,9 @@ use super::super::MAX_OFFSET;
 use super::super::ai;
 use super::super::data;
 use super::super::list_filter;
+use super::super::needs::Needs;
 use super::super::sitemap;
-use super::{empty_list, internal, list_of, request, resolver};
+use super::{empty_list, internal, list_of, needs_of, request, resolver};
 use crate::content::{corrections, redirects};
 use crate::schema::manifest::{ContentType, FieldType, Manifest};
 use crate::search::access::Audience;
@@ -127,7 +128,10 @@ fn markdown_by_url(manifest: Arc<Manifest>) -> FieldResolver {
             let Some(tx) = guard.as_mut() else {
                 return Ok(None);
             };
-            let Some(e) = data::by_url(tx, &url).await.map_err(internal)? else {
+            let Some(e) = data::by_url(tx, &url, &Needs::ALL)
+                .await
+                .map_err(internal)?
+            else {
                 return Ok(None);
             };
             let md = ai::markdown(tx, &manifest, &req.media_base, req.workspace_id, &e)
@@ -267,9 +271,9 @@ fn search_entries(manifest: Arc<Manifest>) -> FieldResolver {
 
 /// IDで1件。プレビュー用トークンが有効なら、プレビューする記事を返す（INV-PRV-01）。
 fn single(ct: &ContentType) -> FieldResolver {
-    let name = ct.name.clone();
+    let ct = Arc::new(ct.clone());
     resolver(move |ctx| {
-        let name = name.clone();
+        let ct = ct.clone();
         FieldFuture::new(async move {
             let id = ctx.args.try_get(ID_ARG)?.string()?.to_owned();
             let locale = ctx
@@ -287,14 +291,16 @@ fn single(ct: &ContentType) -> FieldResolver {
             if let Some(p) = req
                 .preview
                 .as_ref()
-                .filter(|p| p.id == id && p.content_type == name)
+                .filter(|p| p.id == id && p.content_type == ct.name)
             {
                 return Ok(locale
                     .as_deref()
                     .is_none_or(|l| l == p.locale)
                     .then(|| FieldValue::owned_any(p.clone())));
             }
-            let found = data::by_id(tx, &name, id).await.map_err(internal)?;
+            let found = data::by_id(tx, &ct.name, id, &needs_of(&ctx, &ct))
+                .await
+                .map_err(internal)?;
             Ok(found
                 .filter(|e| locale.as_deref().is_none_or(|l| l == e.locale))
                 .map(FieldValue::owned_any))
@@ -304,14 +310,14 @@ fn single(ct: &ContentType) -> FieldResolver {
 
 /// スラッグで1件。プレビュー用トークンが有効なら、プレビューする記事を返す（INV-PRV-01）。
 fn by_slug(ct: &ContentType) -> FieldResolver {
-    let name = ct.name.clone();
+    let ct = Arc::new(ct.clone());
     let slug_field = ct
         .fields
         .iter()
         .find(|f| f.kind == FieldType::Slug)
         .map(|f| f.name.clone());
     resolver(move |ctx| {
-        let (name, slug_field) = (name.clone(), slug_field.clone());
+        let (ct, slug_field) = (ct.clone(), slug_field.clone());
         FieldFuture::new(async move {
             let slug = ctx.args.try_get(SLUG_ARG)?.string()?.to_owned();
             let locale = ctx.args.try_get(LOCALE_ARG)?.string()?.to_owned();
@@ -321,15 +327,22 @@ fn by_slug(ct: &ContentType) -> FieldResolver {
                 return Ok(None);
             };
             if let Some(p) = req.preview.as_ref().filter(|p| {
-                p.content_type == name
+                p.content_type == ct.name
                     && p.locale == locale
                     && p.fields.get(&slug_field).and_then(Value::as_str) == Some(slug.as_str())
             }) {
                 return Ok(Some(FieldValue::owned_any(p.clone())));
             }
-            let found = data::by_slug(tx, &name, &slug_field, &slug, &locale)
-                .await
-                .map_err(internal)?;
+            let found = data::by_slug(
+                tx,
+                &ct.name,
+                &slug_field,
+                &slug,
+                &locale,
+                &needs_of(&ctx, &ct),
+            )
+            .await
+            .map_err(internal)?;
             Ok(found.map(FieldValue::owned_any))
         })
     })
@@ -337,11 +350,11 @@ fn by_slug(ct: &ContentType) -> FieldResolver {
 
 /// 一覧。件数は、指定にかかわらずコンテンツタイプの上限まで（INV-GQL-05）。絞り込みと並べ替えは INV-FLD-03・04。
 fn list(ct: &ContentType, spec: Option<&ListSpec>) -> FieldResolver {
-    let name = ct.name.clone();
+    let ct = Arc::new(ct.clone());
     let max = i64::from(ct.list_limit);
     let spec = Arc::new(spec.cloned().unwrap_or_default());
     resolver(move |ctx| {
-        let (name, spec) = (name.clone(), spec.clone());
+        let (ct, spec) = (ct.clone(), spec.clone());
         FieldFuture::new(async move {
             let locale = ctx.args.try_get(LOCALE_ARG)?.string()?.to_owned();
             // データを読まない登録の検査でも確かめるため、トランザクションより先に読む
@@ -362,13 +375,21 @@ fn list(ct: &ContentType, spec: Option<&ListSpec>) -> FieldResolver {
             .map_err(async_graphql::Error::new)?;
             let limit = clamped(&ctx.args, LIMIT_ARG, max, max);
             let offset = clamped(&ctx.args, OFFSET_ARG, 0, MAX_OFFSET);
+            let page = data::Page { limit, offset };
             let mut guard = req.tx.lock().await;
             let Some(tx) = guard.as_mut() else {
                 return Ok(Some(empty_list()));
             };
-            let out = data::list(tx, &name, &locale, &conditions, limit, offset)
-                .await
-                .map_err(internal)?;
+            let out = data::list(
+                tx,
+                &ct.name,
+                &locale,
+                &conditions,
+                page,
+                &needs_of(&ctx, &ct),
+            )
+            .await
+            .map_err(internal)?;
             drop(guard);
             req.charge(out.len())?;
             Ok(Some(list_of(out)))

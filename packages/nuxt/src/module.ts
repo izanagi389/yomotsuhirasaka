@@ -60,7 +60,7 @@ import {
   SITEMAP_QUERY,
   SITEMAP_QUERY_TEXT,
 } from "./runtime/server/names.ts";
-import { DEFAULT_PER_MINUTE } from "./runtime/server/search-core.ts";
+import { DEFAULT_PER_MINUTE, DEFAULT_QUERIES_PER_MINUTE } from "./runtime/server/search-core.ts";
 import { type Protection, type YomiRedirect, canonicalPath, isProtected, staticPagePaths, toPathRules, toRouteRules } from "./runtime/server/redirect-rules.ts";
 import { type SitemapConfig, type SitemapOptions, checkSitemapConfig, isSitemapPath, sitemapOutputs } from "./runtime/server/sitemap.ts";
 import { loadSitemapFiles } from "./runtime/server/sitemap-load.ts";
@@ -74,6 +74,11 @@ export interface ModuleOptions {
   queriesDir: string;
   /** サイトのサーバーの、クエリを取るルートの接頭辞。 */
   routePrefix: string;
+  /**
+   * クエリを取るルートの回数の制限。ipHeader（検索と同じ。サイトの手前の CDN・リバースプロキシが付けるヘッダーだけ）を
+   * 設定したときだけ効く。perMinute: 訪問者のIPアドレスごとの1分あたりの回数（既定は 300）。
+   */
+  queryRateLimit: { perMinute?: number; ipHeader?: string };
   /** サイトのURL（例: https://example.com）。設定すると、CMSのリダイレクト一覧のうち、このオリジンのURLを転送する。 */
   siteUrl: string;
   /** CMSからのWebhookの受け口のパス。秘密は NUXT_YOMI_WEBHOOK_SECRET で渡す（設定しなければ受け口は 404）。 */
@@ -138,7 +143,7 @@ export function containsSecret(value: unknown): boolean {
 
 export default defineNuxtModule<ModuleOptions>({
   meta: { name: "@yomotsuhirasaka/nuxt", configKey: "yomi" },
-  defaults: { url: "", workspaceId: "", queriesDir: "yomi/queries", routePrefix: "/_yomi/q", siteUrl: "", webhookRoute: "/_yomi/webhook", corrections: false, ai: false, sitemap: false, preview: false, search: false, answer: false },
+  defaults: { url: "", workspaceId: "", queriesDir: "yomi/queries", routePrefix: "/_yomi/q", queryRateLimit: {}, siteUrl: "", webhookRoute: "/_yomi/webhook", corrections: false, ai: false, sitemap: false, preview: false, search: false, answer: false },
   async setup(options, nuxt) {
     const logger = useLogger("yomi");
     const resolver = createResolver(import.meta.url);
@@ -193,6 +198,12 @@ export default defineNuxtModule<ModuleOptions>({
         "yomi.answer.ipHeader is not set: visitors are identified by the connecting address. Behind a CDN or reverse proxy, every visitor shares one limit at the CMS; set the header your proxy adds.",
       );
     }
+    const queryPerMinute = options.queryRateLimit.perMinute ?? DEFAULT_QUERIES_PER_MINUTE;
+    if (!Number.isInteger(queryPerMinute) || queryPerMinute < 1) throw new RegisterError("yomi.queryRateLimit.perMinute: use a positive integer");
+    const queryIpHeader = (options.queryRateLimit.ipHeader ?? "").trim().toLowerCase();
+    if (!queryIpHeader && !nuxt.options.dev && !nuxt.options.nitro.static) {
+      logger.warn("yomi.queryRateLimit.ipHeader is not set: queries are not limited per visitor. Set the header that your CDN or reverse proxy adds.");
+    }
     nuxt.options.runtimeConfig.yomi = {
       url,
       workspaceId: options.workspaceId,
@@ -206,6 +217,7 @@ export default defineNuxtModule<ModuleOptions>({
       sitemap,
       search: { perMinute, ipHeader },
       answer: { ipHeader: answerIpHeader },
+      query: { perMinute: queryPerMinute, ipHeader: queryIpHeader },
     };
     const previewRoute = options.preview ? (options.preview.route ?? "/_yomi/preview") : "";
     if (previewRoute && (!url || !previewRoute.startsWith("/") || previewRoute.startsWith("//"))) {

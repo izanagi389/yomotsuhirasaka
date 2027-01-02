@@ -24,6 +24,8 @@ export interface Me {
   displayName: string | null;
   /** 表示名の入力欄の初期値（SSOのIdPが返した名前）。 */
   displayNameSuggestion: string | null;
+  /** このセッションでは表示名を変えられないか（組織の入口でログインした、表示名を決めてある人）。 */
+  displayNameLocked: boolean;
 }
 
 export function useAuth() {
