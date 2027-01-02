@@ -1,4 +1,4 @@
-<!-- source-sha256: be18c800636b304a2110c0ac8032bd20b71559b13a94c57d3348791a9736f93e -->
+<!-- source-sha256: 4e80307131fa974e7e38ad2592a07063939bf67cdb61df9c805460cf4ea66729 -->
 # For editors
 
 ## Logging in for the first time
@@ -151,7 +151,7 @@ For a certain period after deletion (30 days by default), you can restore an ent
 
 - A restored entry becomes a **draft**. Even if it was published before you deleted it, it is not published again automatically. Until you publish it again, it does not appear on the public site, and its URL stays "gone (410)".
 - You cannot restore an entry while another entry (including a draft) uses the same URL (slug). Change the slug of that other entry first (if it is published, publish it again after the change). You also cannot restore a translation if you have since created another translation of the same source in the same language.
-- When the period has passed, the contents of the entry (body, draft and versions) are removed and it can no longer be restored. The record of URL changes and the "gone (410)" handling remain.
+- When the period has passed, the contents of the entry (body, draft, versions, review comments and verification notes) are removed and it can no longer be restored. The record of URL changes and the "gone (410)" handling remain.
 - An admin can change the period with "Restoring deleted entries" under "Administration" → "Settings" (1–365 days).
 - Deleting, restoring, and removing the contents after the period are recorded in the audit log.
 
