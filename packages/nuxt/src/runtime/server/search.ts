@@ -1,7 +1,7 @@
 // サイトのサーバーのルート `POST <search.route>`（サイト内検索。本文は JSON の `{ q, locale, mode?, first? }`）。
 // 検索語は URL に載せない（プロキシやアクセスログに残さない）。CMS への問い合わせも POST で送る。
 // ブラウザから配信APIを直接呼ばせない（原則1）。モジュールが登録した検索のクエリだけを呼ぶ。
-// 訪問者ごとの回数の制限・検索語の長さ・短い時間の結果のキャッシュは search-core.ts。
+// ほかのサイトからの呼び出しは断る（request-guard.ts）。訪問者ごとの回数の制限・検索語の長さ・短い時間の結果のキャッシュは search-core.ts。
 
 import { createError, defineEventHandler, getRequestHeaders, getRequestIP, getRequestWebStream, setResponseHeader } from "h3";
 import { useRuntimeConfig } from "nitropack/runtime";
@@ -13,6 +13,7 @@ import { QueryError, fetchQuery } from "./fetch-query.ts";
 import { SEARCH_QUERY } from "./names.ts";
 import { EMPTY_RESULT, MAX_SEARCH_BODY_BYTES, RateLimiter, cachedSearch, clientIp, parseSearchBody } from "./search-core.ts";
 import { readLimitedText } from "./read-body.ts";
+import { refusedStatus } from "./request-guard.ts";
 
 let limiter: RateLimiter | null = null;
 
@@ -25,6 +26,8 @@ export default defineEventHandler(async (event) => {
   if (!config.yomi.readKey) throw createError({ statusCode: 500, statusMessage: "The CMS read key is not configured" });
   // 検索の結果は訪問者ごとに違いうるので、共有のキャッシュ（CDN）には置かせない
   setResponseHeader(event, "Cache-Control", "private, no-store");
+  const refused = refusedStatus(getRequestHeaders(event));
+  if (refused) throw createError({ statusCode: refused, statusMessage: refused === 415 ? "Send the search as application/json" : "Cross-site requests are not allowed" });
   try {
     const params = parseSearchBody(await readLimitedText(getRequestWebStream(event), MAX_SEARCH_BODY_BYTES));
     if (!params.q) return EMPTY_RESULT;

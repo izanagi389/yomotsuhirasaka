@@ -239,6 +239,8 @@ describe("useYomiSearch", () => {
     await vi.advanceTimersByTimeAsync(10);
     expect(fetchMock.mock.calls[0]![0]).toBe("/_yomi/search");
     expect(JSON.parse(String(fetchMock.mock.calls[0]![1]?.body))).toEqual({ q: "トマト", locale: "ja", mode: "KEYWORD", first: 5 });
+    // JSON でなければ、ルートが断る（request-guard.ts）
+    expect(new Headers(fetchMock.mock.calls[0]![1]?.headers).get("content-type")).toBe("application/json");
     expect(s.status.value).toBe("rateLimited");
     scope.stop();
   });

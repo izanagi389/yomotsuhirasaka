@@ -190,6 +190,7 @@ export async function startPreview(request) {
 - `cached` をクエリで選ばない（訪問者に渡さない）。
 - CMS のエラーのメッセージを渡さず、コードだけを渡す。
 - 訪問者ごとの識別子（IP アドレスのハッシュ）を `visitorId` に渡し、サイトの側でも回数を制限する。
+- JSON でないリクエストと、ほかのオリジンのページからのリクエストを断る。
 - 応答をキャッシュしない。
 
 回答 API の `answerStream` のクエリ（[回答API](answer-api.md#呼び方) の `AskStream`）を `yomi/queries/askStream.graphql` として登録しておきます。CMS には `POST /ws/{ワークスペースID}/graphql` に `{ "id": "…", "variables": { … } }` を `Accept: text/event-stream` で送ります。返る SSE は、`event: next` の `data` に GraphQL の応答が入り、最後に `event: complete` が来ます。
@@ -200,6 +201,12 @@ import { createHmac } from "node:crypto";
 import ids from "./yomi/queries.json" with { type: "json" };
 
 export async function relayAnswer(request, visitorIp) {
+  // ほかのサイトのページからの呼び出しを断る
+  const site = request.headers.get("sec-fetch-site");
+  const isJson = request.headers.get("content-type")?.split(";")[0].trim().toLowerCase() === "application/json";
+  if (!isJson || (site !== null && site !== "same-origin")) {
+    return Response.json({ code: "ANSWER_FAILED" }, { status: isJson ? 403 : 415, headers: { "Cache-Control": "no-store" } });
+  }
   const { question, locale } = await request.json();
   const visitor = createHmac("sha256", process.env.YOMI_ANSWER_KEY).update(visitorIp).digest("hex");
   const res = await fetch(`${process.env.YOMI_URL}/ws/${process.env.YOMI_WORKSPACE_ID}/graphql`, {
@@ -233,7 +240,7 @@ export async function relayAnswer(request, visitorIp) {
 }
 ```
 
-ブラウザは、自分のサイトの `/api/answer` を `fetch` で呼び、ストリームを読みます。回答の本文は Markdown なので、**表示する前に必ずエスケープしてください。** `YomiAnswerFinal` が届いたら、それまでの本文をその本文で置き換えます。
+ブラウザは、自分のサイトの `/api/answer` を `fetch` で呼び（`Content-Type: application/json` を付けます）、ストリームを読みます。回答の本文は Markdown なので、**表示する前に必ずエスケープしてください。** `YomiAnswerFinal` が届いたら、それまでの本文をその本文で置き換えます。
 
 ## サイトマップを作る
 

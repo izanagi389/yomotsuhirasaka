@@ -1,4 +1,4 @@
-<!-- source-sha256: 62ea25631c4ddfbdbd81e90555e55883616beb9ef98fa991f4af6d527c098083 -->
+<!-- source-sha256: 793621db28a7d84a00d05192e7a74889d8e446a7c542acef45c2d75a4a64fdbf -->
 # Nuxt module
 
 This is the official Nuxt module (`@yomotsuhirasaka/nuxt`). It handles fetching from the delivery API, rendering bodies, redirects, the webhook endpoint, the list and feeds of corrections, notices about deleted anchors, materials for AI, the sitemap, previews, site search, and relaying chatbot answers.
@@ -232,6 +232,7 @@ const { text, result, status } = useYomiSearch({ locale: "en", mode: "HYBRID", f
 
 - The rate limit exists because the CMS is called as visitors type, and vector search also uses the workspace's budget (the part for embeddings of visitors' search terms). It is counted only in the memory of your site's server (per process).
 - Behind a CDN or a reverse proxy, everyone has the same source address, so all visitors share one limit. Set `ipHeader` to the name of the header that the proxy in front adds (for `x-forwarded-for`, the rightmost value is used). Do not use a header that visitors can forge. If it is empty in a production build, there is a warning in the build log.
+- The route refuses requests whose `Content-Type` is not `application/json` (415), and requests that the browser marks as sent from another origin (a `Sec-Fetch-Site` other than `same-origin`. 403). This is so that pages on other sites cannot use up a visitor's limit or the budget. `useYomiSearch` and `<YomiSearchBox>` work as they are.
 - A search term can have up to 500 characters. With an empty search term, the CMS is not called and an empty result is returned. The result of the same search is remembered on the server for 60 seconds, and cleared when a CMS webhook arrives. Responses have `Cache-Control: private, no-store`.
 - `locale` in `useYomiSearch` is required (each site decides its locale differently, so the module does not guess). The default is `HYBRID` with 10 results (50 at most). It searches after typing has stopped (300 milliseconds by default), and an older result never overwrites the result of a later search. `status` is `idle`, `loading`, `done`, `error` or `rateLimited`.
 - `<YomiSearchBox>` renders a labeled search field and an `<ol>` of results inside `<search>`. It has no classes, styles or fixed text. States are rendered only through slots (`loading`, `empty`, `budgetExhausted`, `keywordDisabled`, `rateLimited`, `error`). You can replace each result with `#hit="{ hit, href, segments }"`. By default, a result is a link with the breadcrumb (or the URL if there is none) and an excerpt with the matches in `<mark>`.
