@@ -255,6 +255,7 @@
     "database_busy": "The database is busy with another operation. Wait a moment, check the list for a partly finished change, and try again.",
     "deploy_busy": "Another deployment to this organization is in progress, or the server is busy. Wait a moment and try again.",
     "too_many_long_requests": "Four long operations are already in progress. Wait for one to finish and try again.",
+    "question_grouping_busy": "Grouping similar questions is busy. Wait a moment and try again.",
     "import_busy": "Another import for this organization is in progress. Wait for it to finish and try again.",
     "llm_override_not_allowed": "The server administrator does not allow changing the LLM connection here.",
     "llm_override_forbidden_by_organization": "An organization administrator has forbidden LLM settings per workspace.",

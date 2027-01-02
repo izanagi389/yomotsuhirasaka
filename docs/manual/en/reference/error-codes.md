@@ -1,4 +1,4 @@
-<!-- source-sha256: 69c6c3136cc8df86cdf67cf75d5508637a0005637d55c3ccdc353a7fc13012a0 -->
+<!-- source-sha256: 7c46c4080ba2b8bfb883fc98e06dc79f618e5618127b129019a7a81f0d91a1bb -->
 # Error codes
 
 ## Errors from the admin API and the entry point of the delivery API
@@ -216,6 +216,7 @@ Other organizations, and organizations you do not manage, give the same `not_fou
 | `embedding_switch_organization_admin` | 403 | An organization administrator starts the switch to the embedding model chosen by the organization, for all its workspaces at once |
 | `invalid_answer_settings` | 422 | The answer settings are invalid |
 | `invalid_question_log_settings` | 422 | The question log settings are invalid |
+| `question_grouping_busy` | 503 | Grouping similar questions is busy, and could not start within 10 seconds (at most one at a time per workspace, and two per server process. When two or more organizations have workspaces, also at most one per organization). Wait a moment and try again |
 | `nothing_to_reembed` | 409 | There are no questions that need new embeddings. You also get this response when grouping by similar meaning is off, or when the embedding model is unavailable |
 
 ### Other

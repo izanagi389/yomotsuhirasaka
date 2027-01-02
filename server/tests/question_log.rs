@@ -11,6 +11,7 @@ use common::content::*;
 use common::server::*;
 use common::with_scratch;
 use serde_json::{Value, json};
+use yomi_server::answer::group_slots;
 use yomi_server::answer::log::{self, Outcome, Unanswered};
 use yomi_server::config::LlmConfig;
 use yomi_server::search::query::QueryEmbedding;
@@ -333,6 +334,12 @@ async fn similar_questions_are_grouped() {
         let expected = |groups: &[(i64, &[&str])]| -> Vec<(i64, Vec<String>)> {
             groups.iter().map(|(n, q)| (*n, q.iter().map(|q| (*q).to_owned()).collect())).collect()
         };
+        // ほかの計算がこのワークスペースの枠を使い続けていれば、いつまでも待たせずに断る
+        let held = group_slots::SLOTS.acquire(&db).await.ok().unwrap();
+        let res = get(&server, &base, &admin).await;
+        assert_eq!((res.status, res.json_str("error").as_deref()), (503, Some("question_grouping_busy")));
+        drop(held);
+
         // 件数の多いまとまりが先で、まとまりの中も件数の多い質問が先（見出し）。同じ件数なら新しいものが先
         let (found, view) = groups().await;
         assert_eq!(found, expected(&[(3, &["いくら", "料金は"]), (1, &["前のモデル"]), (1, &["price"]), (1, &["解約は"])]));
