@@ -4,6 +4,7 @@
 //! - 形は `yomi_prv_<ランダムな43文字>`。発行のときに一度だけ渡し、DBにはハッシュだけを残す（auth/token.rs）。
 //! - 1つの記事の下書きだけを読める。配信APIでは、読み取り用のAPIキーと一緒に専用のヘッダーで送ったときだけ効く
 //!   （トークンだけでは配信APIを使えない。INV-PRV-02）。
+//! - 発行した人が、所属やロールを失って記事を編集できなくなったら、その人のトークンも使えない（照合は呼び出し側。[`Target`]）。
 //! - 有効期間は最長10分（既定も10分）。失効させたもの・期限を過ぎたものは、照合のたびに無いものとして扱う（原則3）。
 
 use anyhow::Result;
@@ -22,6 +23,14 @@ const RFC3339: &str = r#"'YYYY-MM-DD"T"HH24:MI:SS"Z"'"#;
 pub struct Issued {
     pub id: Uuid,
     pub token: String,
+    pub expires_at: String,
+}
+
+/// 有効なトークンの対象。
+pub struct Target {
+    pub entry_id: Uuid,
+    /// 発行した人。使う前に、今も記事を編集できるかを `access::user_can_edit` で照合する。
+    pub issued_by: Uuid,
     pub expires_at: String,
 }
 
@@ -84,18 +93,19 @@ pub async fn revoke(conn: &mut PgConnection, entry_id: Uuid, token_id: Uuid) -> 
         > 0)
 }
 
-/// 有効なトークンの対象の記事と、有効期限（形が違う・失効・期限切れ・記事が削除済みなら None）。
+/// 有効なトークンの対象（形が違う・失効・期限切れ・記事が削除済みなら None）。
 /// `issued_after` があれば、それより前に発行したものも None（組織をSSO必須にした時刻。INV-ORG-14）。
 pub async fn lookup(
     conn: &mut PgConnection,
     presented: &str,
     issued_after: Option<&str>,
-) -> Result<Option<(Uuid, String)>> {
+) -> Result<Option<Target>> {
     if !presented.starts_with(PREFIX) {
         return Ok(None);
     }
-    Ok(sqlx::query_as(crate::sql!(
-        "SELECT t.entry_id, to_char(t.expires_at AT TIME ZONE 'UTC', {RFC3339})
+    let row: Option<(Uuid, Uuid, String)> = sqlx::query_as(crate::sql!(
+        "SELECT t.entry_id, t.created_by,
+                to_char(t.expires_at AT TIME ZONE 'UTC', {RFC3339})
          FROM preview_tokens t JOIN entries e ON e.id = t.entry_id
          WHERE t.token_hash = $1 AND t.revoked_at IS NULL AND t.expires_at > now() AND e.deleted_at IS NULL
            AND ($2::text IS NULL OR t.created_at > $2::text::timestamptz)"
@@ -103,5 +113,10 @@ pub async fn lookup(
     .bind(token::digest(presented))
     .bind(issued_after)
     .fetch_optional(conn)
-    .await?)
+    .await?;
+    Ok(row.map(|(entry_id, issued_by, expires_at)| Target {
+        entry_id,
+        issued_by,
+        expires_at,
+    }))
 }

@@ -44,6 +44,7 @@ use uuid::Uuid;
 
 use super::error::ApiError;
 use super::{AppState, QuerySlot};
+use crate::access;
 use crate::api_keys::{self, Denied, Grant};
 use crate::content::applied_schema;
 use crate::content::previews;
@@ -92,15 +93,19 @@ async fn preview_entry(
         .ok_or_else(ApiError::not_found)?;
     let sso_required_since = crate::sso_required::since_of_workspace(&state.pool, ws).await?;
     let mut tx = workspace_db::begin(&state.pool, db).await?;
-    let Some((entry_id, expires_at)) =
+    let Some(target) =
         previews::lookup(&mut tx, token, sso_required_since.as_deref()).await?
     else {
         return Err(invalid_preview_token());
     };
-    let draft = data::draft(&mut tx, &applied.manifest, entry_id)
+    let draft = data::draft(&mut tx, &applied.manifest, target.entry_id)
         .await?
         .ok_or_else(invalid_preview_token)?;
     tx.commit().await.map_err(anyhow::Error::from)?;
+    // 発行した人が記事を編集できなくなっていれば、期限の前でも使わせない（原則3）。別の接続を使うので、上の接続を返してから確かめる
+    if !access::user_can_edit(&state.pool, ws, target.issued_by).await? {
+        return Err(invalid_preview_token());
+    }
     // 変換とURLの計算は、DBの接続を返してから行う（組み込みJSを待つ間、接続を持ち続けない）
     let scripts = Scripts {
         engine: &state.scripts,
@@ -110,7 +115,7 @@ async fn preview_entry(
     let entry = tokio::time::timeout(limit, draft.render(&applied.manifest, &scripts))
         .await
         .map_err(|_| query_timeout())?;
-    Ok((entry, expires_at))
+    Ok((entry, target.expires_at))
 }
 
 pub(super) fn bearer(headers: &HeaderMap) -> Option<&str> {

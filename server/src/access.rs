@@ -33,6 +33,14 @@ impl Role {
             Role::Viewer => "viewer",
         }
     }
+
+    /// 記事を作成・保存できるロールか（Q192）。
+    pub fn can_edit(self) -> bool {
+        match self {
+            Role::Admin | Role::Editor | Role::Author => true,
+            Role::Viewer => false,
+        }
+    }
 }
 
 impl fmt::Display for Role {
@@ -303,6 +311,24 @@ pub async fn role_in(pool: &PgPool, workspace_id: Uuid, user_id: Uuid) -> Result
     .fetch_optional(pool)
     .await?;
     Ok(role.and_then(|r| r.parse().ok()))
+}
+
+/// 利用者が今もワークスペースの記事を編集できるか（記事を編集できるロールでの所属か、サーバー管理者）。
+/// 発行した人の立場に頼るもの（プレビュー用トークン）を、使うたびに照合するために使う（原則3）。
+/// ログイン中の本人の操作の可否は [`member`] で判定する。
+pub async fn user_can_edit(pool: &PgPool, workspace_id: Uuid, user_id: Uuid) -> Result<bool> {
+    if role_in(pool, workspace_id, user_id)
+        .await?
+        .is_some_and(Role::can_edit)
+    {
+        return Ok(true);
+    }
+    Ok(
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM yomi.users WHERE id = $1 AND is_server_admin)")
+            .bind(user_id)
+            .fetch_one(pool)
+            .await?,
+    )
 }
 
 async fn workspace_exists(pool: &PgPool, workspace_id: Uuid) -> Result<bool> {
