@@ -11,6 +11,8 @@ import { QueryError } from "./fetch-query.ts";
 
 /** 1分あたりの回数の既定値。 */
 export const DEFAULT_PER_MINUTE = 30;
+/** クエリのルートの、1分あたりの回数の既定値（1つのページがいくつものクエリを使うので、検索より多くする）。 */
+export const DEFAULT_QUERIES_PER_MINUTE = 300;
 /** 結果を覚えておく時間（ミリ秒）と、覚えておく数の上限。 */
 export const RESULT_TTL_MS = 60 * 1000;
 const MAX_CACHED = 500;
@@ -90,6 +92,16 @@ export function clientIp(headers: Record<string, string | undefined>, socketIp: 
     }
   }
   return socketIp ? limitKey(socketIp) : "unknown";
+}
+
+/**
+ * クエリのルートで、回数を数える訪問者。数えないなら null。
+ * - `ipHeader` を設定していなければ数えない（プロキシの後ろでは全員が同じアドレスになり、ほかの訪問者まで止めてしまう）
+ * - 接続元のアドレスがなければ数えない。ページを描くときなど、サーバーの中からの呼び出しにはない。ここで断ると、
+ *   内容の欠けたページが共有のキャッシュに載りうるため
+ */
+export function queryVisitor(headers: Record<string, string | undefined>, socketIp: string | undefined, ipHeader: string): string | null {
+  return ipHeader && socketIp ? clientIp(headers, socketIp, ipHeader) : null;
 }
 
 /**
