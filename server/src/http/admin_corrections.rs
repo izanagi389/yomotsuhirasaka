@@ -33,6 +33,7 @@ use crate::access::{self, Permission};
 use crate::audit::action;
 use crate::content::corrections::{self, NoteEdit, Template, Unwritten};
 use crate::content::freshness::{self, Expired, FreshnessDetail, ReviewOverride};
+use crate::content::publishing;
 use crate::workspace_db;
 
 #[derive(Deserialize)]
@@ -84,6 +85,9 @@ pub async fn note_history(
     reader(&state, &current, ws).await?;
     let db = db(&state, ws).await?;
     let mut tx = workspace_db::begin(&state.pool, &db).await?;
+    if !publishing::exists(&mut tx, id).await? {
+        return Err(ApiError::not_found());
+    }
     let out = corrections::note_history(&mut tx, id, vid).await?;
     tx.commit().await.map_err(anyhow::Error::from)?;
     Ok(Json(out))
