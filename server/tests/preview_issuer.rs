@@ -62,7 +62,10 @@ async fn preview_tokens_stop_working_when_the_issuer_can_no_longer_edit() {
         let key = format!("Bearer {}", res.json_str("key").unwrap());
         let body = json!({"contentType": "post", "fields": {}});
         let res = post(&server, &root, &format!("{base}/entries"), body).await;
-        let path = format!("{base}/entries/{}/preview-tokens", res.json_str("id").unwrap());
+        let path = format!(
+            "{base}/entries/{}/preview-tokens",
+            res.json_str("id").unwrap()
+        );
         let issue = async |s: &Login| {
             let res = post(&server, s, &path, json!({})).await;
             res.json_str("token").unwrap()
@@ -73,17 +76,36 @@ async fn preview_tokens_stop_working_when_the_issuer_can_no_longer_edit() {
 
         for role in ["author", "editor", "admin"] {
             set_role(&server, ws, author, role).await;
-            assert_eq!(preview(&server, ws, &key, &by_author).await.0, 200, "{role}");
+            assert_eq!(
+                preview(&server, ws, &key, &by_author).await.0,
+                200,
+                "{role}"
+            );
         }
         // 無効にした利用者は、ロールが残っていても、サーバー管理者でも使えない
-        for (email, token) in [("author@example.test", &by_author), ("root@example.test", &by_root)] {
+        for (email, token) in [
+            ("author@example.test", &by_author),
+            ("root@example.test", &by_root),
+        ] {
             set_disabled(&server, email, true).await;
-            assert_eq!(preview(&server, ws, &key, token).await, refused, "disabled {email}");
+            assert_eq!(
+                preview(&server, ws, &key, token).await,
+                refused,
+                "disabled {email}"
+            );
             set_disabled(&server, email, false).await;
-            assert_eq!(preview(&server, ws, &key, token).await.0, 200, "enabled {email}");
+            assert_eq!(
+                preview(&server, ws, &key, token).await.0,
+                200,
+                "enabled {email}"
+            );
         }
         set_role(&server, ws, author, "viewer").await;
-        assert_eq!(preview(&server, ws, &key, &by_author).await, refused, "viewer");
+        assert_eq!(
+            preview(&server, ws, &key, &by_author).await,
+            refused,
+            "viewer"
+        );
 
         // ほかのワークスペースで編集できても、このワークスペースを外れたら使えない
         let other = workspace_with_template(&server, &root, "B", "blog").await;
@@ -94,15 +116,29 @@ async fn preview_tokens_stop_working_when_the_issuer_can_no_longer_edit() {
             .execute(&server.pool)
             .await
             .unwrap();
-        assert_eq!(preview(&server, ws, &key, &by_author).await, refused, "removed");
+        assert_eq!(
+            preview(&server, ws, &key, &by_author).await,
+            refused,
+            "removed"
+        );
 
         // 所属していないサーバー管理者が発行したものは、サーバー管理者である間だけ使える
-        assert_eq!(preview(&server, ws, &key, &by_root).await.0, 200, "server admin");
-        sqlx::query("UPDATE yomi.users SET is_server_admin = false WHERE email = 'root@example.test'")
-            .execute(&server.pool)
-            .await
-            .unwrap();
-        assert_eq!(preview(&server, ws, &key, &by_root).await, refused, "former server admin");
+        assert_eq!(
+            preview(&server, ws, &key, &by_root).await.0,
+            200,
+            "server admin"
+        );
+        sqlx::query(
+            "UPDATE yomi.users SET is_server_admin = false WHERE email = 'root@example.test'",
+        )
+        .execute(&server.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            preview(&server, ws, &key, &by_root).await,
+            refused,
+            "former server admin"
+        );
     })
     .await;
 }

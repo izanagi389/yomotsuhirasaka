@@ -93,8 +93,7 @@ async fn preview_entry(
         .ok_or_else(ApiError::not_found)?;
     let sso_required_since = crate::sso_required::since_of_workspace(&state.pool, ws).await?;
     let mut tx = workspace_db::begin(&state.pool, db).await?;
-    let Some(target) =
-        previews::lookup(&mut tx, token, sso_required_since.as_deref()).await?
+    let Some(target) = previews::lookup(&mut tx, token, sso_required_since.as_deref()).await?
     else {
         return Err(invalid_preview_token());
     };
