@@ -90,6 +90,9 @@ pub struct EntrySchedule {
 async fn entry_schedule(state: &AppState, ws: Uuid, id: Uuid) -> Result<EntrySchedule, ApiError> {
     let db = db(state, ws).await?;
     let mut tx = workspace_db::begin(&state.pool, &db).await?;
+    if !publishing::exists(&mut tx, id).await? {
+        return Err(ApiError::not_found());
+    }
     let open = scheduling::open(&mut tx, id).await?;
     let latest = scheduling::latest(&mut tx, id).await?;
     tx.commit().await.map_err(anyhow::Error::from)?;

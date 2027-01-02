@@ -16,6 +16,7 @@
 //!   返すたびにいまの所属とロールと照合し、公開できなくなった人は「指定なし」（null）にする（原則3）。
 //! - 「誰が」は、公開できる人と依頼した本人だけを表示名で見せる（未設定ならメールアドレス）。同じ名前が並ぶときは
 //!   メールアドレスを添える。それ以外の人は null（他の所属者）にする。所属者の一覧の閲覧の権限（Q190）を広げないため。
+//! - 削除した記事の依頼は、読むことも変えることもできない（404）。復元すると、削除したときの状態のまま戻る。
 //! - 監査ログには、記事と依頼のIDと操作の種類だけを残す（差し戻しのコメントは書かない。原則7）。
 
 use std::collections::{HashMap, HashSet};
@@ -36,6 +37,7 @@ use crate::audit::action;
 use crate::auth::session::Current;
 use crate::content::entries::{self, Summary};
 use crate::content::reviews::{self, Refused, Request, State as ReviewState};
+use crate::content::{publishing, unpublish_schedule};
 use crate::workspace_db;
 
 /// 公開できるか（管理者・編集者とサーバー管理者）。
@@ -235,6 +237,9 @@ async fn entry_review(
 ) -> Result<EntryReview, ApiError> {
     let db = db(state, ws).await?;
     let mut tx = workspace_db::begin(&state.pool, &db).await?;
+    if !publishing::exists(&mut tx, id).await? {
+        return Err(ApiError::not_found());
+    }
     let history = reviews::history(&mut tx, id).await?;
     tx.commit().await.map_err(anyhow::Error::from)?;
     let mut history = views(state, ws, current, history).await?;
@@ -339,6 +344,9 @@ async fn requester_or_publisher(
     let access = reader(state, current, ws).await?;
     let db = db(state, ws).await?;
     let mut tx = workspace_db::begin(&state.pool, &db).await?;
+    if !publishing::exists(&mut tx, id).await? {
+        return Err(ApiError::not_found());
+    }
     let open = reviews::open(&mut tx, id).await?;
     tx.commit().await.map_err(anyhow::Error::from)?;
     let open = open.ok_or_else(no_open_review)?;
@@ -366,6 +374,9 @@ pub async fn change_reviewer(
     check_reviewer(&state, ws, req.reviewer_id, open.requested_by).await?;
     let db = db(&state, ws).await?;
     let mut tx = workspace_db::begin(&state.pool, &db).await?;
+    if !unpublish_schedule::lock(&mut tx, id).await? {
+        return Err(ApiError::not_found());
+    }
     let changed = reviews::set_reviewer(&mut tx, id, req.reviewer_id)
         .await?
         .ok_or_else(no_open_review)?;
@@ -448,6 +459,9 @@ async fn close(
 ) -> Result<Json<EntryReview>, ApiError> {
     let db = db(state, ws).await?;
     let mut tx = workspace_db::begin(&state.pool, &db).await?;
+    if !unpublish_schedule::lock(&mut tx, id).await? {
+        return Err(ApiError::not_found());
+    }
     let closed = reviews::close(&mut tx, id, to, current.user_id, comment)
         .await?
         .ok_or_else(no_open_review)?;
