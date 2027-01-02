@@ -18,6 +18,9 @@ use crate::audit;
 use crate::http::AppState;
 use crate::workspace_db::WorkspaceDb;
 
+/// ほかの処理の持つロックを待ちきれなかったときに、1つのワークスペースで試す回数の合計。
+const ATTEMPTS: u32 = 5;
+
 /// まだ確かめていないすべてのワークスペースから、残った値を消す。
 /// 1つのワークスペースの失敗で、ほかのワークスペースと起動を止めない（次の起動でやり直す）。
 pub async fn erase_all(state: &AppState) {
@@ -34,13 +37,7 @@ pub async fn erase_all(state: &AppState) {
         }
     };
     for workspace_id in waiting {
-        let state = state.clone();
-        let migration = state.migration.clone();
-        let erased = deploy::with_deploy_lock(&migration, move |conn| {
-            Box::pin(async move { erase_workspace(conn, &state, workspace_id).await })
-        })
-        .await;
-        match erased {
+        match erase_with_retries(state, workspace_id).await {
             Ok(true) => tracing::info!(
                 workspace = %workspace_id,
                 "erased values of removed fields that earlier deployments had left in published versions"
@@ -49,6 +46,23 @@ pub async fn erase_all(state: &AppState) {
             Err(e) => {
                 tracing::error!(workspace = %workspace_id, "erasing values left by earlier deployments: {e:#}");
             }
+        }
+    }
+}
+
+/// デプロイのロックを取って [`erase_workspace`] を行う。ほかの処理の持つロックを待ちきれなければ、はじめからやり直す
+/// （1つのトランザクションなので、取り消されたものは何も残さない）。
+async fn erase_with_retries(state: &AppState, workspace_id: Uuid) -> Result<bool> {
+    let mut attempt = 1;
+    loop {
+        let for_work = state.clone();
+        let erased = deploy::with_deploy_lock(&state.migration, move |conn| {
+            Box::pin(async move { erase_workspace(conn, &for_work, workspace_id).await })
+        })
+        .await;
+        match erased {
+            Err(e) if attempt < ATTEMPTS && crate::db::is_lock_timeout(&e) => attempt += 1,
+            done => return done,
         }
     }
 }
