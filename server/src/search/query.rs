@@ -9,7 +9,8 @@
 //! - 検索語の埋め込みは、呼び出し側が決めた予算から出す（`Services::query_budget`。記事の埋め込みの分を減らさない）。モデルは、ワークスペースが今使っているもの
 //!   （モデルの切り替えの途中は旧モデル。使っているモデルが設定になければ、ベクトル検索は無効）。
 //! - 検索語の埋め込みは、メモリの中に10分だけ持つ。キーは（ワークスペース、モデル、マスクした検索語）の SHA-256 で、
-//!   検索語そのものは持たない（原則7）。持つ数には上限がある。
+//!   検索語そのものは持たない（原則7）。持つ数には、全体とワークスペースごとの上限がある（1つのワークスペースの検索だけで、
+//!   ほかのワークスペースの分をすべて追い出せないようにする）。
 //! - 見せてよいチャンクは、共通の層（`access`）の条件で、検索のたびに今の状態と照合して選ぶ。
 //! - キーワード検索は、検索語を空白で区切った語（8個まで）を、すべて含むチャンクだけを返す（`pg_bigm` の索引を使う LIKE。
 //!   大文字・小文字は区別しない）。並びは `pg_bigm` の類似度の順。
@@ -20,7 +21,7 @@
 //!   キーワードで当たったチャンクは、最初に一致した箇所のまわりを切り出し、一致した箇所の位置（UTF-16 の単位）を返す。
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
@@ -54,9 +55,15 @@ const MIN_CANDIDATES: i64 = 50;
 const CONTEXT_BEFORE: usize = 60;
 const CACHE_TTL: Duration = Duration::from_mins(10);
 const CACHE_MAX: usize = 1000;
+/// 1つのワークスペースで持つ数の上限。
+const CACHE_MAX_PER_WORKSPACE: usize = 200;
 
-/// キャッシュの1件（入れた時刻と、検索語の埋め込み）。
-type Cached = (Instant, Vec<f32>);
+/// キャッシュの1件（検索語の埋め込み）。
+struct Cached {
+    workspace_id: Uuid,
+    at: Instant,
+    vector: Vec<f32>,
+}
 
 /// 検索語の埋め込みのキャッシュ（サーバーのプロセスごと）。
 #[derive(Default)]
@@ -66,21 +73,39 @@ pub struct Cache {
 
 impl Cache {
     fn get(&self, key: &[u8; 32]) -> Option<Vec<f32>> {
-        let map = self.map.lock().expect("search cache lock");
+        let map = self.map.lock().unwrap_or_else(PoisonError::into_inner);
         map.get(key)
-            .filter(|(at, _)| at.elapsed() < CACHE_TTL)
-            .map(|(_, v)| v.clone())
+            .filter(|c| c.at.elapsed() < CACHE_TTL)
+            .map(|c| c.vector.clone())
     }
 
-    fn put(&self, key: [u8; 32], vector: Vec<f32>) {
-        let mut map = self.map.lock().expect("search cache lock");
-        map.retain(|_, (at, _)| at.elapsed() < CACHE_TTL);
-        if map.len() >= CACHE_MAX
-            && let Some(oldest) = map.iter().min_by_key(|(_, (at, _))| *at).map(|(k, _)| *k)
-        {
-            map.remove(&oldest);
+    /// 上限に達していれば、いちばん古いものを1つ捨てる（ワークスペースの上限なら、そのワークスペースの中で）。
+    fn put(&self, workspace_id: Uuid, key: [u8; 32], vector: Vec<f32>) {
+        let mut map = self.map.lock().unwrap_or_else(PoisonError::into_inner);
+        map.retain(|k, c| c.at.elapsed() < CACHE_TTL && *k != key);
+        let own = map
+            .values()
+            .filter(|c| c.workspace_id == workspace_id)
+            .count();
+        let own_full = own >= CACHE_MAX_PER_WORKSPACE;
+        if own_full || map.len() >= CACHE_MAX {
+            let oldest = map
+                .iter()
+                .filter(|(_, c)| !own_full || c.workspace_id == workspace_id)
+                .min_by_key(|(_, c)| c.at)
+                .map(|(k, _)| *k);
+            if let Some(oldest) = oldest {
+                map.remove(&oldest);
+            }
         }
-        map.insert(key, (Instant::now(), vector));
+        map.insert(
+            key,
+            Cached {
+                workspace_id,
+                at: Instant::now(),
+                vector,
+            },
+        );
     }
 }
 
@@ -588,7 +613,7 @@ async fn query_vector(
             let Some(v) = e.vectors.pop() else {
                 bail!(Unavailable("invalid_response"));
             };
-            services.cache.put(key, v.clone());
+            services.cache.put(workspace_id, key, v.clone());
             Ok(Some(v))
         }
         Embedded::OverBudget => Ok(None),
@@ -1123,15 +1148,39 @@ mod tests {
     #[test]
     fn cache_keeps_recent_entries_only() {
         let cache = Cache::default();
-        cache.put([1; 32], vec![1.0]);
-        assert_eq!(cache.get(&[1; 32]), Some(vec![1.0]));
-        assert_eq!(cache.get(&[2; 32]), None);
+        let key = |workspace: usize, i: usize| {
+            let mut k = [0; 32];
+            k[..8].copy_from_slice(&workspace.to_le_bytes());
+            k[8..16].copy_from_slice(&i.to_le_bytes());
+            k
+        };
+        let ids: Vec<Uuid> = (0..7).map(Uuid::from_u128).collect();
+        cache.put(ids[0], key(0, 0), vec![1.0]);
+        assert_eq!(cache.get(&key(0, 0)), Some(vec![1.0]));
+        assert_eq!(cache.get(&key(0, 1)), None);
+
+        // 1つのワークスペースの検索では、そのワークスペースの古いものだけが消える
         for i in 0..CACHE_MAX + 5 {
-            let mut k = [0u8; 32];
-            k[..8].copy_from_slice(&(i as u64).to_be_bytes());
-            k[31] = 9;
-            cache.put(k, vec![0.0]);
+            cache.put(ids[1], key(1, i), vec![0.0]);
         }
-        assert!(cache.map.lock().unwrap().len() <= CACHE_MAX);
+        assert_eq!(cache.map.lock().unwrap().len(), CACHE_MAX_PER_WORKSPACE + 1);
+        assert!(cache.get(&key(0, 0)).is_some());
+        assert!(cache.get(&key(1, 0)).is_none());
+        assert!(cache.get(&key(1, CACHE_MAX + 4)).is_some());
+
+        // 全体の上限に達したら、全体でいちばん古いものが消える
+        for (workspace, id) in ids.iter().enumerate().skip(2) {
+            for i in 0..CACHE_MAX_PER_WORKSPACE {
+                cache.put(*id, key(workspace, i), vec![0.0]);
+            }
+        }
+        assert_eq!(cache.map.lock().unwrap().len(), CACHE_MAX);
+        assert!(cache.get(&key(0, 0)).is_none());
+
+        // 同じ検索語を入れ直しても、ほかのものは消えない
+        cache.put(ids[6], key(6, 5), vec![2.0]);
+        assert_eq!(cache.map.lock().unwrap().len(), CACHE_MAX);
+        assert_eq!(cache.get(&key(6, 5)), Some(vec![2.0]));
+        assert!(cache.get(&key(6, 0)).is_some());
     }
 }
