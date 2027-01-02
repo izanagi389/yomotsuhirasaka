@@ -124,8 +124,9 @@ pub async fn list_workspaces(
          ORDER BY w.created_at, w.id"
     ))
     .bind(current.user_id)
-    // サーバー管理者として全体を見るのは、Cookieのセッションのときだけ
-    .bind(access::acts_as_server_admin(&current))
+    // サーバー管理者として全体を見るのは、Cookieのセッションで、多要素認証を満たしているときだけ。満たすまでは、エラーに
+    // せずに自分の所属だけを返す（どの画面でも読む一覧なので、画面を止めないため）
+    .bind(access::acts_as_server_admin(&current) && current.admin_mfa_satisfied())
     // 個人トークンなら、選んだワークスペースだけ
     .bind(current.grant.as_ref().map(|g| g.workspaces.clone()))
     // 組織の入口のセッションなら、その組織のものだけ（INV-ORG-12）

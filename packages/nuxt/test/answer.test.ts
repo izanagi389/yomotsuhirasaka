@@ -213,7 +213,11 @@ describe("useYomiAnswer", () => {
     const scope = effectScope();
     const { state, ask } = scope.run(() => useYomiAnswer())!;
     await ask("料金は？", "ja");
-    expect(fetchMock).toHaveBeenCalledWith("/_yomi/answer", expect.objectContaining({ method: "POST", body: JSON.stringify({ question: "料金は？", locale: "ja" }) }));
+    expect(fetchMock).toHaveBeenCalledWith("/_yomi/answer", expect.objectContaining({
+      method: "POST",
+      headers: expect.objectContaining({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ question: "料金は？", locale: "ja" }),
+    }));
     expect(state.value.phase).toBe("done");
     expect(state.value.text).toBe("月額です[1]");
     expect(state.value.answer?.status).toBe("ANSWERED");

@@ -33,6 +33,14 @@ impl Role {
             Role::Viewer => "viewer",
         }
     }
+
+    /// 記事を作成・保存できるロールか（Q192）。
+    pub fn can_edit(self) -> bool {
+        match self {
+            Role::Admin | Role::Editor | Role::Author => true,
+            Role::Viewer => false,
+        }
+    }
 }
 
 impl fmt::Display for Role {
@@ -305,6 +313,28 @@ pub async fn role_in(pool: &PgPool, workspace_id: Uuid, user_id: Uuid) -> Result
     Ok(role.and_then(|r| r.parse().ok()))
 }
 
+/// 利用者が今もワークスペースの記事を編集できるか（記事を編集できるロールでの所属か、サーバー管理者）。無効にした利用者は、
+/// どちらでもできない。発行した人の立場に頼るもの（プレビュー用トークン）を、使うたびに照合するために使う（原則3）。
+/// ログイン中の本人の操作の可否は [`member`] で判定する。
+pub async fn user_can_edit(pool: &PgPool, workspace_id: Uuid, user_id: Uuid) -> Result<bool> {
+    let row: Option<(bool, Option<String>)> = sqlx::query_as(
+        "SELECT u.is_server_admin, m.role
+         FROM yomi.users u
+         LEFT JOIN yomi.memberships m ON m.user_id = u.id AND m.workspace_id = $1
+         WHERE u.id = $2 AND NOT u.disabled",
+    )
+    .bind(workspace_id)
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.is_some_and(|(server_admin, role)| {
+        server_admin
+            || role
+                .and_then(|r| r.parse().ok())
+                .is_some_and(Role::can_edit)
+    }))
+}
+
 async fn workspace_exists(pool: &PgPool, workspace_id: Uuid) -> Result<bool> {
     Ok(
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM yomi.workspaces WHERE id = $1)")
@@ -481,6 +511,7 @@ pub async fn member_list_viewer(
 /// ワークスペース・組織の管理者が、利用者のリセットを発行できるか（Q117、INV-AUTH-14、INV-ORG-06）。
 /// 対象が所属するすべてのワークスペースで、発行する人がそのワークスペースの管理者か、その組織の管理者であり、
 /// かつ、対象がワークスペースに所属せずに所属している組織があれば、発行する人がその組織の管理者であれば true。
+/// 対象が組織の管理者なら、その組織の管理者でなければ false（ワークスペースの管理者に、上の立場の人のリセットを発行させない）。
 /// 組織の入口のセッションでは、入口の組織での立場だけを数える（対象がほかの組織にも所属していれば、発行する人が
 /// その組織の管理者でもあっても false。リセットで、ほかの組織の人のアカウントに手を伸ばさせない。INV-ORG-12）。
 /// SSO必須のために届かない組織での立場も数えない（INV-ORG-14）。
@@ -504,6 +535,13 @@ pub async fn reset_within_scope(pool: &PgPool, issuer: &Current, target: Uuid) -
                                WHERE t.user_id = $2 AND t.organization_id = om.organization_id)
                AND NOT EXISTS (SELECT 1 FROM yomi.organization_admins oa
                                WHERE oa.organization_id = om.organization_id AND oa.user_id = $1
+                                 AND ($3::uuid IS NULL OR oa.organization_id = $3)
+                                 AND oa.organization_id <> ALL ($4)))
+         AND NOT EXISTS (
+             SELECT 1 FROM yomi.organization_admins ta
+             WHERE ta.user_id = $2
+               AND NOT EXISTS (SELECT 1 FROM yomi.organization_admins oa
+                               WHERE oa.organization_id = ta.organization_id AND oa.user_id = $1
                                  AND ($3::uuid IS NULL OR oa.organization_id = $3)
                                  AND oa.organization_id <> ALL ($4)))",
     )

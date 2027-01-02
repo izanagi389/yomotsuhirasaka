@@ -1,6 +1,6 @@
 // サイトのサーバーのルート `POST <answer.route>`（本文は JSON の `{ question, locale }`）。チャットボットの回答の中継。
 // CMS の判定先行のストリーミングを、SSE のままブラウザに渡す（イベントの形は ../answer.ts の YomiAnswerEvent）。
-// 中身は answer-core.ts（cached は渡さない。エラーはコードだけ）。
+// ほかのサイトからの呼び出しは断る（request-guard.ts）。中身は answer-core.ts（cached は渡さない。エラーはコードだけ）。
 
 import { defineEventHandler, getRequestHeaders, getRequestIP, getRequestWebStream, sendStream, setResponseHeader, setResponseStatus } from "h3";
 import { useRuntimeConfig } from "nitropack/runtime";
@@ -10,6 +10,7 @@ import queries from "#yomi/queries";
 import { AnswerRelayError, openAnswer, parseAnswerInput, toSse, visitorIdOf } from "./answer-core.ts";
 import { ANSWER_QUERY } from "./names.ts";
 import { readLimitedText } from "./read-body.ts";
+import { refusedStatus } from "./request-guard.ts";
 import { clientIp } from "./search-core.ts";
 
 /** 回答のルートの本文の大きさの上限（質問文の長さの上限より十分に大きく）。 */
@@ -34,6 +35,8 @@ export default defineEventHandler(async (event) => {
     if (e.retryAfter !== undefined) setResponseHeader(event, "Retry-After", e.retryAfter);
     return { code: e.code };
   };
+  const refused = refusedStatus(getRequestHeaders(event));
+  if (refused) return fail(new AnswerRelayError(refused, "ANSWER_FAILED"));
   const id = queries[ANSWER_QUERY];
   if (!id || !config.yomi.answerKey) return fail(new AnswerRelayError(500, "ANSWER_FAILED"));
   const abort = new AbortController();

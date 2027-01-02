@@ -11,6 +11,8 @@ import { QueryError } from "./fetch-query.ts";
 
 /** 1分あたりの回数の既定値。 */
 export const DEFAULT_PER_MINUTE = 30;
+/** クエリのルートの、1分あたりの回数の既定値（1つのページがいくつものクエリを使うので、検索より多くする）。 */
+export const DEFAULT_QUERIES_PER_MINUTE = 300;
 /** 結果を覚えておく時間（ミリ秒）と、覚えておく数の上限。 */
 export const RESULT_TTL_MS = 60 * 1000;
 const MAX_CACHED = 500;
@@ -93,6 +95,16 @@ export function clientIp(headers: Record<string, string | undefined>, socketIp: 
 }
 
 /**
+ * クエリのルートで、回数を数える訪問者。数えないなら null。
+ * - `ipHeader` を設定していなければ数えない（プロキシの後ろでは全員が同じアドレスになり、ほかの訪問者まで止めてしまう）
+ * - 接続元のアドレスがなければ数えない。ページを描くときなど、サーバーの中からの呼び出しにはない。ここで断ると、
+ *   内容の欠けたページが共有のキャッシュに載りうるため
+ */
+export function queryVisitor(headers: Record<string, string | undefined>, socketIp: string | undefined, ipHeader: string): string | null {
+  return ipHeader && socketIp ? clientIp(headers, socketIp, ipHeader) : null;
+}
+
+/**
  * 回数を数える単位。IPv6 は /64 にまとめる（1つの回線が /64 を持つので、アドレスを変えて制限を逃れられないように）。
  * IPv4射影アドレスは IPv4 に直す。IPアドレスの形でなければ、そのまま返す。
  */
@@ -114,21 +126,21 @@ export function limitKey(ip: string): string {
 
 /** 1分ごとの回数の制限（固定の窓）。 */
 export class RateLimiter {
-  private readonly counts = new Map<string, { window: number; n: number }>();
+  /** 今の窓の回数だけを持つ。窓が変わったらまとめて捨てる（1回ごとに全件を調べない）。 */
+  private readonly counts = new Map<string, number>();
+  private window = Number.NaN;
   constructor(private readonly perMinute: number) {}
 
   /** 1回分を数え、上限を超えていなければ true。 */
   take(key: string, now: number = Date.now()): boolean {
     const window = Math.floor(now / 60_000);
-    const c = this.counts.get(key);
-    if (!c || c.window !== window) {
-      // 古い窓の記録は、ここで捨てる（メモリを使い続けないように）
-      if (this.counts.size > 10_000) for (const [k, v] of this.counts) if (v.window !== window) this.counts.delete(k);
-      this.counts.set(key, { window, n: 1 });
-      return this.perMinute > 0;
+    if (window !== this.window) {
+      this.counts.clear();
+      this.window = window;
     }
-    c.n += 1;
-    return c.n <= this.perMinute;
+    const n = (this.counts.get(key) ?? 0) + 1;
+    this.counts.set(key, n);
+    return n <= this.perMinute;
   }
 }
 

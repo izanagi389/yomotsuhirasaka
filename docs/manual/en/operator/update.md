@@ -1,4 +1,4 @@
-<!-- source-sha256: b51641a3c8af5297031996591c762d7bfead7d88bc8124437c77b4cd06edef95 -->
+<!-- source-sha256: 767e6ecb28bc8eff3d2a8b1872f49023ffb7f73a488450769bf9b7a8c12a29db -->
 # Updating
 
 ## Version rules
@@ -37,6 +37,8 @@ Everything in a release (the server, the CLI and the Nuxt module) has the same v
 5. Change the CLI and the Nuxt module to the same version, and rebuild your site ([For developers](../developer/getting-started.md)).
 
 The server migrates the shared part of the DB automatically at startup. There is a short outage during the update. If you run several processes, also stop all of them before starting the new version (so that the old and new versions never run at the same time. See [Running several processes](scaling.md)).
+
+If a long query or a backup is using the tables, the migration gives up after waiting 10 seconds and startup stops (the log shows `gave up waiting for a database lock`). The official Docker Compose setup restarts the server automatically, so it starts once the tables are free. If you run it another way, start the server again after the query or backup ends. Do not run an update and a backup at the same time.
 
 If you update from a version without signatures on published versions ([Signatures on published versions](../developer/signing.md)), a background process signs the currently published versions one by one after startup. Until it finishes, `versionSignature` in the delivery API is `null` for some entries.
 

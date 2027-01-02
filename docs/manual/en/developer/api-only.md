@@ -1,4 +1,4 @@
-<!-- source-sha256: eb0f587932e224be419bf218306fb6023a8866a6b92681787eaa90bd22f92ac3 -->
+<!-- source-sha256: 584c1250ed7487972756ea135b9987be1efbbfb6df9de9831a8010492eb2ea83 -->
 # Integrating with the API only
 
 With frameworks other than Nuxt (Next.js, Astro, Vue or React sites built with Vite, and so on), you connect to the CMS using only its HTTP API, without an integration package. This chapter describes the exchange in terms of HTTP, and gives short examples for each framework. If you use Nuxt, the [Nuxt module](nuxt-module.md) handles everything in this chapter.
@@ -191,6 +191,7 @@ Your site's server receives chatbot answers and relays them with SSE. The rules 
 - Do not select `cached` in the query (do not pass it to visitors).
 - Do not pass on the CMS's error messages. Pass only the code.
 - Pass an identifier for each visitor (a hash of the IP address) in `visitorId`, and limit the number of requests on your site too.
+- Refuse requests that are not JSON, and requests from pages on other origins.
 - Do not cache the response.
 
 Register the `answerStream` query of the answer API (`AskStream` in [Answer API](answer-api.md#how-to-call-it)) as `yomi/queries/askStream.graphql`. Send `{ "id": "…", "variables": { … } }` to `POST /ws/{workspace ID}/graphql` of the CMS with `Accept: text/event-stream`. In the SSE that is returned, the `data` of each `event: next` is a GraphQL response, and `event: complete` comes last.
@@ -201,6 +202,12 @@ import { createHmac } from "node:crypto";
 import ids from "./yomi/queries.json" with { type: "json" };
 
 export async function relayAnswer(request, visitorIp) {
+  // Refuse calls from pages on other sites
+  const site = request.headers.get("sec-fetch-site");
+  const isJson = request.headers.get("content-type")?.split(";")[0].trim().toLowerCase() === "application/json";
+  if (!isJson || (site !== null && site !== "same-origin")) {
+    return Response.json({ code: "ANSWER_FAILED" }, { status: isJson ? 403 : 415, headers: { "Cache-Control": "no-store" } });
+  }
   const { question, locale } = await request.json();
   const visitor = createHmac("sha256", process.env.YOMI_ANSWER_KEY).update(visitorIp).digest("hex");
   const res = await fetch(`${process.env.YOMI_URL}/ws/${process.env.YOMI_WORKSPACE_ID}/graphql`, {
@@ -234,7 +241,7 @@ export async function relayAnswer(request, visitorIp) {
 }
 ```
 
-The browser calls `/api/answer` on your own site with `fetch`, and reads the stream. The text of the answer is Markdown, so **always escape it before displaying it.** When `YomiAnswerFinal` arrives, replace the text so far with its text.
+The browser calls `/api/answer` on your own site with `fetch` (with `Content-Type: application/json`), and reads the stream. The text of the answer is Markdown, so **always escape it before displaying it.** When `YomiAnswerFinal` arrives, replace the text so far with its text.
 
 ## Building a sitemap
 

@@ -65,10 +65,22 @@ async fn each_workspace_gets_an_hnsw_index_for_the_configured_model() {
         assert!(defs[0].contains("vector_cosine_ops"), "{}", defs[0]);
         assert!(defs[0].contains("'o''brien/embed-small'"), "the model name is quoted: {}", defs[0]);
         assert!(defs[0].contains("vector(8)"), "{}", defs[0]);
-        // 起動のたびに呼んでも、増えない
+        // 起動のたびに呼んでも、増えない。ほかのプロセスが書き込んでいる間も、待たずに終わる
+        let mut writer = server.pool.begin().await.unwrap();
+        sqlx::query(yomi_server::db::trusted(format!("SET LOCAL ROLE yomi_{schema}")))
+            .execute(&mut *writer)
+            .await
+            .unwrap();
+        sqlx::query(yomi_server::db::trusted(format!(
+            "LOCK TABLE {schema}.search_embeddings IN ROW EXCLUSIVE MODE"
+        )))
+        .execute(&mut *writer)
+        .await
+        .unwrap();
         yomi_server::search::ensure_vector_indexes(&server.state.migration, &cfg)
             .await
             .unwrap();
+        writer.rollback().await.unwrap();
         assert_eq!(indexes().await.len(), 1);
         // 切り替え先のモデルを足せば、そのモデルの索引も作る
         let mut with_next = cfg.clone();

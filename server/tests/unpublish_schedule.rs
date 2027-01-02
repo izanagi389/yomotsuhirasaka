@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 use yomi_server::answer::{Source, cache};
 use yomi_server::content::{corrections, entries, freshness, redirects, translations};
+use yomi_server::delivery::needs::Needs;
 use yomi_server::delivery::{ai, data, sitemap};
 use yomi_server::schema::manifest::Manifest;
 use yomi_server::search::{access, related};
@@ -211,21 +212,35 @@ async fn surfaces(
         .unwrap();
     let has = |list: Vec<data::Entry>| list.iter().any(|e| e.id == id);
 
-    let entry = data::by_id(&mut tx, "post", id).await.unwrap();
+    let entry = data::by_id(&mut tx, "post", id, &Needs::ALL).await.unwrap();
     seen.insert("IDで1件", entry.is_some());
-    let found = data::by_url(&mut tx, url).await.unwrap();
+    let found = data::by_url(&mut tx, url, &Needs::ALL).await.unwrap();
     seen.insert("URLで1件（Markdown版）", found.is_some());
-    let found = data::by_slug(&mut tx, "post", "slug", "target", "ja").await;
+    let found = data::by_slug(&mut tx, "post", "slug", "target", "ja", &Needs::ALL).await;
     seen.insert("スラッグで1件", found.unwrap().is_some());
     // 絞り込みの型は公開していないので、名前を書けない
     #[allow(clippy::default_trait_access)]
-    let list = data::list(&mut tx, "post", "ja", &Default::default(), 50, 0).await;
+    let list = {
+        let page = data::Page {
+            limit: 50,
+            offset: 0,
+        };
+        data::list(
+            &mut tx,
+            "post",
+            "ja",
+            &Default::default(),
+            page,
+            &Needs::NOTHING,
+        )
+        .await
+    };
     seen.insert("一覧", has(list.unwrap()));
     let list = data::alternates(&mut tx, group, en).await.unwrap();
     seen.insert("他の言語", list.iter().any(|a| a.id == id));
-    let list = data::resolve_groups(&mut tx, "post", "ja", &[group]).await;
+    let list = data::resolve_groups(&mut tx, "post", "ja", &[group], &Needs::NOTHING).await;
     seen.insert("参照", has(list.unwrap()));
-    let list = data::by_ids(&mut tx, &[id]).await.unwrap();
+    let list = data::by_ids(&mut tx, &[id], &Needs::NOTHING).await.unwrap();
     seen.insert("IDの一覧", has(list));
     let feed = corrections::feed(&mut tx, manifest, "ja", 50, 0)
         .await

@@ -264,10 +264,7 @@ pub(crate) async fn with_deploy_lock<T: Send + 'static>(
     let pool = migration.clone();
     tokio::spawn(async move {
         let mut conn = pool.acquire().await?;
-        sqlx::query("SELECT pg_advisory_lock($1)")
-            .bind(DEPLOY_LOCK_KEY)
-            .execute(&mut *conn)
-            .await?;
+        crate::db::wait_for_advisory_lock(&mut conn, DEPLOY_LOCK_KEY).await?;
         let result = work(&mut conn).await;
         let unlocked = sqlx::query("SELECT pg_advisory_unlock($1)")
             .bind(DEPLOY_LOCK_KEY)
